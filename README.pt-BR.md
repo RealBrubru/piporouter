@@ -34,10 +34,10 @@ Os recursos de IA se espalham por provedores, assinaturas, créditos e franquias
 
 ## Instalação rápida em Linux ARM64
 
-Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell POSIX, curl e utilitários Linux incluindo `ss`. Em um checkout privado com o instalador revisado de `0ab53d8`, execute:
+Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell POSIX, curl e utilitários Linux incluindo `ss`. Em um checkout privado com o instalador revisado de `4c964df`, execute:
 
 ```sh
-echo 'e6eb81819ca0fcd4cd8e21ddac1ffe55a9ea864998c6f8e189ef5074fff6390e  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
+echo '9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
 ```
 
 Abra `http://127.0.0.1:20128`. Consulte `INITIAL_PASSWORD` em privado no arquivo `~/.local/share/piporouter-preview/runtime.env`. O instalador gera segredos independentes para login e sessão. O SQLite persiste no volume do projeto. O registro de conteúdo começa desativado. Use o script `manage` da instalação com `ps`, `stop`, `start` ou `restart`. Consulte o [guia Docker](DOCKER.md) para download verificado, porta personalizada, backup, atualização manual e rollback.
