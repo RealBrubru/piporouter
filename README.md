@@ -34,7 +34,11 @@ AI resources are spread across providers, subscriptions, credits, and quotas. It
 
 ## Quick start on Linux ARM64
 
-Use the installation guide from the documentation checkpoint of this export.
+Install Git, Docker Engine with local socket access, Buildx, Compose v2, a POSIX shell, curl and standard Linux utilities including `ss`. From a private checkout with the reviewed installer from `0ab53d8`, run:
+
+```sh
+echo 'e6eb81819ca0fcd4cd8e21ddac1ffe55a9ea864998c6f8e189ef5074fff6390e  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
+```
 
 Open `http://127.0.0.1:20128`. Read `INITIAL_PASSWORD` privately in `~/.local/share/piporouter-preview/runtime.env`. The installer generates separate login and session secrets. SQLite persists in the project volume. Request content logging starts disabled. Use the installation's `manage` script with `ps`, `stop`, `start` or `restart`. See the [Docker guide](DOCKER.md) for verified download, custom port, backup, manual updates and rollback.
 

@@ -4,7 +4,28 @@ The supported installation is a local build on Linux ARM64 from a verified Git c
 
 ## Install
 
-Use the reviewed installer and instructions from the documentation checkpoint of this independent distribution.
+The [installer](install.sh) builds the candidate application commit `bfb01d7fab3a77c5d8787c02cc2bfb63ab192935`. The script was pinned separately in `0ab53d8624c3420216b655ad58cb1f384d7b8e82`. A later documentation commit records its byte checksum. This lets readers verify the script before execution without embedding its own commit hash.
+
+**Private review today.** In an authorized checkout containing both commits, use the verified command in the [README](README.md). It reads tracked source from local Git and builds with the original Compose file. No GitHub token is required by the script in this mode.
+
+**After approved public release only.** Anonymous downloads from the private repository are unavailable. The following one-command form is prepared for that future release. Obtain the approved revision and SHA-256 from trusted release instructions before use. The shell runs only after the complete download passes verification.
+
+```sh
+(d=$(mktemp -d) && cd "$d" && curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/RealBrubru/piporouter/0ab53d8624c3420216b655ad58cb1f384d7b8e82/install.sh -o install.sh && echo 'e6eb81819ca0fcd4cd8e21ddac1ffe55a9ea864998c6f8e189ef5074fff6390e  install.sh' | sha256sum -c - && sh install.sh)
+```
+
+For inspection first, run the following in a fresh private directory after publication. During private review, replace the curl line with `git -C /path/to/authorized/checkout show 0ab53d8624c3420216b655ad58cb1f384d7b8e82:install.sh > install.sh` and set `PIPOROUTER_CHECKOUT` to that checkout before running the script.
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/RealBrubru/piporouter/0ab53d8624c3420216b655ad58cb1f384d7b8e82/install.sh -o install.sh
+echo 'e6eb81819ca0fcd4cd8e21ddac1ffe55a9ea864998c6f8e189ef5074fff6390e  install.sh' | sha256sum -c - || exit 1
+less install.sh
+sh install.sh
+```
+
+The installer checks the host and local Docker Engine architecture, Buildx, Compose, curl and standard tools including iproute2's `ss`. Use a trusted user-owned parent directory. Set `PIPOROUTER_INSTALL_DIR` to an absolute new directory or `PIPOROUTER_PORT` to an unused local port before invoking it. Defaults are `$HOME/.local/share/piporouter-preview` and `20128`. The port and a digest of the canonical installation path identify the Compose project. Existing installations, volumes and project resources cause a refusal. After a partial installation, inspect the private directory and project resources before deciding whether to resume with its manage script. Keep the volume and runtime.env together.
+
+Open **http://127.0.0.1:20128**. Read `INITIAL_PASSWORD` with a private local editor from `runtime.env`. The independent login and JWT secrets are needed across restarts. Treat Docker access as privileged. Create local inference API keys in Endpoint & Key when ready. Keep administrative login and inference authentication required.
 
 ## Manage, back up and restore
 
