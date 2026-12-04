@@ -1,3 +1,5 @@
+export const OPENAI_DIRECT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+
 // Cline client headers retain the previously used compatibility version.
 export const CLINE_CLIENT_VERSION = "0.5.123";
 

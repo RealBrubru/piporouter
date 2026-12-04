@@ -2,6 +2,7 @@ import { HTTP_STATUS, RETRY_CONFIG, DEFAULT_RETRY_CONFIG, resolveRetryEntry, FET
 import { shouldRefreshCredentials } from "../services/oauthCredentialManager.js";
 import { isDirectTransport, proxyAwareFetch } from "../utils/proxyFetch.js";
 import { PROVIDERS } from "../config/providers.js";
+import { OpenAiResponsePolicyError } from "../utils/openAiResponseEncoding.js";
 import { dbg } from "../utils/debugLog.js";
 import { ANTHROPIC_API_VERSION, OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE } from "../providers/shared.js";
 import { resolveOpenAICompatibleApiType } from "../services/provider.js";
@@ -199,7 +200,7 @@ export class BaseExecutor {
         attemptPilot?.current()?.failure(error.name === "AbortError" ? "cancelled" : "transport_error");
         clearTimeout(connectTimer);
         lastError = error;
-        if (error.code === "QUOTA_CREDENTIAL_CONFLICT") throw error;
+        if (error.code === "QUOTA_CREDENTIAL_CONFLICT" || error instanceof OpenAiResponsePolicyError) throw error;
         const isConnectTimeout = connectCtrl.signal.aborted && error.name === "AbortError";
         dbg("FETCH", `${this.provider.toUpperCase()} ✖ ${error.name}: ${error.message}${isConnectTimeout ? " (connect timeout)" : ""}`);
         // Connect timeout is internal — convert to retryable network error, don't propagate AbortError

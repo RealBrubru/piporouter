@@ -284,19 +284,25 @@ describe("OpenAI direct attempt pilot through the Chat Completions route", () =>
     await history(1);
   });
 
-  it.each([
-    ["UND_ERR_SOCKET", "socket_replay"],
-    ["SELF_SIGNED_CERT_IN_CHAIN", "tls_replay"],
-  ])("records an observable %s transport replay separately", async (code, cause) => {
+  it("records a failed socket and its transport replay separately", async () => {
     vi.stubEnv("STRICT_SSL", "false");
     vi.stubEnv("FETCH_FRESH_RETRY", "on");
-    upstream.mockRejectedValueOnce(Object.assign(new Error("fixture socket failure"), { code }));
+    upstream.mockRejectedValueOnce(Object.assign(new Error("fixture socket failure"), { code: "UND_ERR_SOCKET" }));
     upstream.mockReturnValueOnce(sseReply(content + stop + trailer + done));
     expect(await (await request(true)).text()).toContain(done);
-    const [first, second] = assertChain([undefined, cause]);
+    const [first, second] = assertChain([undefined, "socket_replay"]);
     expect(first).toMatchObject({ attempt: { state: "uncertain" }, usage: { quality: "unknown" } });
     expect(second).toMatchObject({ attempt: { state: "closed" }, usage: { outputTokens: "144" } });
     await history(1);
+  });
+
+  it("refuses an untrusted certificate without replay or measured consumption", async () => {
+    vi.stubEnv("STRICT_SSL", "false");
+    upstream.mockRejectedValueOnce(Object.assign(new Error("fixture TLS failure"), { code: "SELF_SIGNED_CERT_IN_CHAIN" }));
+    expect((await request()).status).toBe(503);
+    const [first] = assertChain([undefined]);
+    expect(first).toMatchObject({ attempt: { state: "uncertain" }, usage: { quality: "unknown" } });
+    await history(0);
   });
 
   it("keeps every observed response when HTTP retries are exhausted", async () => {
@@ -435,14 +441,14 @@ describe("OpenAI direct attempt pilot through the Chat Completions route", () =>
     } finally { db.exec("DROP TRIGGER fixture_fail_group"); }
   });
 
-  it("leaves consumption unknown when Undici reports an opaque redirect", async () => {
+  it("rejects an opaque redirect without recording measured consumption", async () => {
     const response = jsonReply();
     Object.defineProperty(response, "redirected", { value: true });
     upstream.mockReturnValueOnce(response);
-    expect(await (await request()).json()).toMatchObject({ ...json, usage });
+    expect((await request()).status).toBe(503);
     const [called] = assertChain([undefined]);
     expect(called).toMatchObject({ attempt: { state: "uncertain" }, acknowledgment: null, usage: { quality: "unknown" } });
-    await history(1);
+    await history(0);
   });
 
   it("excludes the automatic model fallback that runs through a combo", async () => {
@@ -495,7 +501,7 @@ describe("OpenAI direct attempt pilot through the Chat Completions route", () =>
     }
   });
 
-  it("does not instrument a configured proxy or an unset flag", async () => {
+  it("keeps the unset flag uninstrumented and rejects configured proxies before sending", async () => {
     vi.stubEnv("ATTEMPT_REGISTRY_OPENAI_DIRECT", undefined);
     upstream.mockReturnValueOnce(jsonReply());
     expect((await request()).status).toBe(200);
@@ -503,8 +509,8 @@ describe("OpenAI direct attempt pilot through the Chat Completions route", () =>
     vi.stubEnv("NO_PROXY", "");
     vi.stubEnv("HTTPS_PROXY", "http://fixture-proxy.invalid:3128");
     try {
-      upstream.mockReturnValueOnce(jsonReply());
-      expect((await request()).status).toBe(200);
+      expect((await request()).status).toBe(503);
+      expect(upstream).toHaveBeenCalledTimes(1);
       expect(attempts()).toEqual([]);
     } finally {
       vi.stubEnv("NO_PROXY", "api.openai.com");

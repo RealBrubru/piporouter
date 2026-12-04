@@ -55,3 +55,9 @@ The build pulls pinned public Docker images and integrity-locked packages from t
 The supported inference path is OpenAI direct text Chat Completions. The preview image omits the inherited CLI, FFmpeg and downloaded browser binaries. Workflows that require those components are outside this preview. Upstream updates and Cloudflare Tunnel stay unavailable. The existing `Dockerfile` is retained for legacy workflows. The Compose guide uses `Dockerfile.preview` only.
 
 See [scope and readiness](docs/fork/DEVELOPER-PREVIEW.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+### OpenAI direct response handling
+
+The reviewed Chat Completions transport requires verified HTTPS to the OpenAI endpoint. The dispatcher requests identity encoding and rejects other encodings before handing response headers to Undici fetch. This applies to JSON, SSE and HTTP error responses. A response is limited to 64 MiB, including streams without Content-Length. Redirects, proxy connections, relays and custom adapters are refused for this endpoint. The Attempt Registry keeps unsuccessful and incomplete attempts distinct from measured consumption.
+
+Other OpenAI endpoints, custom compatible providers and other providers are outside this mitigation. The reviewed Quota Guard single-send path uses raw Node HTTPS with its own two MiB limit. The runtime still contains the bundled zstd version. Review a fixed Node build before expanding the supported transport scope.

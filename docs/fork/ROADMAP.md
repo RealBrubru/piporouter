@@ -95,3 +95,10 @@ Propostas futuras para o [PipoRouter](PROJECT.md#direção-para-um-projeto-indep
 
 - **Pilot filename standardization.** Rename `provisionamento.json` to `provisioning.json` in a future documented revision. Keep the active pilot's private files and commands intact.
 - **Node runtime warnings.** Investigate `MODULE_TYPELESS_PACKAGE_JSON` from source-based ESM entry points and the `node:sqlite` experimental warning. Keep module compatibility and SQLite diagnostics in scope for that review.
+
+## Operational backlog
+
+- Retire obsolete images with no container references after checking live consumers and retained BuildKit layers. The private inventory identifies 13 images with approximately 12.08 GB in unique layers. Verify actual disk recovery separately.
+- Set rollback retention before retiring stopped containers. Check every reference to the development volume and keep the current rollback and private backups.
+- Move active preview dependencies out of temporary directories during a separately planned maintenance window. Confirm relay and mount dependencies before replacing either path.
+- Remove obsolete project networks, relays and build artifacts only after verifying ownership and consumer references. Keep the private inventory and evidence for review.

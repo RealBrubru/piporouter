@@ -8,6 +8,8 @@ import {
   resolveKeepAliveTimeouts,
   isFreshSocketReplayEnabled,
 } from "../config/runtimeConfig.js";
+import openAiProvider from "../providers/registry/openai.js";
+import { fetchIdentityResponse, OpenAiResponsePolicyError } from "./openAiResponseEncoding.js";
 import { dbg } from "./debugLog.js";
 import { ensureClaudeCliVersion, applyClaudeCliVersion } from "./claudeCliVersion.js";
 
@@ -39,9 +41,9 @@ export function isStaleSocketError(error) {
 // Agents below come from the same copy — dispatcher options are only guaranteed
 // to match within one undici version.
 let undiciFetch = null;
-async function rawFetch(url, options) {
+async function rawFetch(url, { requireIdentityResponse, ...options } = {}) {
   undiciFetch ??= (await import("undici")).fetch;
-  return undiciFetch(url, options);
+  return requireIdentityResponse ? fetchIdentityResponse(undiciFetch, url, options) : undiciFetch(url, options);
 }
 
 // ─── TLS fingerprinting via got-scraping (browser-like JA3) ───────────────
@@ -407,6 +409,10 @@ async function fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket = f
     const attempt = replayCause ? observation?.prepareReplay(replayCause) : observation?.attempt;
     return await observedFetch(url, { ...options, dispatcher }, attempt, observation?.usesConfiguredKey);
   } catch (err) {
+    if (err.cause instanceof OpenAiResponsePolicyError) throw err.cause;
+    if (options.requireIdentityResponse && isTlsCertError(err)) {
+      throw new OpenAiResponsePolicyError("OpenAI TLS certificate verification failed", { cause: err });
+    }
     const isStrictSsl = options.strictTls === true || process.env.STRICT_SSL === "true" || process.env.STRICT_SSL === "1";
     if (!isStrictSsl && isTlsCertError(err)) {
       if (!isBodyReplaySafe(options.body)) {
@@ -502,6 +508,14 @@ export function isDirectTransport(url, options) {
     !resolveConnectionProxyUrl(url, options) && !normalizeProxyUrl(getEnvProxyUrl(url)) && !shouldBypassMitmDns(url);
 }
 
+const openAiChatEndpoint = new URL(openAiProvider.transport.baseUrl);
+
+function isOpenAiChatEndpoint(url) {
+  const target = URL.parse(url);
+  return target?.hostname === openAiChatEndpoint.hostname &&
+    target.pathname.replace(/\/$/, "") === openAiChatEndpoint.pathname;
+}
+
 export async function proxyAwareFetch(url, options = {}, proxyOptions = null, observation = null) {
   // Keep the spoofed Claude Code version current (new models require a minimum CLI version).
   // Refresh in the background: the request uses the version already known, so an
@@ -511,6 +525,17 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null, ob
     options = { ...options, headers: applyClaudeCliVersion(options.headers) };
   }
   const targetUrl = typeof url === "string" ? url : url.toString();
+  if (isOpenAiChatEndpoint(targetUrl)) {
+    if (new URL(targetUrl).origin !== openAiChatEndpoint.origin || options.directFetch ||
+        process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0" ||
+        !isDirectTransport(targetUrl, proxyOptions)) {
+      throw new OpenAiResponsePolicyError("OpenAI Chat Completions requires direct HTTPS transport");
+    }
+    const forceFreshSocket = proxyOptions?.forceFreshSocket === true || options.forceFreshSocket === true;
+    return fetchWithTlsFallback(targetUrl, { ...options, strictTls: true, requireIdentityResponse: true },
+      null, forceFreshSocket, observation);
+  }
+
 
   // Vercel relay: forward request via relay headers
   const vercelRelayUrl = normalizeString(proxyOptions?.vercelRelayUrl);
