@@ -3,7 +3,7 @@
 set -eu
 export GIT_NO_REPLACE_OBJECTS=1
 umask 077
-revision=bfb01d7fab3a77c5d8787c02cc2bfb63ab192935
+revision=530d339008d3bbd0a949771cd671b5a2e23eb5c1
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
 [ "$(uname -s)/$(uname -m)" = Linux/aarch64 ] || die "Only Linux ARM64 is validated."
