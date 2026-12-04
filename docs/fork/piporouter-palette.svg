@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 8" width="800" height="8" role="img" aria-labelledby="title">
+  <title id="title">PipoRouter palette</title>
+  <rect x="0" width="200" height="8" fill="#0B1120"/>
+  <rect x="200" width="200" height="8" fill="#151E2E"/>
+  <rect x="400" width="200" height="8" fill="#38BDF8"/>
+  <rect x="600" width="200" height="8" fill="#F8FAFC"/>
+</svg>

@@ -1,0 +1,41 @@
+import { createServer } from "node:http";
+
+const PATH = "/v1/chat/completions";
+
+/** The isolated pilot has no Dashboard, relay, admin, legacy or fallback endpoints. */
+export function createGuardPilotListener(controller, { maxBodyBytes }) {
+  return createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, async (req, res) => {
+    const fail = (status, code) => {
+      res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" });
+      res.end(JSON.stringify({ error: { code } }));
+    };
+    if (req.method !== "POST" || req.url !== PATH) return fail(404, "guard_pilot_route_unavailable");
+    if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      return fail(415, "guard_pilot_requires_json");
+    }
+    if (Number(req.headers["content-length"]) > maxBodyBytes) return fail(413, "guard_pilot_body_too_large");
+    const cancel = new AbortController();
+    res.once("close", () => { if (!res.writableFinished) cancel.abort(); });
+    const chunks = [];
+    let bytes = 0;
+    try {
+      for await (const chunk of req) {
+        bytes += chunk.length;
+        if (bytes > maxBodyBytes) {
+          fail(413, "guard_pilot_body_too_large");
+          return;
+        }
+        chunks.push(chunk);
+      }
+      const response = await controller.handle(new Request("http://127.0.0.1" + PATH, {
+        method: "POST", headers: req.headers, body: Buffer.concat(chunks), signal: cancel.signal,
+      }));
+      if (cancel.signal.aborted) return;
+      const body = Buffer.from(await response.arrayBuffer());
+      res.writeHead(response.status, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(body);
+    } catch {
+      if (!res.headersSent && !res.destroyed) fail(503, "guard_pilot_unavailable");
+    }
+  });
+}

@@ -1,0 +1,76 @@
+import { createHash } from "node:crypto";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const GUARD_NATIVE_EPOCH = "quota-guard-native-v1";
+export const GUARD_ADMISSION_KIND = "exclusive-openai-json-admission-v1";
+
+function parse(value) {
+  try { return JSON.parse(value); } catch { return null; }
+}
+
+/** A narrow inventory for a deployment with one enforced OpenAI population. */
+export function readGuardCoverageInventory(db, organizationId, at) {
+  const rows = db.all(`SELECT c.id, c.provider, c.authType, c.updatedAt, p.mode,
+      b.organizationId, b.apiKeyId, b.projectId, b.validFrom, b.validTo
+    FROM providerConnections c
+    LEFT JOIN quotaEnforcementConnections p ON p.connectionId=c.id
+    LEFT JOIN quotaConnectionBindings b ON b.connectionId=c.id AND b.validFrom<=?
+      AND (b.validTo IS NULL OR b.validTo>?)
+    WHERE c.isActive=1 AND (c.provider='openai' OR c.provider GLOB 'openai-compatible-*')
+    ORDER BY c.id`, [at, at]);
+  if (!rows.length || rows.some(row => row.provider !== "openai" || row.authType !== "apikey" ||
+      row.mode !== "quota_guard" || row.organizationId !== organizationId)) return null;
+  return { rows, revision: createHash("sha256").update(JSON.stringify(rows)).digest("hex") };
+}
+
+export const guardCoverageKey = ({ organizationId, groupId, unit }, start) =>
+  JSON.stringify([organizationId, groupId, unit, start]);
+
+/**
+ * Verify a trusted admission controller's persisted receipt. Creating a policy
+ * or an Attempt Registry epoch cannot issue a receipt. No HTTP writer exists.
+ */
+export function readGuardProtectedCoverage(db, { scope, window, at, epochId, ownerId }) {
+  const denied = reason => ({ complete: false, reason });
+  if (!UUID.test(epochId ?? "") || !UUID.test(ownerId ?? "")) return denied("admission_owner_unverified");
+  const receipt = parse(db.get("SELECT value FROM kv WHERE scope='quotaGuardAdmission' AND key=?",
+    [guardCoverageKey(scope, window.start)])?.value);
+  if (!receipt || receipt.kind !== GUARD_ADMISSION_KIND || !UUID.test(receipt.evidenceId ?? "") ||
+      receipt.epochId !== epochId || receipt.ownerId !== ownerId ||
+      receipt.policyRevision !== scope.policyRevision ||
+      !Number.isSafeInteger(receipt.sealedAt) || receipt.sealedAt > window.start ||
+      receipt.sealedAt < 0 || at < window.start || at >= window.end) return denied("admission_receipt_unavailable");
+  const epoch = db.get("SELECT * FROM inferenceCoverageEpochs WHERE id=?", [epochId]);
+  if (epoch?.instanceId !== ownerId || epoch.instrumentationVersion !== GUARD_NATIVE_EPOCH ||
+      epoch.route !== "chat_completions" || epoch.operation !== "chat" || epoch.transport !== "http" ||
+      epoch.barrierCertified !== 1 || epoch.openedAt > receipt.sealedAt || epoch.closedAt !== null ||
+      epoch.gapAt !== null || epoch.ownerExitKnownAt !== null) return denied("admission_epoch_unavailable");
+  const inventory = readGuardCoverageInventory(db, scope.organizationId, at);
+  if (!inventory || inventory.revision !== receipt.inventoryRevision) return denied("admission_inventory_changed");
+
+  if (guardAdmissionHasUnresolved(db, { scope, window, at, epochId })) return denied("admission_submissions_unreconciled");
+  return { complete: true, reason: null, evidenceId: receipt.evidenceId };
+}
+
+export function guardAdmissionHasUnresolved(db, { scope, window, at, epochId }) {
+  // Previous uncertain submissions survive renewal. A historical event can
+  // exclude an attempt only when its terminal and usage evidence support this.
+  return Boolean(db.get(`SELECT 1 FROM inferenceAttempts a
+    LEFT JOIN quotaEnforcementDecisions d ON d.attemptId=a.id
+    WHERE a.dispatchAt IS NOT NULL AND (a.organizationId=? OR a.connectionId IN
+      (SELECT connectionId FROM quotaConnectionBindings WHERE organizationId=?))
+    AND (
+      (a.dispatchAt < ? AND (a.outcome IS NOT 'completed' OR NOT EXISTS (
+        SELECT 1 FROM inferenceAttemptEvents e WHERE e.attemptId=a.id AND e.kind='finish' AND e.occurredAt < ?
+      ) OR NOT EXISTS (
+        SELECT 1 FROM inferenceAttemptEvents e WHERE e.attemptId=a.id AND e.kind='usage'
+          AND json_extract(e.details,'$.quality')='measured' AND json_extract(e.details,'$.completeness')='complete'
+          AND e.recordedAt <= ? AND e.version = (SELECT MAX(version) FROM inferenceAttemptEvents
+            WHERE attemptId=a.id AND kind='usage')
+      )))
+      OR (a.dispatchAt >= ? AND (a.epochId<>? OR d.attemptId IS NULL OR d.mode<>'quota_guard'
+        OR d.organizationId IS NOT ? OR d.windowStart IS NOT ? OR d.state NOT IN ('dispatch_possible','measured')))
+    ) LIMIT 1`, [scope.organizationId, scope.organizationId, window.start, window.start, at,
+    window.start, epochId, scope.organizationId, window.start]));
+
+}

@@ -1,0 +1,49 @@
+# PipoRouter
+
+<img src="public/favicon.svg" alt="PipoRouter" width="72" height="72">
+
+**Open Source AI Infrastructure**
+
+*Your AI. Your resources. Your rules.*
+
+[Leia em português](README.pt-BR.md)
+
+![PipoRouter color palette](docs/fork/piporouter-palette.svg)
+
+## Make the most of your AI resources.
+
+AI resources are spread across providers, subscriptions, credits, and quotas. It can be hard to see what each application uses, which allowance applies, and what the provider has reported. PipoRouter is a self-hosted gateway that brings those views together and keeps provider observations and local measurements visible as separate sources.
+
+| Pillar | What it means | Status |
+| --- | --- | --- |
+| **Connect** | Use a unified gateway to reach AI providers. | Available |
+| **Understand** | See usage, configured quotas, and reported administrative costs. | Available in the validated scope |
+| **Control** | Set budgets, limits, and policies for your resources. | Administrative and simulated tools available |
+| **Optimize** | Route requests using your resources and rules. | Administrative and simulated tools available |
+
+## What works today
+
+- **AI gateway.** Route requests through a common API. The direct OpenAI Chat Completions path was validated with JSON and server-sent events.
+- **Quota Collector.** Read OpenAI organization usage and Costs API data on a schedule and store snapshots in SQLite.
+- **Quota Reconciliation.** Compare provider observations with local evidence. The engine reports an indicative balance only when the available evidence supports one.
+- **Quota Dashboard.** Inspect organizations, configured quota groups, usage by source, reported administrative costs, and collection health. The read-only dashboard was validated on ARM64 with synthetic and previously collected real data.
+- **Eligibility Policies** restrict local keys to selected connections in the supported direct chat path. Unsupported paths refuse restricted keys.
+- **Quota Guard** has an administrative interface and a one-request isolated pilot. Its estimates carry residual billing risk. Real Quota Only is unavailable.
+- **Budgets and Smart Router** simulate monetary reservations and explain candidate ordering. Conventional inference runs independently of those simulations.
+- **Cost & Savings** separates measured usage, internal reference prices and reported charges. Attribution can be partial. Unknown charges and savings stay unknown.
+
+## Quick start on Linux ARM64
+
+Use the installation guide from the documentation checkpoint of this export.
+
+Open `http://127.0.0.1:20128`. Read `INITIAL_PASSWORD` privately in `~/.local/share/piporouter-preview/runtime.env`. The installer generates separate login and session secrets. SQLite persists in the project volume. Request content logging starts disabled. Use the installation's `manage` script with `ps`, `stop`, `start` or `restart`. See the [Docker guide](DOCKER.md) for verified download, custom port, backup, manual updates and rollback.
+
+## Security and contributions
+
+The preview version is **0.1.0-preview.1**. Administrative views require login. The Attempt Registry records operational metadata and has partial coverage. Provider records may arrive late. Automatic updates and the inherited Cloudflare Tunnel are disabled. See the [roadmap](docs/fork/ROADMAP.md).
+
+Report ordinary issues with a commit SHA, platform and synthetic reproduction. For a security issue, use GitHub's private **Report a vulnerability** when available, or ask the maintainer for a private contact without disclosing details. Keep secrets, private data and operational logs out of issues and contributions. See the [contributor guide](docs/fork/README.md).
+
+## License and credits
+
+PipoRouter builds on [9Router](https://github.com/decolua/9router) by decolua and contributors. The full original Git history remains in the [archived fork](https://github.com/RealBrubru/9router). The independent repository records its [provenance and attribution](docs/fork/PIPOROUTER-TRANSITION.md). See the [MIT license](LICENSE), the [CLI license](cli/LICENSE), and the [third-party notices](THIRD_PARTY_NOTICES.md).

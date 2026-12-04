@@ -1,0 +1,316 @@
+"use client";
+
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { getCurrentLocale, onLocaleChange, translate as t } from "@/i18n/runtime";
+import Button from "@/shared/components/Button";
+import Card from "@/shared/components/Card";
+import Input from "@/shared/components/Input";
+import Select from "@/shared/components/Select";
+
+const strategies = {
+  priority_order: "Priority Order", quota_first: "Quota First", lowest_estimated_cost: "Lowest Estimated Cost",
+};
+const modes = { quota_only: "Quota Only", quota_guard: "Quota Guard", budget_manager: "Budget Manager", observation: "Observation" };
+const labels = {
+  authentication_required: "Sign in with an administrative session.",
+  local_admin_required: "A local administrative session is required.",
+  router_preferences_changed: "The configuration changed. Refresh and try again.",
+  invalid_router_preferences: "Check the routing preferences and try again.",
+  invalid_router_simulation: "Enter a supported model, a short text, and an output limit from 1 to 256.",
+  direct_local_key_required: "Select an active local key.",
+  local_key_policy_unavailable: "The local key or its policy is unavailable.",
+  restricted_local_key_required: "This path requires a local key with a connection allowlist.",
+  unsupported_direct_model: "This model name overlaps with an alias or combo.",
+  unsupported_direct_request: "This request is outside the supported OpenAI text format.",
+  unsupported_candidate: "This connection is outside the supported direct path.",
+  connection_not_authorized: "Connection excluded by the local key.",
+  model_not_authorized: "Model excluded by the local key.",
+  connection_inactive: "Connection inactive.",
+  connection_unavailable: "Connection marked unavailable.",
+  availability_unknown: "No recent direct response is recorded.",
+  availability_stale: "Availability evidence has expired.",
+  cooldown_unknown: "Cooldown information is invalid.",
+  connection_in_cooldown: "Connection is in cooldown.",
+  protection_mode_not_allowed: "Protection mode excluded by preferences.",
+  protection_mode_conflict: "The connection has conflicting protection settings.",
+  zero_additional_charges_required: "This resource requires zero additional charges.",
+  monetary_spend_not_allowed: "Possible monetary charges are excluded by preferences.",
+  financial_evidence_unavailable: "Financial evidence is missing.",
+  financial_evidence_stale: "Financial evidence has expired.",
+  financial_evidence_insufficient: "Financial evidence is insufficient for this mode.",
+  financial_capacity_unknown: "Capacity could not be determined.",
+  risk_acceptance_required: "Current risk acceptance could not be verified.",
+  budget_manager_acceptance_required: "Current risk acceptance could not be verified.",
+  budget_exhausted: "Budget cannot cover this request.",
+  quota_unavailable: "Quota cannot cover this request.",
+  quota_exhausted: "Quota cannot cover this request.",
+  estimated_cost_unknown: "No current cost estimate is available.",
+  estimated_cost_incompatible: "The estimate is outside the comparison.",
+  estimated_cost_stale: "The cost estimate has expired.",
+  applicable_quota_capacity: "Applicable quota capacity is recorded.",
+  strict_submission_bound_unavailable: "A verified bound for this request is missing.",
+  guard_binding_unverified: "The Guard credential binding is unverified.",
+  guard_policy_unavailable: "The saved Guard policy is unavailable.",
+  guard_estimate_unavailable: "Guard cannot estimate this request.",
+  guard_coverage_unavailable: "Current Guard coverage could not be verified.",
+  admission_epoch_unavailable: "The Guard coverage epoch is unavailable.",
+  admission_inventory_changed: "The Guard coverage inventory changed.",
+  quota_credential_conflict: "This credential conflicts with a protected connection.",
+  budget_verification_unavailable: "Budget verification material is unavailable.",
+  budget_manager_estimate_unavailable: "Budget pricing cannot estimate this request.",
+  budget_manager_price_unknown: "A required budget rate is missing.",
+  budget_manager_credential_changed: "The credential changed or is unavailable.",
+  budget_manager_policy_changed: "The policy changed. Save the assignment and accept again.",
+  budget_manager_tariff_changed: "The tariff changed. Save the assignment and accept again.",
+  missing_day_opening: "The accounting day has not been opened.",
+  policy_changed_since_opening: "The accounting policy changed after the day opened.",
+  daily_limit_reached: "The daily limit is exhausted.",
+  monthly_limit_reached: "The monthly limit is exhausted.",
+  exceeds_daily_capacity: "The estimate exceeds daily capacity.",
+  exceeds_monthly_capacity: "The estimate exceeds monthly capacity.",
+};
+const availability = { available: "Recently observed", unavailable: "Unavailable", stale: "Evidence expired", unknown: "No direct evidence" };
+
+function availabilityLabel(evidence) {
+  if (evidence.availability === "unavailable" && evidence.availabilitySource === "direct_response") return "Observed unavailable";
+  return availability[evidence.availability];
+}
+
+function effectiveFinancialPolicy(preferences) {
+  if (preferences.zeroAdditionalChargesRequired) {
+    return preferences.allowMonetarySpend
+      ? "Zero additional charges takes precedence over monetary permission. Only Quota Only can qualify."
+      : "Zero additional charges is required. Only Quota Only can qualify.";
+  }
+  return preferences.allowMonetarySpend
+    ? "Possible charges are considered only for allowed modes that meet their existing policies and requirements."
+    : "Possible charges are excluded. Only Quota Only can qualify.";
+}
+const capacity = { fits: "Fits the assessed capacity", exhausted: "Insufficient capacity", unknown: "Unknown" };
+const sources = { verified_quota: "Verified quota", reconciled_quota: "Reconciled quota estimate",
+  local_cap: "Local cap estimate", local_budget: "Local monetary budget" };
+const paths = { ready_for_revalidation: "Requires revalidation", simulated_only: "Simulated path", unsupported: "Operational path unavailable" };
+const costStates = { unknown: "Unknown", stale: "Stale estimate", incompatible: "Incomparable estimate" };
+const explained = code => t(labels[code] ?? "Smart Router information is unavailable.");
+const selectOptions = values => Object.entries(values).map(([value, label]) => ({ value, label: t(label) }));
+const formClass = "flex min-w-0 flex-col gap-4";
+
+function exactUsd(amount, locale) {
+  if (amount == null) return null;
+  const units = BigInt(amount);
+  const fraction = (units % 1_000_000_000n).toString().padStart(9, "0").replace(/0+$/, "").padEnd(2, "0");
+  const format = new Intl.NumberFormat(locale, { style: "currency", currency: "USD", currencyDisplay: "code" });
+  return format.formatToParts(units / 1_000_000_000n).map(part => part.type === "fraction" ? fraction : part.value).join("");
+}
+
+async function api(input, signal) {
+  const response = await fetch("/api/smart-router", { cache: "no-store", signal,
+    ...(input && { method: "POST", headers: { "Content-Type": "application/json", "x-smart-router-admin": "1" }, body: JSON.stringify(input) }) });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Object.assign(new Error(), { code: result.code ?? "router_information_unavailable" });
+  return result;
+}
+
+function Choice({ id, label, ...props }) {
+  return <div className="min-w-0">
+    <label htmlFor={id} className="mb-1.5 block text-sm font-medium text-text-main">{t(label)}</label>
+    <Select id={id} placeholder={t("Select an option")} {...props} />
+  </div>;
+}
+
+function Check({ label, ...props }) {
+  return <label className="flex items-start gap-2 text-sm">
+    <input className="mt-0.5 shrink-0 accent-primary" type="checkbox" {...props} />
+    <span>{t(label)}</span>
+  </label>;
+}
+
+function Preferences({ value, connections, name, onChange, save, busy, dirty }) {
+  const [selected, setSelected] = useState("");
+  const { priorityOrder, allowedModes } = value;
+  const change = patch => onChange({ ...value, ...patch });
+  function move(index, offset) {
+    const next = [...priorityOrder];
+    [next[index], next[index + offset]] = [next[index + offset], next[index]];
+    change({ priorityOrder: next });
+  }
+  const available = connections.filter(item => !priorityOrder.includes(item.id));
+  return <Card title={t("Routing preferences")} icon="tune">
+    <form className={formClass} onSubmit={event => { event.preventDefault(); save(); }}>
+      <Choice id="router-strategy" label="Strategy" value={value.strategy} options={selectOptions(strategies)}
+        onChange={event => change({ strategy: event.target.value })} />
+      <fieldset className="space-y-2">
+        <legend className="mb-1 text-sm font-medium">{t("Connection priority")}</legend>
+        <p className="text-xs text-text-muted">{t("Priorities order eligible connections. Key permissions still control access.")}</p>
+        <ol className="list-decimal space-y-2 pl-5">
+          {priorityOrder.map((id, index) => <li key={id} className="text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="min-w-0 break-words">{name(id)}</span>
+              <div className="flex flex-wrap gap-1">
+                <Button type="button" size="sm" variant="ghost" disabled={index === 0 || busy}
+                  onClick={() => move(index, -1)}>{t("Move up")}</Button>
+                <Button type="button" size="sm" variant="ghost" disabled={index === priorityOrder.length - 1 || busy}
+                  onClick={() => move(index, 1)}>{t("Move down")}</Button>
+                <Button type="button" size="sm" variant="ghost" disabled={busy}
+                  onClick={() => change({ priorityOrder: priorityOrder.filter(item => item !== id) })}>{t("Remove")}</Button>
+              </div>
+            </div>
+          </li>)}
+        </ol>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="min-w-0 flex-1">
+            <Choice id="router-connection" label="Connection" value={selected} onChange={event => setSelected(event.target.value)}
+              options={available.map(item => ({ value: item.id, label: name(item.id) }))} />
+          </div>
+          <Button type="button" variant="secondary" disabled={busy || !available.some(item => item.id === selected) || priorityOrder.length >= 100}
+            onClick={() => { change({ priorityOrder: [...priorityOrder, selected] }); setSelected(""); }}>{t("Add to priority")}</Button>
+        </div>
+      </fieldset>
+      <fieldset className="space-y-2">
+        <legend className="mb-1 text-sm font-medium">{t("Allowed protection modes")}</legend>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {Object.entries(modes).map(([mode, label]) => <Check key={mode} label={label} checked={allowedModes.includes(mode)}
+            onChange={event => change({ allowedModes: event.target.checked ? [...allowedModes, mode] : allowedModes.filter(item => item !== mode) })} />)}
+        </div>
+      </fieldset>
+      <fieldset className="space-y-2">
+        <legend className="mb-1 text-sm font-medium">{t("Financial permissions")}</legend>
+        <Check label="Consider possible monetary charges" checked={value.allowMonetarySpend}
+          onChange={event => change({ allowMonetarySpend: event.target.checked })} />
+        <p className="text-xs text-text-muted">{t("Quota Guard can incur charges. Its recorded risk acceptance and existing policies still apply.")}</p>
+        <Check label="Require zero additional charges" checked={value.zeroAdditionalChargesRequired}
+          onChange={event => change({ zeroAdditionalChargesRequired: event.target.checked })} />
+        <p className="text-sm font-medium" aria-live="polite">{t(effectiveFinancialPolicy(value))}</p>
+      </fieldset>
+      <Button type="submit" icon="save" className="self-start" disabled={!dirty || busy}>{t("Save preferences")}</Button>
+    </form>
+  </Card>;
+}
+
+function Simulation({ keys, run, busy, dirty }) {
+  const [selection, setSelection] = useState("");
+  if (!keys.length) return <Card title={t("Simulate a request")}><p className="text-sm">{t("No active local keys are available.")}</p></Card>;
+  return <Card title={t("Simulate a request")} icon="science">
+    <form className={formClass} onSubmit={event => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      run({ action: "simulate", keyId: selection, model: form.get("model").trim(), text: form.get("text"),
+        maxCompletionTokens: Number(form.get("maxCompletionTokens")) });
+    }}>
+      <Choice id="router-key" label="Local API key" value={selection} required onChange={event => setSelection(event.target.value)}
+        options={keys.map(({ id, name }) => ({ value: id, label: name ?? t("Unnamed key") + " · " + id.slice(0, 8) }))} />
+      <Input id="router-model" name="model" label={t("Canonical model")} placeholder="openai/model" maxLength={108} required />
+      <Input id="router-output" name="maxCompletionTokens" label={t("Maximum output tokens")} type="number" min={1} max={256} defaultValue={16} required />
+      <div>
+        <label htmlFor="router-text" className="mb-1.5 block text-sm font-medium">{t("Sample text")}</label>
+        <textarea id="router-text" name="text" rows={3} required maxLength={2048}
+          className="w-full rounded-lg bg-surface-2 p-3 text-base text-text-main sm:text-sm" />
+        <p className="mt-1 text-xs text-text-muted">{t("Use non-sensitive text up to 2,048 bytes. The simulation does not store it.")}</p>
+      </div>
+      {dirty && <p className="text-sm">{t("Save your preferences before simulating.")}</p>}
+      <Button type="submit" icon="play_arrow" className="self-start" disabled={busy || dirty || !selection}>{t("Simulate")}</Button>
+    </form>
+  </Card>;
+}
+
+function Decision({ result, name, locale }) {
+  const { plan, diagnostics, reason } = result;
+  const issues = new Map(diagnostics.map(item => [item.connectionId, item]));
+  const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "medium", timeZone: "UTC" });
+  return <Card title={t("Simulation result")} icon="route">
+    <div className="space-y-4" aria-live="polite">
+      <p className="text-sm">{t("Strategy")}{": "}{t(strategies[plan.strategy])} · {t("Dispatch not authorized")}</p>
+      {reason && <p className="text-sm">{explained(reason)}</p>}
+      {plan.state === "no_eligible_candidate" && <p className="font-medium">{t("No eligible connections.")}</p>}
+      {plan.state === "no_comparable_estimates" && <p className="font-medium">{t("No comparable cost estimates.")}</p>}
+      {plan.order.length > 0 && <div>
+        <h3 className="font-medium">{t("Proposed order")}</h3>
+        <ol className="ml-5 mt-1 list-decimal space-y-1 text-sm">{plan.order.map(id => <li key={id} className="break-words">{name(id)}</li>)}</ol>
+      </div>}
+      <div className="grid min-w-0 gap-3 lg:grid-cols-2">
+        {plan.considered.map(item => {
+          const e = item.evidence;
+          const issue = issues.get(item.connectionId)?.issue;
+          const reasons = [...new Set([...item.reasons.filter(code => code !== "eligible_for_planning"), ...(issue ? [issue] : [])].map(explained))];
+          return <article key={item.connectionId} className="min-w-0 space-y-2 rounded-lg border border-border-subtle bg-surface-2 p-3 text-sm">
+            <h3 className="break-words font-semibold">{name(item.connectionId)}</h3>
+            <p>{t(modes[item.mode])} · {t(item.eligible ? "Eligible for planning" : "Excluded from planning")}</p>
+            <dl className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[auto_1fr]">
+              <dt className="text-text-muted">{t("Availability")}</dt><dd>{t(availabilityLabel(e))}</dd>
+              {e.availabilityObservedAt !== null && <>
+                <dt className="text-text-muted">{t("Last direct response")}</dt>
+                <dd><time dateTime={new Date(e.availabilityObservedAt).toISOString()}>{dateFormat.format(e.availabilityObservedAt)} UTC</time></dd>
+              </>}
+              <dt className="text-text-muted">{t("Operational path")}</dt><dd>{t(paths[e.operationalPath] ?? "Operational path unavailable")}</dd>
+              <dt className="text-text-muted">{t("Financial capacity")}</dt><dd>{t(capacity[e.financialStatus])}{e.financialSource !== "unknown" && <> · {t(sources[e.financialSource])}</>}</dd>
+              <dt className="text-text-muted">{t("Estimated cost")}</dt><dd className="break-all">{exactUsd(e.comparableAmountNanoUsd, locale) ?? t(costStates[e.costStatus] ?? "Unknown")}</dd>
+            </dl>
+            {reason !== "model_not_authorized" && reasons.length > 0 && <ul className="list-disc space-y-1 pl-5 text-text-muted">
+              {reasons.map(text => <li key={text}>{text}</li>)}
+            </ul>}
+          </article>;
+        })}
+      </div>
+    </div>
+  </Card>;
+}
+
+export default function SmartRouter() {
+  const locale = useSyncExternalStore(onLocaleChange, getCurrentLocale, () => "en");
+  const [index, setIndex] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [message, setMessage] = useState(null);
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    const abort = new AbortController();
+    api(null, abort.signal).then(data => {
+      if (abort.signal.aborted) return;
+      setIndex(data);
+      setDraft(data.preferences);
+      setMessage(null);
+      setResult(null);
+    }).catch(error => { if (!abort.signal.aborted) setMessage({ error: error.code }); });
+    return () => abort.abort();
+  }, [refresh]);
+
+  async function submit(input) {
+    setBusy(true);
+    setMessage(null);
+    setResult(null);
+    try {
+      const response = await api(input);
+      if (response.preferences) {
+        setIndex(data => ({ ...data, preferences: response.preferences }));
+        setDraft(response.preferences);
+        setMessage({ saved: true });
+      } else setResult(response);
+    } catch (error) { setMessage({ error: error.code ?? "router_information_unavailable" }); }
+    finally { setBusy(false); }
+  }
+
+  const name = id => index?.connections.find(item => item.id === id)?.name ?? t("Connection") + " · " + id.slice(0, 8);
+  const dirty = draft !== index?.preferences;
+  return <section aria-label={t("Smart Router")} className="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-5">
+    <Card title={t("Smart Router")} icon="route">
+      <div className="space-y-2 text-sm">
+        <p className="font-semibold">{t("Administrative simulation only")}</p>
+        <p>{t("Saving preferences and running a simulation do not activate routing or authorize dispatch.")}</p>
+        <p className="text-text-muted">{t("A missing recent response leaves availability unknown. The provider may still be reachable.")}</p>
+        <p className="text-text-muted">{t("Adaptive budget capacity may be unknown before the accounting day opens.")}</p>
+        <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => setRefresh(value => value + 1)}>{t("Refresh")}</Button>
+      </div>
+    </Card>
+    {message && <p role={message.saved ? "status" : "alert"} className="text-sm">{message.saved ? t("Routing preferences saved.") : explained(message.error)}</p>}
+    {!index && !message && <p role="status">{t("Loading Smart Router…")}</p>}
+    {index?.truncated && <p className="text-sm">{t("Only the first 100 entries are shown.")}</p>}
+    {index && draft && <div className="grid min-w-0 gap-5 xl:grid-cols-2">
+      <Preferences value={draft} connections={index.connections} name={name} onChange={next => { setDraft(next); setResult(null); }}
+        save={() => submit({ action: "save_preferences", ...draft })} dirty={dirty} busy={busy} />
+      <Simulation keys={index.keys} run={submit} dirty={dirty} busy={busy} />
+    </div>}
+    {result && <Decision result={result} name={name} locale={locale} />}
+  </section>;
+}

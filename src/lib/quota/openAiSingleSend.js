@@ -1,0 +1,67 @@
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { PROVIDERS } from "open-sse/config/providers.js";
+
+const OPENAI_ENDPOINT = new URL(PROVIDERS.openai.baseUrl);
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Build a single-use dispatcher before the persistent barrier. A loopback origin
+ * is solely for isolated transport tests; it cannot point to a hostname or proxy.
+ */
+export function prepareOpenAiSingleSend({ timeoutMs = 30_000, loopbackOrigin } = {}) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
+    throw new TypeError("Invalid OpenAI single-send timeout");
+  }
+  const loopback = loopbackOrigin === undefined ? null : new URL(loopbackOrigin);
+  if (loopback && (loopback.protocol !== "http:" || loopback.hostname !== "127.0.0.1" || !loopback.port ||
+      loopback.username || loopback.password || loopback.pathname !== "/" || loopback.search || loopback.hash)) {
+    throw new TypeError("Invalid OpenAI loopback origin");
+  }
+  const destination = loopback ? new URL(OPENAI_ENDPOINT.pathname, loopback) : OPENAI_ENDPOINT;
+  const request = loopback ? httpRequest : httpsRequest;
+  let used = false;
+
+  return function send({ url, method, headers, body, redirect, signal }) {
+    if (used) throw new Error("OpenAI dispatcher already used");
+    used = true;
+    if (url !== OPENAI_ENDPOINT.href || method !== "POST" || redirect !== "error" ||
+        typeof body !== "string" || Object.keys(headers).sort().join(",") !== "Authorization,Content-Type") {
+      throw new TypeError("Invalid OpenAI single-send submission");
+    }
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    return new Promise((resolve, reject) => {
+      // No agent pool, fetch wrapper, proxy, redirect or application retry.
+      const req = request(destination, {
+        agent: false, method, signal: combined, ...(loopback ? {} : { rejectUnauthorized: true }),
+        headers: { ...headers, "Content-Length": Buffer.byteLength(body, "utf8") },
+      }, res => {
+        let bytes = 0;
+        const chunks = [];
+        res.on("error", () => reject(combined.reason ?? new Error("OpenAI response interrupted")));
+        res.on("data", chunk => {
+          bytes += chunk.length;
+          if (bytes > MAX_RESPONSE_BYTES) {
+            reject(new Error("OpenAI response exceeds limit"));
+            res.destroy();
+          } else {
+            chunks.push(chunk);
+          }
+        });
+        res.on("end", () => {
+          try {
+            const status = res.statusCode;
+            const payload = [204, 205, 304].includes(status) ? null : Buffer.concat(chunks);
+            resolve(new Response(payload, { status, headers: res.headers }));
+          } catch {
+            reject(new Error("Invalid OpenAI response"));
+          }
+        });
+      });
+      req.on("error", () => reject(combined.reason ?? new Error("OpenAI transport failed")));
+      req.end(body);
+    });
+  };
+}

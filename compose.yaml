@@ -1,0 +1,28 @@
+services:
+  piporouter:
+    platform: linux/arm64
+    build:
+      context: .
+      dockerfile: Dockerfile.preview
+      args:
+        PIPOROUTER_REVISION: ${PIPOROUTER_REVISION:?Set PIPOROUTER_REVISION to the verified commit SHA}
+    env_file:
+      - ${PIPOROUTER_ENV_FILE:?Set PIPOROUTER_ENV_FILE to the private environment file}
+    environment:
+      ENABLE_REQUEST_LOGS: "false"
+      OBSERVABILITY_ENABLED: "false"
+      QUOTA_COLLECTOR_ENABLED: "false"
+      ATTEMPT_REGISTRY_OPENAI_DIRECT: "false"
+      MODEL_CATALOG_SYNC: "off"
+      PIPOROUTER_LOCKED_RUNTIME: "1"
+    ports:
+      - "127.0.0.1:${PIPOROUTER_PORT:-20128}:20128"
+    volumes:
+      - data:/app/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  data:

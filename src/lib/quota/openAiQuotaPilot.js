@@ -1,0 +1,235 @@
+import { createHash, randomUUID } from "node:crypto";
+import { DefaultExecutor } from "open-sse/executors/default.js";
+import { PROVIDERS } from "open-sse/config/providers.js";
+import { createNodeSqliteAdapter } from "../db/adapters/nodeSqliteAdapter.js";
+import { getApiKeyByKey } from "../db/repos/apiKeysRepo.js";
+import { createAttemptRegistryRepository } from "../db/repos/attemptRegistryRepo.js";
+import { assertQuotaEnforcementStorage, createQuotaEnforcementRepository } from "../db/repos/quotaEnforcementRepo.js";
+import { isProtectedChatRoute, readClientConnectionPolicy } from "@/sse/services/connectionEligibility.js";
+import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isOpenAiModelShadowed, prepareOpenAiDirectBody, validTextRequest } from "./openAiProtectedRequest.js";
+import { normalizeUsage } from "./openAiDirectAttemptPilot.js";
+
+const ROUTE = "chat_completions";
+const failedCoverageEpochs = new Set();
+
+export async function openQuotaPilotWriter(file, options) {
+  const db = await createNodeSqliteAdapter(file, options);
+  try {
+    db.exec("PRAGMA synchronous = FULL");
+    assertQuotaEnforcementStorage(db);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function sameConnection(a, b) {
+  return b?.isActive === 1 && b.provider === a.provider && b.authType === a.authType &&
+    b.updatedAt === a.updatedAt && b.data === a.data;
+}
+
+function transportFailure(error, signal) {
+  if (error?.name === "TimeoutError" || signal.reason?.name === "TimeoutError") return "timeout";
+  return signal.aborted || error?.name === "AbortError" ? "cancelled" : "transport_error";
+}
+
+/**
+ * Internal protected submission pipeline. Its caller owns the transport and
+ * attestations. No application route constructs it. Never pass client-supplied
+ * implementations.
+ */
+export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTransport, attestSubmission, attestUsage,
+  now = Date.now, instanceId = randomUUID(), mode = "quota_only", readGuardInputs, coverageEpochId, budgetSimulation }) {
+  if (![prepareTransport, attestSubmission, attestUsage].every(fn => typeof fn === "function")) {
+    throw new TypeError("Protected pilot dependencies are required");
+  }
+  const isBudget = mode === "budget_manager" && typeof budgetSimulation === "function";
+  if (!isBudget && !["quota_only", "quota_guard"].includes(mode)) {
+    throw new TypeError("Invalid protected pilot mode");
+  }
+  const quantityField = isBudget ? "monetary" : mode === "quota_guard" ? "estimate" : "bound";
+  const failure = (status, code) => Response.json({ error: { code: code.replace(/^quota_only/, mode) } }, { status });
+  const registry = createAttemptRegistryRepository(db, { now });
+  const executor = new DefaultExecutor("openai");
+  const epochId = coverageEpochId ?? randomUUID();
+  const canonical = `openai/${model}`;
+  const readConnection = isBudget
+    ? () => db.get(`SELECT c.provider, c.authType, c.isActive, c.updatedAt, c.data FROM providerConnections c
+      WHERE c.id=? AND NOT EXISTS (SELECT 1 FROM quotaEnforcementConnections p WHERE p.connectionId=c.id)`, [connectionId])
+    : () => db.get(`SELECT c.provider, c.authType, c.isActive, c.updatedAt, c.data
+      FROM providerConnections c JOIN quotaEnforcementConnections p ON p.connectionId=c.id WHERE c.id=? AND p.mode=?`, [connectionId, mode]);
+  const isShadowed = () => isOpenAiModelShadowed(db, model);
+
+  return async function handle(request) {
+    const receivedAt = now();
+    if (coverageEpochId && failedCoverageEpochs.has(epochId)) return failure(503, "quota_only_coverage_unavailable");
+    if (!isProtectedChatRoute(request)) return failure(403, "quota_only_unsupported_route");
+    if (!hasProtectedOpenAiAuth(request)) {
+      return failure(401, "quota_only_local_key_required");
+    }
+    const { record, eligibleIds, denial } = await readClientConnectionPolicy(request, key => getApiKeyByKey(key, db));
+    if (denial) return denial;
+    if (!record?.isActive) return failure(401, "quota_only_local_key_required");
+    // Use the ingress snapshot. The pilot accepts only direct canonical model
+    // entries even if an existing key could reach other models via aliases.
+    if (!eligibleIds?.has(connectionId) ||
+        !allowsDirectOpenAiModel(record, canonical)) {
+      return failure(403, "quota_only_ineligible");
+    }
+    const body = await request.json().catch(() => null);
+    if (!validTextRequest(body, canonical)) return failure(400, "quota_only_unsupported_body");
+
+    let stage = "no_attempt";
+    const attemptId = randomUUID();
+    let version = 0;
+    let enforcement;
+    const event = () => {
+      const at = now();
+      return { attemptId, expectedVersion: version, eventId: randomUUID(), occurredAt: at, knownAt: at };
+    };
+    function persist(operation) {
+      try {
+        return operation();
+      } catch (error) {
+        if (coverageEpochId) {
+          failedCoverageEpochs.add(epochId);
+          try {
+            registry.markCoverageGap({ id: epochId, occurredAt: now(), reason: "storage_failure" });
+          } catch {
+            // The process will still deny and a new owner cannot reuse this receipt.
+          }
+        }
+        throw error;
+      }
+    }
+    const write = (kind, details) => {
+      version = persist(() => registry[kind]({ ...event(), ...details })).version;
+    };
+
+    function closeWithoutSend(outcome) {
+      write("finish", { state: "not_sent", outcome, noSendEvidence: "before_transport_invocation" });
+      if (stage === "reserved") persist(() => enforcement.settle({ attemptId }));
+      stage = "done";
+    }
+
+    try {
+      if (isShadowed()) return failure(403, "quota_only_unsupported_model");
+      const connection = readConnection();
+      if (connection?.provider !== "openai" || connection.authType !== "apikey" || connection.isActive !== 1) {
+        return failure(403, "quota_only_connection_unavailable");
+      }
+      const { apiKey } = JSON.parse(connection.data);
+      if (typeof apiKey !== "string" || !apiKey) return failure(403, "quota_only_connection_unavailable");
+      // Only the selected key reaches the executor. No overrides, relay links,
+      // proxies, provider workspace headers or connection refresh are used.
+      const credentials = { apiKey };
+      const url = executor.buildUrl(model, false, 0, credentials);
+      const finalBody = prepareOpenAiDirectBody(executor, model, body, credentials);
+      if (url !== PROVIDERS.openai.baseUrl || !validTextRequest(finalBody, model)) {
+        return failure(403, "quota_only_unsupported_submission");
+      }
+      const headers = Object.freeze(executor.buildHeaders(credentials, false, url, model, finalBody));
+      if (headers.Authorization !== `Bearer ${apiKey}` ||
+          Object.keys(headers).some(name => name !== "Authorization" && name !== "Content-Type")) {
+        return failure(403, "quota_only_unsupported_submission");
+      }
+      const submission = Object.freeze({ url, method: "POST", body: JSON.stringify(finalBody), headers, redirect: "error",
+        signal: request.signal });
+      const submissionIdentity = createHash("sha256").update(JSON.stringify([connectionId, model, url, headers, submission.body])).digest("hex");
+      const proof = await attestSubmission(Object.freeze({ connectionId, model, url, body: submission.body, apiKey, submissionIdentity }));
+      if (proof?.submissionIdentity !== submissionIdentity || (!isBudget && !proof.binding) || !proof[quantityField]) {
+        return failure(403, isBudget && proof?.reason ? proof.reason : "quota_only_evidence_unavailable");
+      }
+      // Nothing can substitute a different request after this point. The
+      // callback preparing the dispatcher receives none of the outbound data.
+      const isSubmissionCurrent = () => sameConnection(connection, readConnection()) && !isShadowed() && now() < (proof.validUntil ?? Infinity);
+      enforcement = isBudget ? budgetSimulation({ proof, isSubmissionCurrent, registry }) : createQuotaEnforcementRepository(db, {
+        now, mode, readGuardInputs, coverageOwnerId: coverageEpochId ? instanceId : undefined, isSubmissionCurrent,
+      });
+      const at = now();
+      if (!persist(() => registry.readCoverage(epochId))) {
+        if (coverageEpochId) return failure(403, "quota_only_coverage_unavailable");
+        registry.openEpoch({ id: epochId, instanceId, instrumentationVersion: isBudget ? "budget-simulated-json-v1" : mode === "quota_guard" ? "quota-guard-json-v1" : "quota-only-json-v1", route: ROUTE,
+          operation: "chat", transport: "http", barrierCertified: true, openedAt: at });
+      }
+      version = persist(() => registry.prepare({ request: { id: randomUUID(), route: ROUTE, requestedModel: canonical, receivedAt },
+        attempt: { id: attemptId, epochId, provider: "openai", connectionId, purpose: "primary" },
+        eventId: randomUUID(), occurredAt: at, knownAt: at })).version;
+      stage = "prepared";
+      const decision = persist(() => enforcement.reserve({ attemptId, model, eligibility: "allowed", binding: proof.binding,
+        [quantityField]: proof[quantityField] }));
+      if (decision.state !== "reserved" || decision.replay) {
+        closeWithoutSend("invalid_request");
+        return failure(403, isBudget ? decision.reason ?? "quota_only_denied" : "quota_only_denied");
+      }
+      stage = "reserved";
+      const credentialVersionId = proof.binding?.credentialVersionId;
+      const expectedWindow = isBudget ? decision.window : proof[quantityField].windowStart;
+      const send = await prepareTransport();
+      if (typeof send !== "function") throw new TypeError("Protected pilot transport unavailable");
+      if (coverageEpochId && failedCoverageEpochs.has(epochId)) {
+        closeWithoutSend("internal_error");
+        return failure(503, "quota_only_coverage_unavailable");
+      }
+      if (request.signal.aborted) {
+        closeWithoutSend("cancelled");
+        return failure(499, "quota_only_cancelled");
+      }
+      const permit = persist(() => enforcement.arm({ attemptId, eventId: randomUUID(), credentialVersionId }));
+      if (!permit.dispatch) {
+        closeWithoutSend("invalid_request");
+        return failure(403, isBudget ? permit.reason ?? "quota_only_denied" : "quota_only_denied");
+      }
+
+      // arm() increments the same Registry attempt. Never yield or retry
+      // between this point and the single transport call.
+      version++;
+      stage = "possible";
+      if (request.signal.aborted || (isBudget && !permit.isUsable(now())) ||
+          now() >= Math.min(permit.dispatchBefore, proof.validUntil ?? Infinity)) {
+        write("finish", { state: "uncertain", outcome: request.signal.aborted ? "cancelled" : "timeout" });
+        return failure(409, "quota_only_permit_unusable");
+      }
+      const response = await send(isBudget ? Object.freeze({
+        method: submission.method, body: submission.body, signal: submission.signal,
+      }) : submission);
+      write("acknowledge", { source: "transport", providerAccepted: "unknown", httpStatus: response.status });
+      if (response.redirected || (response.status >= 300 && response.status < 400)) {
+        write("finish", { state: "closed", outcome: "provider_error" });
+        return failure(502, "quota_only_redirect");
+      }
+      const json = /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
+        ? await response.clone().json().catch(() => null) : null;
+      if (isBudget && typeof json?.model === "string" && /^[a-z0-9][a-z0-9_.:-]{0,199}$/i.test(json.model) &&
+          !/^sk-/i.test(json.model)) write("observeReturnedModel", { returnedModel: json.model });
+      const usage = normalizeUsage(json?.usage);
+      const complete = response.ok && json?.model === model && Array.isArray(json.choices) && json.choices.length === 1 &&
+        Boolean(json.choices[0]?.finish_reason) && usage?.inputTokens != null && usage.outputTokens != null;
+      let usageEventId;
+      if (usage) {
+        const usageEvent = persist(() => enforcement.recordUsage({ ...event(), usage: { ...usage, quality: "measured", source: "provider",
+          completeness: complete ? "complete" : "partial" } }));
+        version = usageEvent.version;
+        usageEventId = usageEvent.eventId;
+      }
+      write("finish", { state: "closed", outcome: response.ok && json ? "completed" : "provider_error" });
+      stage = "done";
+      if (response.ok && !json) return failure(502, "quota_only_unexpected_response");
+      if (complete) {
+        const attribution = await attestUsage({ attemptId, usageEventId, expectedWindow, usage });
+        if (attribution) persist(() => enforcement.settle({ attemptId, attribution: { ...attribution, usageEventId } }));
+      }
+      return response;
+    } catch (error) {
+      const status = stage === "possible" || stage === "done" ? 502 : 503;
+      try {
+        if (stage === "prepared" || stage === "reserved") closeWithoutSend("internal_error");
+        else if (stage === "possible") write("finish", { state: "uncertain", outcome: transportFailure(error, request.signal) });
+      } catch {
+        // Without a persisted outcome, the Registry and reservation remain for recovery.
+      }
+      return failure(status, "quota_only_unavailable");
+    }
+  };
+}

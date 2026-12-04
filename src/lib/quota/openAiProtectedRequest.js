@@ -1,0 +1,32 @@
+const UNACCEPTED_AUTH_HEADERS = ["x-api-key", "x-goog-api-key", "x-9r-cli-token", "openai-organization", "openai-project"];
+const BODY_FIELDS = ["model", "messages", "max_completion_tokens", "n", "stream"];
+const TEXT_ROLES = ["user", "system"];
+
+export function validTextRequest(body, model) {
+  return body && typeof body === "object" && Object.keys(body).every(key => BODY_FIELDS.includes(key)) &&
+    body.model === model && (body.stream === undefined || body.stream === false) &&
+    (body.n === undefined || body.n === 1) &&
+    Number.isSafeInteger(body.max_completion_tokens) && body.max_completion_tokens > 0 &&
+    Array.isArray(body.messages) && body.messages.length > 0 &&
+    body.messages.every(message => message && Object.keys(message).length === 2 &&
+      TEXT_ROLES.includes(message.role) && typeof message.content === "string");
+}
+
+export function hasProtectedOpenAiAuth(request) {
+  return /^Bearer[ \t]+\S+$/i.test(request.headers.get("authorization") ?? "") &&
+    !UNACCEPTED_AUTH_HEADERS.some(header => request.headers.has(header)) && !new URL(request.url).searchParams.has("key");
+}
+
+export function allowsDirectOpenAiModel(record, canonical) {
+  return !record.access?.restricted || record.access.allow.some(entry => entry.toLowerCase() === canonical.toLowerCase());
+}
+
+export function isOpenAiModelShadowed(db, model) {
+  const canonical = `openai/${model}`;
+  return Boolean(db.get("SELECT 1 FROM combos WHERE name IN (?, ?)", [canonical, model]) ||
+    db.get("SELECT 1 FROM kv WHERE scope='modelAliases' AND key IN (?, ?)", [canonical, model]));
+}
+
+export function prepareOpenAiDirectBody(executor, model, body, credentials) {
+  return executor.transformRequest(model, { ...body, model, stream: false, n: 1 }, false, credentials);
+}
