@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Self-hosted, open-source infrastructure for direct OpenAI access and visibility into AI usage, quotas and costs.">
+  <meta name="theme-color" content="#0B1120">
+  <title>PipoRouter · Open Source AI Infrastructure</title>
+  <link rel="icon" href="/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="canonical" href="https://piporouter.com/">
+  <link rel="alternate" hreflang="pt-BR" href="https://piporouter.com/pt-br/">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="shell header">
+    <a class="brand" href="/"><img src="/mark.svg" alt="" width="38" height="38">PipoRouter</a>
+    <nav>
+      <a href="#install">Install</a>
+      <a href="/docs">Documentation</a>
+      <a href="/github">GitHub</a>
+      <a href="/pt-br/" hreflang="pt-BR" lang="pt-BR">Português (BR)</a>
+    </nav>
+  </header>
+  <main class="shell" id="main">
+    <section class="hero">
+      <div>
+        <p class="edition">Developer Preview <span>0.1.0-preview.1</span></p>
+        <h1>Open Source AI<br>Infrastructure<span>.</span></h1>
+        <p class="slogan">Your AI. Your resources. Your rules.</p>
+        <p class="lead">Run an AI gateway on your own infrastructure. Start with direct OpenAI access, inspect usage and quotas, and explore budget and routing policies locally.</p>
+        <div class="actions">
+          <a class="button primary" href="#install">Get started</a>
+          <a class="button" href="/github">View the source</a>
+        </div>
+        <p class="platform">Linux ARM64 · Docker Compose · MIT</p>
+      </div>
+      <figure class="flow">
+        <figcaption>Supported request path</figcaption>
+        <ol>
+          <li><span>Your application</span><small>Local API key</small></li>
+          <li class="flow-active"><span>PipoRouter gateway</span><small>Chat Completions</small></li>
+          <li><span>OpenAI direct</span><small>Verified HTTPS · JSON and SSE</small></li>
+        </ol>
+      </figure>
+    </section>
+    <section class="section">
+      <h2>What you can do</h2>
+      <p class="lead">The first Developer Preview pairs a working gateway with tools to understand and plan resource use.</p>
+      <div class="features"><article><p class="status">Operational</p><h3>Connect</h3><p>Run direct OpenAI Chat Completions over verified HTTPS. Use administrative login and local API keys to control access.</p></article>
+<article><p class="status">Administrative</p><h3>Understand</h3><p>Review reported usage, quota and cost data alongside local evidence. Coverage can be partial and provider records can arrive late.</p></article>
+<article><p class="status">Experimental</p><h3>Control</h3><p>Manage connection eligibility and inspect an isolated Quota Guard pilot. Quota Guard estimates usage and carries residual billing risk.</p></article>
+<article><p class="status">Simulated</p><h3>Optimize</h3><p>Preview budget reservations and compare Smart Router strategies. Conventional inference runs independently of both simulations.</p></article></div>
+    </section>
+    <section class="section" id="install">
+      <h2>Install on Linux ARM64</h2>
+      <p class="lead">Requires Git, Docker Engine, Buildx and Compose v2. The initial installation listens on loopback. Use only the supported direct OpenAI connection.</p>
+      <div class="install-panel">
+        <h3>Quick install</h3>
+        <pre tabindex="0"><code>(d=$(mktemp -d) &amp;&amp; cd &quot;$d&quot; &amp;&amp;
+  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/install.sh -o install.sh &amp;&amp;
+  printf &#x27;%s  install.sh\n&#x27; &#x27;9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680&#x27; | sha256sum -c - &amp;&amp;
+  sh install.sh)</code></pre>
+        <details>
+          <summary>Inspect and verify first</summary>
+          <pre tabindex="0"><code>mkdir piporouter-install-review &amp;&amp;
+cd piporouter-install-review &amp;&amp;
+curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.1/install.sh &amp;&amp;
+curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.1/install.sh.sha256 &amp;&amp;
+sha256sum -c install.sh.sha256</code></pre>
+          <p>After verifying the checksum, inspect the script, then run it when ready.</p>
+          <pre tabindex="0"><code>less install.sh
+sh install.sh</code></pre>
+        </details>
+        <div class="downloads">
+          <a href="/releases/0.1.0-preview.1/install.sh">Versioned installer</a>
+          <a href="/releases/0.1.0-preview.1/install.sh.sha256">SHA-256 file</a>
+          <a href="https://github.com/RealBrubru/piporouter/blob/24dddccefccd6022e860560c418a61ded6d3455b/DOCKER.md">Docker installation guide</a>
+        </div>
+      </div>
+    </section>
+    <section class="scope">
+      <h2>Developer Preview limits</h2>
+      <p>The supported inference path is direct OpenAI text Chat Completions. Other providers, custom endpoints, proxies and relays are outside this preview. Quota Only is unavailable for real traffic. Cost and savings views depend on the source and coverage of the evidence.</p>
+    </section>
+  </main>
+  <footer class="shell footer">
+    <p>Open source under the MIT License.</p>
+    <a href="https://github.com/RealBrubru/piporouter/blob/24dddccefccd6022e860560c418a61ded6d3455b/LICENSE">License</a>
+    <a href="/github">GitHub</a>
+  </footer>
+</body>
+</html>
