@@ -6,7 +6,7 @@
 
 *Your AI. Your resources. Your rules.*
 
-[Leia em português](README.pt-BR.md)
+[Official website](https://piporouter.com) · [Leia em português](README.pt-BR.md)
 
 ![PipoRouter color palette](docs/fork/piporouter-palette.svg)
 

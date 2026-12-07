@@ -1,5 +1,7 @@
 # PipoRouter project site
 
+The official domain, [piporouter.com](https://piporouter.com), went live on December 7, 2026.
+
 Serve only the contents of `public/`. The English page is at `/` and Brazilian Portuguese is at `/pt-br/`. The site uses local HTML, CSS and the project mark. It needs a static file server with no application upstream.
 
 The public routes `/docs` and `/github` redirect to the official documentation and repository. Map `/install.sh` directly to `/releases/0.1.0-preview.1/install.sh` without a response transformation or generic HTML fallback. Serve the installer and checksum as plain text. Keep all versioned installer bytes stable.
