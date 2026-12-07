@@ -56,13 +56,18 @@
       <h2>Install on Linux ARM64</h2>
       <p class="lead">Requires Git, Docker Engine, Buildx and Compose v2. The initial installation listens on loopback. Use only the supported direct OpenAI connection.</p>
       <div class="install-panel">
-        <h3>Quick install</h3>
-        <pre tabindex="0"><code>(d=$(mktemp -d) &amp;&amp; cd &quot;$d&quot; &amp;&amp;
-  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/install.sh -o install.sh &amp;&amp;
+        <h3>Quick Install</h3>
+        <pre tabindex="0"><code>curl -fsSL https://piporouter.com/install.sh | sh</code></pre>
+        <p>Quick Install executes the bytes received from the domain as they arrive, before checking a checksum. A broken download can leave a partial installation, and a plain shell pipeline can hide a curl failure. Verified Install checks the complete file against the published SHA-256 before running it.</p>
+        <details>
+          <summary>Verified Install</summary>
+          <pre tabindex="0"><code>(d=$(mktemp -d) &amp;&amp; cd &quot;$d&quot; &amp;&amp;
+  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.1/install.sh -o install.sh &amp;&amp;
   printf &#x27;%s  install.sh\n&#x27; &#x27;9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680&#x27; | sha256sum -c - &amp;&amp;
   sh install.sh)</code></pre>
+        </details>
         <details>
-          <summary>Inspect and verify first</summary>
+          <summary>Manual installation</summary>
           <pre tabindex="0"><code>mkdir piporouter-install-review &amp;&amp;
 cd piporouter-install-review &amp;&amp;
 curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.1/install.sh &amp;&amp;

@@ -34,7 +34,19 @@ AI resources are spread across providers, subscriptions, credits, and quotas. It
 
 ## Quick start on Linux ARM64
 
-Install Git, Docker Engine with local socket access, Buildx, Compose v2, a POSIX shell, curl and standard Linux utilities including `ss`. From a private checkout with the reviewed installer from `4c964df`, run:
+Install Git, Docker Engine with local socket access, Buildx, Compose v2, a POSIX shell, curl and standard Linux utilities including `ss`.
+
+### Quick Install
+
+```sh
+curl -fsSL https://piporouter.com/install.sh | sh
+```
+
+Quick Install executes the bytes received from the domain as they arrive, before checking a checksum. A broken download can leave a partial installation, and a plain shell pipeline can hide a curl failure. Verified Install checks the complete file against the published SHA-256 before running it.
+
+### Verified Install
+
+Use the [verified download and manual installation instructions](DOCKER.md#verified-install). To install from a checkout containing the reviewed installer at `4c964df`, run:
 
 ```sh
 echo '9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh

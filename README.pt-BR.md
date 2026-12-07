@@ -34,7 +34,19 @@ Os recursos de IA se espalham por provedores, assinaturas, créditos e franquias
 
 ## Instalação rápida em Linux ARM64
 
-Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell POSIX, curl e utilitários Linux incluindo `ss`. Em um checkout privado com o instalador revisado de `4c964df`, execute:
+Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell POSIX, curl e utilitários Linux incluindo `ss`.
+
+### Quick Install · Instalação rápida
+
+```sh
+curl -fsSL https://piporouter.com/install.sh | sh
+```
+
+A instalação rápida executa os bytes recebidos do domínio à medida que chegam, antes de conferir o checksum. Um download interrompido pode deixar uma instalação parcial, e um pipeline simples pode ocultar uma falha do curl. A instalação verificada confere o arquivo completo com o SHA-256 publicado antes de executá-lo.
+
+### Verified Install · Instalação verificada
+
+Siga as [instruções de download verificado e instalação manual](DOCKER.md#verified-install). Para instalar de um checkout com o instalador revisado em `4c964df`, execute:
 
 ```sh
 echo '9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
