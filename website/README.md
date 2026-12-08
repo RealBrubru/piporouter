@@ -11,7 +11,7 @@ The public routes `/docs` and `/github` redirect to the official documentation a
 - The English and Portuguese HTML and the CSS were prepared for the project site.
 - The mark comes from the project's tracked `public/favicon.svg`.
 - The installer is an exact copy of [install.sh at 4c964df](https://github.com/RealBrubru/piporouter/blob/4c964dfadb21b62a31b8e7f1ec17cd39756e1d94/install.sh). It pins application checkpoint `530d339008d3bbd0a949771cd671b5a2e23eb5c1`.
-- The installer SHA-256 is `9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680`. The versioned checksum file states the same value. The quick command verifies this pinned checksum before invoking the shell.
+- The installer SHA-256 is `9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680`. The versioned checksum file states the same value. Verified Install checks this pinned checksum before invoking the shell. Quick Install runs the bytes as they arrive.
 
 From this directory, check every public asset before staging:
 

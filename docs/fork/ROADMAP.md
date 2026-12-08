@@ -63,9 +63,16 @@ Plan the Developer Preview after the initial Smart Router and Cost & Savings Das
 
 ## Backlog sem ordem rígida de implementação
 
-- **Catálogo e preços.** Dynamic Model Discovery, Dynamic Pricing Discovery, Dynamic Free Model Discovery e Dynamic Discount Discovery.
+- **Catalog and pricing.** Dynamic Model Discovery, Dynamic Pricing Discovery, Dynamic Free Model Discovery, and Dynamic Discount Discovery. Keep discovered models separate from account-specific quota eligibility.
 - **Pricing UI e precisão monetária.** Oferecer edição manual com fonte, vigência e precisão adaptativa. Em Pricing Settings, investigar modal transparente, ausência de acesso pela navegação normal, lista restrita a GH e TOKENROUTER e texto da fórmula desatualizado. Verificar com fixtures a diferença entre a API de listagem e a resolução de preços por modelo. [Página](../../src/app/dashboard/settings/pricing/page.js) · [Repositório de preços](../../src/lib/db/repos/pricingRepo.js)
-- **Free Tier Verification.** Verificação experimental da elegibilidade no backlog de Dynamic Free Model Discovery. [Procedimento proposto](DECISIONS.md#verificação-experimental-de-elegibilidade)
+- **Free Tier Verification.** Record account and model eligibility evidence separately from nominal quota configuration and final billing. Keep any experimental inference opt-in. [Proposed procedure](DECISIONS.md#verificação-experimental-de-elegibilidade)
+- **Provider Branding.** Distinguish the provider brand from administrator-defined connection names. Track logo provenance and usage permissions.
+- **Dynamic Quota Discovery.** Investigate account-specific quota groups, eligible models, and reset windows. Record source and freshness, and distinguish provider evidence from administrator declarations.
+- **Provider Native Spend Limits.** Investigate discovery of organization, project, and API key limits via administrative APIs, including enforcement state and billing-specific `429` errors. Test how zero-value limits interact with free allowances. Account for enforcement propagation delay and possible spend above the configured limit. [OpenAI spend limits](https://developers.openai.com/api/docs/guides/spend-limits)
+- **Credential Lifecycle and Expiration.** Track credential type, expiration, rotation and revocation status, and alert before expiry. Keep credentials and secret values out of logs and history.
+- **Organization Management UI.** Manage provider organizations and opaque collector credential references in the administrative UI.
+- **Quota Group Management UI.** Edit nominal quota groups, model membership, reset windows, and evidence provenance.
+- **Connection Binding UI.** Manage temporal organization, project, and key tracking bindings. Distinguish administrator declarations from verified identities.
 - **Providers responsive layout.** Investigate possible horizontal overflow on the Providers page at narrow widths.
 - **Smart Router mobile results.** Consider more compact candidate cards at narrow widths.
 - **Smart Router availability discovery.** Improve evidence for new and infrequently used connections. Keep unknown availability distinct from known unavailability and design any external checks separately.
