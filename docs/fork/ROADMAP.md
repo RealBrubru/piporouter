@@ -73,6 +73,10 @@ Plan the Developer Preview after the initial Smart Router and Cost & Savings Das
 - **Organization Management UI.** Manage provider organizations and opaque collector credential references in the administrative UI.
 - **Quota Group Management UI.** Edit nominal quota groups, model membership, reset windows, and evidence provenance.
 - **Connection Binding UI.** Manage temporal organization, project, and key tracking bindings. Distinguish administrator declarations from verified identities.
+- **Quota Dashboard UX.** Show an organization-wide overview of all quota groups and allow friendly organization and group display names while retaining stable identifiers.
+- **Unclassified Usage Details.** Show per-model usage and its classification evidence. Distinguish missing group membership from a missing provider service tier.
+- **Quota Dashboard time display.** Present local time alongside UTC and retain UTC as the reference for quota renewal.
+- **Quota Dashboard diagnostics and Guard configuration.** Make advanced diagnostics and Guard configuration collapsible or move them into separate views.
 - **Providers responsive layout.** Investigate possible horizontal overflow on the Providers page at narrow widths.
 - **Smart Router mobile results.** Consider more compact candidate cards at narrow widths.
 - **Smart Router availability discovery.** Improve evidence for new and infrequently used connections. Keep unknown availability distinct from known unavailability and design any external checks separately.
@@ -104,6 +108,8 @@ Propostas futuras para o [PipoRouter](PROJECT.md#direção-para-um-projeto-indep
 - **Node runtime warnings.** Investigate `MODULE_TYPELESS_PACKAGE_JSON` from source-based ESM entry points and the `node:sqlite` experimental warning. Keep module compatibility and SQLite diagnostics in scope for that review.
 
 ## Operational backlog
+
+- **Persistent operational relays.** Restore the administrative ingress and restricted OpenAI egress safely after a restart. Start closed and revalidate the loopback listeners, private sockets, bridge process identity, and active routing policy before forwarding traffic.
 
 - Retire obsolete images with no container references after checking live consumers and retained BuildKit layers. The private inventory identifies 13 images with approximately 12.08 GB in unique layers. Verify actual disk recovery separately.
 - Set rollback retention before retiring stopped containers. Check every reference to the development volume and keep the current rollback and private backups.
