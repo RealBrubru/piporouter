@@ -25,7 +25,7 @@
   <main class="shell" id="main">
     <section class="hero">
       <div>
-        <p class="edition">Developer Preview <span>0.1.0-preview.1</span></p>
+        <p class="edition">Developer Preview <span>0.1.0-preview.2</span></p>
         <h1>Open Source AI<br>Infrastructure<span>.</span></h1>
         <p class="slogan">Sua IA. Seus recursos. Suas regras.</p>
         <p class="lead">Execute um gateway de IA na sua infraestrutura. Comece pelo acesso direto à OpenAI, acompanhe uso e franquias e explore políticas de orçamento e roteamento localmente.</p>
@@ -33,7 +33,7 @@
           <a class="button primary" href="#install">Começar</a>
           <a class="button" href="/github">Ver código-fonte</a>
         </div>
-        <p class="platform">Linux ARM64 · Docker Compose · MIT</p>
+        <p class="platform">Linux AMD64 ou ARM64 · Docker Compose · MIT</p>
       </div>
       <figure class="flow">
         <figcaption>Fluxo de requisição suportado</figcaption>
@@ -53,7 +53,7 @@
 <article><p class="status">Simulado</p><h3>Otimizar</h3><p>Simule reservas de orçamento e compare estratégias do Smart Router. A inferência convencional opera independentemente das duas simulações.</p></article></div>
     </section>
     <section class="section" id="install">
-      <h2>Instale no Linux ARM64</h2>
+      <h2>Instale no Linux AMD64 ou ARM64</h2>
       <p class="lead">Requer Git, Docker Engine, Buildx e Compose v2. A instalação inicial escuta em loopback. Use somente a conexão direta com a OpenAI no escopo suportado.</p>
       <div class="install-panel">
         <h3>Quick Install · Instalação rápida</h3>
@@ -62,25 +62,25 @@
         <details>
           <summary>Verified Install · Instalação verificada</summary>
           <pre tabindex="0"><code>(d=$(mktemp -d) &amp;&amp; cd &quot;$d&quot; &amp;&amp;
-  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.1/install.sh -o install.sh &amp;&amp;
-  printf &#x27;%s  install.sh\n&#x27; &#x27;9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680&#x27; | sha256sum -c - &amp;&amp;
+  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.2/install.sh -o install.sh &amp;&amp;
+  printf &#x27;%s  install.sh\n&#x27; &#x27;6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502&#x27; | sha256sum -c - &amp;&amp;
   sh install.sh)</code></pre>
         </details>
         <details>
           <summary>Instalação manual</summary>
           <pre tabindex="0"><code>mkdir piporouter-install-review &amp;&amp;
 cd piporouter-install-review &amp;&amp;
-curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.1/install.sh &amp;&amp;
-curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.1/install.sh.sha256 &amp;&amp;
+curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.2/install.sh &amp;&amp;
+curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.2/install.sh.sha256 &amp;&amp;
 sha256sum -c install.sh.sha256</code></pre>
           <p>Depois de verificar o checksum, inspecione o script e execute quando estiver pronto.</p>
           <pre tabindex="0"><code>less install.sh
 sh install.sh</code></pre>
         </details>
         <div class="downloads">
-          <a href="/releases/0.1.0-preview.1/install.sh">Instalador versionado</a>
-          <a href="/releases/0.1.0-preview.1/install.sh.sha256">Arquivo SHA-256</a>
-          <a href="https://github.com/RealBrubru/piporouter/blob/24dddccefccd6022e860560c418a61ded6d3455b/DOCKER.md">Guia de instalação Docker</a>
+          <a href="/releases/0.1.0-preview.2/install.sh">Instalador versionado</a>
+          <a href="/releases/0.1.0-preview.2/install.sh.sha256">Arquivo SHA-256</a>
+          <a href="https://github.com/RealBrubru/piporouter/blob/master/DOCKER.md">Guia de instalação Docker</a>
         </div>
       </div>
     </section>

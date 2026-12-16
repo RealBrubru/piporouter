@@ -32,9 +32,11 @@ AI resources are spread across providers, subscriptions, credits, and quotas. It
 - **Budgets and Smart Router** simulate monetary reservations and explain candidate ordering. Conventional inference runs independently of those simulations.
 - **Cost & Savings** separates measured usage, internal reference prices and reported charges. Attribution can be partial. Unknown charges and savings stay unknown.
 
-## Quick start on Linux ARM64
+## Quick start on Linux AMD64 or ARM64
 
 Install Git, Docker Engine with local socket access, Buildx, Compose v2, a POSIX shell, curl and standard Linux utilities including `ss`.
+
+> The `0.1.0-preview.2` installer is a review candidate. The public Quick Install still serves `0.1.0-preview.1` until release. Native AMD64 validation is pending.
 
 ### Quick Install
 
@@ -46,17 +48,17 @@ Quick Install executes the bytes received from the domain as they arrive, before
 
 ### Verified Install
 
-Use the [verified download and manual installation instructions](DOCKER.md#verified-install). To install from a checkout containing the reviewed installer at `4c964df`, run:
+Use the [verified download and manual installation instructions](DOCKER.md#verified-install). To install from a checkout containing the reviewed installer at `60dd56d`, run:
 
 ```sh
-echo '9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
+echo '6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
 ```
 
 Open `http://127.0.0.1:20128`. Read `INITIAL_PASSWORD` privately in `~/.local/share/piporouter-preview/runtime.env`. The installer generates separate login and session secrets. SQLite persists in the project volume. Request content logging starts disabled. Use the installation's `manage` script with `ps`, `stop`, `start` or `restart`. See the [Docker guide](DOCKER.md) for verified download, custom port, backup, manual updates and rollback.
 
 ## Security and contributions
 
-The preview version is **0.1.0-preview.1**. Administrative views require login. The Attempt Registry records operational metadata and has partial coverage. Provider records may arrive late. Automatic updates and the inherited Cloudflare Tunnel are disabled. See the [roadmap](docs/fork/ROADMAP.md).
+The preview version is **0.1.0-preview.2**. Administrative views require login. The Attempt Registry records operational metadata and has partial coverage. Provider records may arrive late. Automatic updates and the inherited Cloudflare Tunnel are disabled. See the [roadmap](docs/fork/ROADMAP.md).
 
 Report ordinary issues with a commit SHA, platform and synthetic reproduction. For a security issue, use GitHub's private **Report a vulnerability** when available, or ask the maintainer for a private contact without disclosing details. Keep secrets, private data and operational logs out of issues and contributions. See the [contributor guide](docs/fork/README.md).
 

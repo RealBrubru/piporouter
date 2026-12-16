@@ -32,9 +32,11 @@ Os recursos de IA se espalham por provedores, assinaturas, créditos e franquias
 - **Budgets e Smart Router** simulam reservas monetárias e explicam a ordem dos candidatos. O tráfego convencional segue independente dessas simulações.
 - **Cost & Savings** separa consumo medido, tarifas internas de referência e cobranças reportadas. A atribuição pode ser parcial. Cobranças e economias desconhecidas permanecem indeterminadas.
 
-## Instalação rápida em Linux ARM64
+## Instalação rápida em Linux AMD64 ou ARM64
 
 Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell POSIX, curl e utilitários Linux incluindo `ss`.
+
+> O instalador `0.1.0-preview.2` é uma candidata em revisão. O Quick Install público serve `0.1.0-preview.1` até o lançamento. A homologação nativa em AMD64 está pendente.
 
 ### Quick Install · Instalação rápida
 
@@ -46,17 +48,17 @@ A instalação rápida executa os bytes recebidos do domínio à medida que cheg
 
 ### Verified Install · Instalação verificada
 
-Siga as [instruções de download verificado e instalação manual](DOCKER.md#verified-install). Para instalar de um checkout com o instalador revisado em `4c964df`, execute:
+Siga as [instruções de download verificado e instalação manual](DOCKER.md#verified-install). Para instalar de um checkout com o instalador revisado em `60dd56d`, execute:
 
 ```sh
-echo '9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
+echo '6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
 ```
 
 Abra `http://127.0.0.1:20128`. Consulte `INITIAL_PASSWORD` em privado no arquivo `~/.local/share/piporouter-preview/runtime.env`. O instalador gera segredos independentes para login e sessão. O SQLite persiste no volume do projeto. O registro de conteúdo começa desativado. Use o script `manage` da instalação com `ps`, `stop`, `start` ou `restart`. Consulte o [guia Docker](DOCKER.md) para download verificado, porta personalizada, backup, atualização manual e rollback.
 
 ## Segurança e contribuições
 
-A versão do preview é **0.1.0-preview.1**. As telas administrativas exigem login. O Attempt Registry registra metadados operacionais e tem cobertura parcial. Os dados do provedor podem chegar com atraso. Atualizações automáticas e o Cloudflare Tunnel herdado estão desativados. Consulte o [roadmap](docs/fork/ROADMAP.md).
+A versão do preview é **0.1.0-preview.2**. As telas administrativas exigem login. O Attempt Registry registra metadados operacionais e tem cobertura parcial. Os dados do provedor podem chegar com atraso. Atualizações automáticas e o Cloudflare Tunnel herdado estão desativados. Consulte o [roadmap](docs/fork/ROADMAP.md).
 
 Para reportar problemas, informe o commit, a plataforma e uma reprodução sintética. Para vulnerabilidades, use **Report a vulnerability** em privado no GitHub quando disponível, ou solicite ao mantenedor um contato privado sem divulgar detalhes. Preserve segredos, dados privados e logs operacionais fora das issues e contribuições. Consulte o [guia de contribuição](docs/fork/README.md).
 
