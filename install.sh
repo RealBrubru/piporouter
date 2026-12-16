@@ -3,17 +3,28 @@
 set -eu
 export GIT_NO_REPLACE_OBJECTS=1
 umask 077
-revision=530d339008d3bbd0a949771cd671b5a2e23eb5c1
+revision=33cd0deaee57ddce38d4dd6cb4200dedf20c0bb7
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
-[ "$(uname -s)/$(uname -m)" = Linux/aarch64 ] || die "Only Linux ARM64 is validated."
+platform_for() {
+    case "$1" in
+        Linux/x86_64|Linux/amd64|linux/x86_64|linux/amd64) echo linux/amd64 ;;
+        Linux/aarch64|Linux/arm64|linux/aarch64|linux/arm64) echo linux/arm64 ;;
+        *) return 1 ;;
+    esac
+}
+
+host=$(uname -s)/$(uname -m)
+platform=$(platform_for "$host") || die "Unsupported host: $host. Use Linux AMD64 (x86_64) or ARM64 (aarch64)."
 for tool in git docker tar ss curl od tr mkdir chmod dirname sha256sum cut; do
     command -v "$tool" >/dev/null || die "Missing prerequisite: $tool"
 done
 endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
 case ${DOCKER_HOST:-} in ""|unix://*) ;; *) die "Select a local Docker socket." ;; esac
 case "$endpoint" in unix://*) ;; *) die "Select a local Docker socket." ;; esac
-[ "$(docker info --format '{{.OSType}}/{{.Architecture}}')" = linux/aarch64 ] || die "A local Linux ARM64 Docker Engine is required."
+engine=$(docker info --format '{{.OSType}}/{{.Architecture}}') || die "Cannot inspect the local Docker Engine."
+engine_platform=$(platform_for "$engine") || die "Unsupported Docker Engine: $engine. Use a local Linux AMD64 or ARM64 engine."
+[ "$engine_platform" = "$platform" ] || die "Host ($platform) and local Docker Engine ($engine_platform) must use the same architecture."
 docker buildx version >/dev/null
 docker compose version >/dev/null
 
@@ -59,6 +70,7 @@ sh "$root/source/scripts/developer-preview/init-env.sh" "$root/runtime.env"
 printf '%s\n' "$port" > "$root/port"
 printf '%s\n' "$project" > "$root/project"
 printf '%s\n' "$revision" > "$root/revision"
+printf '%s\n' "$platform" > "$root/platform"
 if [ "${PIPOROUTER_OFFLINE_RUNTIME:-0}" = 1 ]; then
     printf 'networks:\n  default:\n    internal: true\n' > "$root/internal.yaml"
 fi
@@ -69,7 +81,8 @@ cd "$(dirname "$0")"
 root=$(pwd -P)
 PIPOROUTER_PORT=$(cat port)
 PIPOROUTER_REVISION=$(cat revision)
-export PIPOROUTER_PORT PIPOROUTER_REVISION PIPOROUTER_ENV_FILE="$root/runtime.env"
+PIPOROUTER_PLATFORM=$(cat platform)
+export PIPOROUTER_PORT PIPOROUTER_REVISION PIPOROUTER_PLATFORM PIPOROUTER_ENV_FILE="$root/runtime.env"
 if [ -f internal.yaml ]; then
     set -- -f "$root/internal.yaml" "$@"
 fi
