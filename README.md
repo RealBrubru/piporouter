@@ -36,7 +36,7 @@ AI resources are spread across providers, subscriptions, credits, and quotas. It
 
 Install Git, Docker Engine with local socket access, Buildx, Compose v2, a POSIX shell, curl and standard Linux utilities including `ss`.
 
-> The `0.1.0-preview.2` installer is a review candidate. The public Quick Install still serves `0.1.0-preview.1` until release. Native AMD64 validation is pending.
+> The `0.1.0-preview.2` installer is a review candidate. The public Quick Install still serves `0.1.0-preview.1` until release. Native installation validation passed on Linux AMD64 and ARM64.
 
 ### Quick Install
 

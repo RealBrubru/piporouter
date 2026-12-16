@@ -36,7 +36,7 @@ Os recursos de IA se espalham por provedores, assinaturas, créditos e franquias
 
 Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell POSIX, curl e utilitários Linux incluindo `ss`.
 
-> O instalador `0.1.0-preview.2` é uma candidata em revisão. O Quick Install público serve `0.1.0-preview.1` até o lançamento. A homologação nativa em AMD64 está pendente.
+> O instalador `0.1.0-preview.2` é uma candidata em revisão. O Quick Install público serve `0.1.0-preview.1` até o lançamento. A homologação nativa da instalação foi concluída em Linux AMD64 e ARM64.
 
 ### Quick Install · Instalação rápida
 

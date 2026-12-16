@@ -4,7 +4,7 @@ The preview.2 installer builds locally on Linux AMD64 or ARM64 from a verified G
 
 ## Install
 
-The `0.1.0-preview.2` installer is a review candidate. The public Quick Install still serves `0.1.0-preview.1` until release. Native AMD64 validation is pending. For a local review, use the candidate installer from a checkout that contains its pinned application commit.
+The `0.1.0-preview.2` installer is a review candidate. The public Quick Install still serves `0.1.0-preview.1` until release. Native installation validation passed on Linux AMD64 and ARM64. For a local review, use the candidate installer from a checkout that contains its pinned application commit.
 
 The [installer](install.sh) builds the candidate application commit `33cd0deaee57ddce38d4dd6cb4200dedf20c0bb7`. The script was pinned separately in `60dd56d86026f59825e6d1d64201021c2ac72c79`. A later documentation commit records its byte checksum. This lets readers verify the script before execution without embedding its own commit hash.
 
@@ -49,7 +49,7 @@ Keep the Compose port bound to loopback. For the default port, open a tunnel fro
 ssh -N -L 20128:127.0.0.1:20128 user@vps-address
 ```
 
-The installer builds Next.js and compiles SQLite on the VPS. The runner's sampled memory usage describes that test environment. The minimum RAM for smaller AWS Lightsail plans has not been established.
+The installer builds Next.js and compiles SQLite on the VPS. The native GitHub-hosted validation sampled whole-runner memory use once per second. Peak used memory was [4,092 MiB on AMD64](https://github.com/RealBrubru/piporouter/actions/runs/49920827096/job/153858694029) and [4,124 MiB on ARM64](https://github.com/RealBrubru/piporouter/actions/runs/49920827096/job/153858693610). These figures include the operating system and other runner processes. The minimum RAM for smaller AWS Lightsail plans has not been established.
 
 ### Native platform acceptance
 
