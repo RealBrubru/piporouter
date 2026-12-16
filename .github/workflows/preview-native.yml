@@ -1,0 +1,36 @@
+name: Native preview installation
+
+on:
+  push:
+    branches: [ci/multiarch-preview-2]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Install on ${{ matrix.architecture }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: amd64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Fetch the immutable public commit
+        shell: bash
+        run: |
+          git init -q
+          git fetch --no-tags https://github.com/RealBrubru/piporouter.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Exercise installer error paths
+        run: sh tests/fixtures/developer-preview-installer.sh
+      - name: Build, install, and verify the preview
+        env:
+          PREVIEW_EXPECTED_ARCH: ${{ matrix.architecture }}
+        run: bash tests/fixtures/developer-preview-native.sh
