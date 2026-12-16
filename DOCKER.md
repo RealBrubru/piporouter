@@ -41,6 +41,16 @@ The installer requires a local Linux Docker Engine on the same supported archite
 
 Open **http://127.0.0.1:20128**. Read `INITIAL_PASSWORD` with a private local editor from `runtime.env`. The independent login and JWT secrets are needed across restarts. Treat Docker access as privileged. Create local inference API keys in Endpoint & Key when ready. Keep administrative login and inference authentication required.
 
+### Access from a VPS
+
+Keep the Compose port bound to loopback. For the default port, open a tunnel from your workstation and then visit `http://127.0.0.1:20128`.
+
+```sh
+ssh -N -L 20128:127.0.0.1:20128 user@vps-address
+```
+
+The installer builds Next.js and compiles SQLite on the VPS. The runner's sampled memory usage describes that test environment. The minimum RAM for smaller AWS Lightsail plans has not been established.
+
 ### Native platform acceptance
 
 Run the candidate installer on a disposable Linux host using a new directory, an unused port, and the local Git checkout with the reviewed application commit. Set `PIPOROUTER_OFFLINE_RUNTIME=1` to create an internal Compose network during validation.
