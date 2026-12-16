@@ -109,6 +109,10 @@ Propostas futuras para o [PipoRouter](PROJECT.md#direção-para-um-projeto-indep
 
 ## Operational backlog
 
+- **Dashboard API Error Handling.** Distinguish authentication failures, relay restrictions, backend errors, and genuinely empty data. Surface an actionable status and retry option for read-only views.
+- **Administrative Relay Route Coverage.** Inventory navigation and each method it calls. Validate local reads, JavaScript chunks, authentication, server-sent events, and expected denials against the supported dashboard versions.
+- **Model Version and Quota Classification.** Preserve requested, sent, and returned model identities. Map versioned responses to quota groups only with reviewed provider-specific evidence. Display organizational unclassified usage separately so group totals remain additive. Align reference pricing with the same verified model identity and keep estimates distinct from reported charges.
+
 - **Persistent operational relays.** Restore the administrative ingress and restricted OpenAI egress safely after a restart. Start closed and revalidate the loopback listeners, private sockets, bridge process identity, and active routing policy before forwarding traffic.
 
 - Retire obsolete images with no container references after checking live consumers and retained BuildKit layers. The private inventory identifies 13 images with approximately 12.08 GB in unique layers. Verify actual disk recovery separately.
