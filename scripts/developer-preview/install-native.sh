@@ -5,12 +5,20 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
-revision=${1:-}
-[ "$#" -eq 1 ] && [ "${#revision}" -eq 40 ] || die "Pass the full Git SHA of the reviewed native Linux checkpoint."
+release_revision=
+generate_secrets() { sh "$(dirname "$0")/init-env.sh" "$1"; }
+
+if [ -n "$release_revision" ]; then
+    [ "$#" -eq 0 ] || die "This versioned installer uses a fixed application checkpoint."
+    revision=$release_revision
+else
+    [ "$#" -eq 1 ] || die "Pass the full Git SHA of the reviewed native Linux checkpoint."
+    revision=$1
+    [ -f "$(dirname "$0")/init-env.sh" ] || die "Use the installer and secret generator from the same verified checkout."
+fi
+[ "${#revision}" -eq 40 ] || die "Invalid Git checkpoint."
 case "$revision" in *[!0-9a-f]*) die "Invalid Git checkpoint." ;; esac
-[ "$(id -u)" -eq 0 ] || die "Run the inspected installer from a verified checkout as root."
-setup="$(dirname "$0")/init-env.sh"
-[ -f "$setup" ] || die "Use the installer and secret generator from the same verified checkout."
+[ "$(id -u)" -eq 0 ] || die "Run the verified local installer as root."
 [ "$(uname -s)" = Linux ] || die "Native installation requires Linux."
 # The system supplies the compiler, libraries and systemd. Do not install host packages here.
 . /etc/os-release
@@ -109,7 +117,7 @@ install -m 0755 "$work/node/bin/node" "$prefix/bin/node"
 install -m 0644 "$work/node/LICENSE" "$prefix/NODE-LICENSE"
 (umask 022; cp -R --no-preserve=all "$work/source/.next/standalone" "$prefix/app")
 chmod -R a-s,go-w "$prefix/app"
-sh "$setup" "$config/runtime.env"
+generate_secrets "$config/runtime.env"
 printf '%s\n' "$revision" > "$prefix/revision"
 # The build account owns its temporary output. Clean up before starting the service.
 runuser -u "$service" -- find "$work" -mindepth 1 -depth -delete
