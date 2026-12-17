@@ -59,7 +59,7 @@
         <h3>Docker Compose · 0.1.0-preview.2</h3>
         <p>Requer Git, Docker Engine, Buildx e Compose v2.</p>
         <pre tabindex="0"><code>curl -fsSL https://piporouter.com/install.sh | sh</code></pre>
-        <p>A instalação rápida executa os bytes recebidos do domínio à medida que chegam, antes de conferir o checksum. Um download interrompido pode deixar uma instalação parcial, e um pipeline simples pode ocultar uma falha do curl. A instalação verificada confere o arquivo completo com o SHA-256 publicado antes de executá-lo.</p>
+        <p>O Quick Install executa o dispatcher recebido do domínio do projeto. O dispatcher baixa o instalador versionado completo e confere o SHA-256 fixado antes de executá-lo. O Verified Install usa o checksum obtido separadamente na documentação revisada e permite inspecionar o instalador antes de executá-lo.</p>
         <details>
           <summary>Verified Install · Instalação verificada</summary>
           <pre tabindex="0"><code>(d=$(mktemp -d) &amp;&amp; cd &quot;$d&quot; &amp;&amp;
@@ -87,7 +87,10 @@ sh install.sh</code></pre>
       <div class="install-panel" id="install-native">
         <h3>Native Linux · 0.1.0-preview.3</h3>
         <p>Native Linux requer systemd, Git e ferramentas de compilação. Homologado no Ubuntu 24.04. Consulte os pré-requisitos e a compatibilidade com Debian 12 no guia.</p>
-        <p>O comando verifica o download completo antes de executar o arquivo local com sudo.</p>
+        <pre tabindex="0"><code>curl -fsSL https://piporouter.com/install.sh | sh -s -- --native</code></pre>
+        <p>Se o sudo exigir senha, execute em um terminal.</p>
+        <details>
+          <summary>Verified Install · Instalação verificada</summary>
         <pre tabindex="0"><code>(
   set -eu
   umask 077
@@ -97,6 +100,7 @@ sh install.sh</code></pre>
   printf &#x27;%s\n&#x27; &#x27;1d711b60e2e1c70d6cd83b036375b56af053a4ec4f893bc4f19bdc52782c34d7  install-native.sh&#x27; | sha256sum -c -
   sudo sh ./install-native.sh
 )</code></pre>
+        </details>
         <div class="downloads">
           <a href="/releases/0.1.0-preview.3/install-native.sh">Instalador versionado</a>
           <a href="/releases/0.1.0-preview.3/install-native.sh.sha256">Arquivo SHA-256</a>

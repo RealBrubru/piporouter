@@ -6,7 +6,17 @@ Native Linux debuts in `0.1.0-preview.3` and runs the Next.js standalone applica
 
 Install the prerequisites using your distribution's package manager. The installer checks them and leaves package management to the administrator. On Debian or Ubuntu the package set is `ca-certificates curl git xz-utils python3 build-essential iproute2`. Use a system with systemd as PID 1. The build needs enough memory and disk for a clean Next.js build and a native SQLite compilation.
 
-Copy and run this command as a normal user. It downloads the complete versioned installer into a private temporary directory and verifies the reviewed SHA-256 before invoking sudo on the local file:
+### Quick Install
+
+```sh
+curl -fsSL https://piporouter.com/install.sh | sh -s -- --native
+```
+
+Quick Install runs the dispatcher received from the project domain. The dispatcher downloads the complete versioned installer and checks its pinned SHA-256 before execution. Verified Install uses a checksum obtained independently from the reviewed documentation and lets you inspect the installer before running it. The dispatcher invokes sudo only for non-root Native Linux installs. Run it from a terminal if sudo requires a password.
+
+### Verified Install
+
+Copy and run this command as a normal user. It verifies the complete versioned installer against the expected SHA-256 before invoking sudo on the local file:
 
 ```sh
 (
@@ -46,7 +56,7 @@ sudo systemctl restart piporouter-native.service
 
 The unit starts at boot and restarts after failure. The standalone app is in `/opt/piporouter-native/app`. The SQLite file is `db/data.sqlite` within the private data directory. Back up that directory while the service is stopped together with the private runtime environment and the Git revision recorded in `/opt/piporouter-native/revision`. A failed installation can leave reserved paths and the dedicated account for diagnosis. Check `systemctl status` and the journal locally. Existing service files, accounts, paths and occupied ports cause a refusal.
 
-Automatic updates, Docker-to-native migration and distribution packages are outside the native preview scope. The official Quick Install continues to install the published Docker Compose preview.
+Automatic updates, Docker-to-native migration and distribution packages are outside the native preview scope. The Quick Install defaults to the published Docker Compose preview. Pass `--native` to select Native Linux.
 
 ## Verify from a checkout
 
