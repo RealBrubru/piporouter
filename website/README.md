@@ -4,14 +4,16 @@ The official domain, [piporouter.com](https://piporouter.com), went live on Dece
 
 Serve only the contents of `public/`. The English page is at `/` and Brazilian Portuguese is at `/pt-br/`. The site uses local HTML, CSS and the project mark. It needs a static file server with no application upstream.
 
-The public routes `/docs` and `/github` redirect to the official documentation and repository. Map `/install.sh` directly to `/releases/0.1.0-preview.1/install.sh` without a response transformation or generic HTML fallback. Serve the installer and checksum as plain text. Keep all versioned installer bytes stable.
+The public routes `/docs` and `/github` redirect to the official documentation and repository. When releasing preview.2, update `/install.sh` to serve `/releases/0.1.0-preview.2/install.sh` directly without a response transformation or generic HTML fallback. Serve the installer and checksum as plain text. Keep all versioned installer bytes stable.
+
+The preview.2 site and installer artifacts are staged for review. The preview.1 versioned installer and checksum must remain available when preview.2 is published.
 
 ## Provenance
 
 - The English and Portuguese HTML and the CSS were prepared for the project site.
 - The mark comes from the project's tracked `public/favicon.svg`.
-- The installer is an exact copy of [install.sh at 4c964df](https://github.com/RealBrubru/piporouter/blob/4c964dfadb21b62a31b8e7f1ec17cd39756e1d94/install.sh). It pins application checkpoint `530d339008d3bbd0a949771cd671b5a2e23eb5c1`.
-- The installer SHA-256 is `9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680`. The versioned checksum file states the same value. Verified Install checks this pinned checksum before invoking the shell. Quick Install runs the bytes as they arrive.
+- The installer is an exact copy of [install.sh at 60dd56d](https://github.com/RealBrubru/piporouter/blob/60dd56d86026f59825e6d1d64201021c2ac72c79/install.sh). It pins application checkpoint `33cd0deaee57ddce38d4dd6cb4200dedf20c0bb7`.
+- The installer SHA-256 is `6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502`. The versioned checksum file states the same value. Verified Install checks this pinned checksum before invoking the shell. Quick Install runs the bytes as they arrive.
 
 From this directory, check every public asset before staging:
 

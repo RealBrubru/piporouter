@@ -19,26 +19,41 @@ cat > "$temp/bin/docker" <<'STUB'
 #!/bin/sh
 case "$1 $2" in
     "context inspect") echo unix:///var/run/docker.sock ;;
-    "info --format") echo linux/aarch64 ;;
+    "info --format") echo "$TEST_ENGINE" ;;
     "volume ls") if [ "$TEST_CASE" = volume ]; then echo piporouter-preview-28992_data; fi ;;
     "compose --env-file")
         case "$*" in
-            *" build") [ "$TEST_CASE" != build ] || exit 51 ;;
+            *" build")
+                case "$TEST_CASE" in arm64|amd64)
+                    [ "$PIPOROUTER_PLATFORM" = "linux/$TEST_CASE" ] || exit 53
+                    ;; build) exit 51 ;; esac
+                ;;
             *" up -d"*) [ "$TEST_CASE" != start ] || exit 52 ;;
             *" ps -q"*) echo fixture ;;
         esac ;;
-    "inspect --format") echo unhealthy ;;
+    "inspect --format") case "$TEST_CASE" in arm64|amd64) echo healthy ;; *) echo unhealthy ;; esac ;;
 esac
 STUB
 chmod +x "$temp/bin/uname" "$temp/bin/ss" "$temp/bin/docker"
 shell=$(command -v sh)
-for TEST_CASE in arch missing revision port directory volume build start health; do
+export PIPOROUTER_OFFLINE_RUNTIME=1
+for TEST_CASE in arm64 amd64 arch-mismatch arch-unsupported missing revision port directory volume build start health; do
     export TEST_CASE PIPOROUTER_INSTALL_DIR="$temp/$TEST_CASE"
     TEST_ARCH=aarch64
-    export TEST_ARCH PIPOROUTER_CHECKOUT="$repo"
+    export TEST_ARCH TEST_ENGINE=linux/aarch64 PIPOROUTER_CHECKOUT="$repo"
     expected=1
+    message=
     case "$TEST_CASE" in
-        arch) TEST_ARCH=x86_64 ;;
+        arm64) expected=0 ;;
+        amd64) TEST_ARCH=x86_64; TEST_ENGINE=linux/x86_64; expected=0 ;;
+        arch-mismatch)
+            TEST_ARCH=x86_64
+            message='Host (linux/amd64) and local Docker Engine (linux/arm64) must use the same architecture.'
+            ;;
+        arch-unsupported)
+            TEST_ARCH=riscv64
+            message='Unsupported host: Linux/riscv64. Use Linux AMD64 (x86_64) or ARM64 (aarch64).'
+            ;;
         missing) mv "$temp/bin/ss" "$temp/ss" ;;
         revision) git init -q --bare "$temp/empty.git"; PIPOROUTER_CHECKOUT="$temp/empty.git" ;;
         directory) mkdir "$PIPOROUTER_INSTALL_DIR"; echo sentinel > "$PIPOROUTER_INSTALL_DIR/keep" ;;
@@ -48,7 +63,13 @@ for TEST_CASE in arch missing revision port directory volume build start health;
     status=0
     PATH="$temp/bin" "$shell" "$repo/install.sh" > "$temp/output" 2>&1 || status=$?
     [ "$status" -eq "$expected" ]
-    if grep -q 'PipoRouter is healthy' "$temp/output"; then exit 1; fi
+    if [ "$expected" -eq 0 ]; then
+        [ "$(cat "$PIPOROUTER_INSTALL_DIR/platform")" = "linux/$TEST_CASE" ]
+        grep -Fx 'PipoRouter passed its internal healthcheck on the isolated test network.' "$temp/output"
+    else
+        if grep -q '^PipoRouter \(is healthy\|passed its internal healthcheck\)' "$temp/output"; then exit 1; fi
+        if [ -n "$message" ]; then grep -Fx "$message" "$temp/output"; fi
+    fi
     case "$TEST_CASE" in
         missing) mv "$temp/ss" "$temp/bin/ss" ;;
         directory) [ "$(cat "$PIPOROUTER_INSTALL_DIR/keep")" = sentinel ] ;;

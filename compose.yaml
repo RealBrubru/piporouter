@@ -1,6 +1,6 @@
 services:
   piporouter:
-    platform: linux/arm64
+    platform: ${PIPOROUTER_PLATFORM:?Set PIPOROUTER_PLATFORM to linux/amd64 or linux/arm64}
     build:
       context: .
       dockerfile: Dockerfile.preview

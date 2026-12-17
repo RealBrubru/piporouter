@@ -36,3 +36,4 @@
 **/provisionamento.json
 
 !scripts/developer-preview/bookworm-arm64.sha256
+!scripts/developer-preview/bookworm-amd64.sha256
