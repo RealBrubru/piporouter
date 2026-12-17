@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const GUARD_NATIVE_EPOCH = "quota-guard-native-v1";
+export const GUARD_NATIVE_LIVE_EPOCH = "quota-guard-native-live-v1";
 export const GUARD_ADMISSION_KIND = "exclusive-openai-json-admission-v1";
 
 function parse(value) {
@@ -41,7 +42,8 @@ export function readGuardProtectedCoverage(db, { scope, window, at, epochId, own
       !Number.isSafeInteger(receipt.sealedAt) || receipt.sealedAt > window.start ||
       receipt.sealedAt < 0 || at < window.start || at >= window.end) return denied("admission_receipt_unavailable");
   const epoch = db.get("SELECT * FROM inferenceCoverageEpochs WHERE id=?", [epochId]);
-  if (epoch?.instanceId !== ownerId || epoch.instrumentationVersion !== GUARD_NATIVE_EPOCH ||
+  if (epoch?.instanceId !== ownerId ||
+      ![GUARD_NATIVE_EPOCH, GUARD_NATIVE_LIVE_EPOCH].includes(epoch.instrumentationVersion) ||
       epoch.route !== "chat_completions" || epoch.operation !== "chat" || epoch.transport !== "http" ||
       epoch.barrierCertified !== 1 || epoch.openedAt > receipt.sealedAt || epoch.closedAt !== null ||
       epoch.gapAt !== null || epoch.ownerExitKnownAt !== null) return denied("admission_epoch_unavailable");

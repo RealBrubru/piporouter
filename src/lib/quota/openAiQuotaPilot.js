@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DefaultExecutor } from "open-sse/executors/default.js";
 import { PROVIDERS } from "open-sse/config/providers.js";
+import { resolveReviewedModel } from "open-sse/providers/modelCatalog.js";
 import { createNodeSqliteAdapter } from "../db/adapters/nodeSqliteAdapter.js";
 import { getApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { createAttemptRegistryRepository } from "../db/repos/attemptRegistryRepo.js";
@@ -40,7 +41,8 @@ function transportFailure(error, signal) {
  * implementations.
  */
 export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTransport, attestSubmission, attestUsage,
-  now = Date.now, instanceId = randomUUID(), mode = "quota_only", readGuardInputs, coverageEpochId, budgetSimulation }) {
+  now = Date.now, instanceId = randomUUID(), mode = "quota_only", readGuardInputs, coverageEpochId, budgetSimulation,
+  reviewedGuardResponses = false }) {
   if (![prepareTransport, attestSubmission, attestUsage].every(fn => typeof fn === "function")) {
     throw new TypeError("Protected pilot dependencies are required");
   }
@@ -61,7 +63,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       FROM providerConnections c JOIN quotaEnforcementConnections p ON p.connectionId=c.id WHERE c.id=? AND p.mode=?`, [connectionId, mode]);
   const isShadowed = () => isOpenAiModelShadowed(db, model);
 
-  return async function handle(request) {
+  return async function handle(request, revalidateSelection) {
     const receivedAt = now();
     if (coverageEpochId && failedCoverageEpochs.has(epochId)) return failure(503, "quota_only_coverage_unavailable");
     if (!isProtectedChatRoute(request)) return failure(403, "quota_only_unsupported_route");
@@ -143,7 +145,9 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       }
       // Nothing can substitute a different request after this point. The
       // callback preparing the dispatcher receives none of the outbound data.
-      const isSubmissionCurrent = () => sameConnection(connection, readConnection()) && !isShadowed() && now() < (proof.validUntil ?? Infinity);
+      const isSubmissionCurrent = () => sameConnection(connection, readConnection()) && !isShadowed() &&
+        now() < (proof.validUntil ?? Infinity) && (!revalidateSelection || revalidateSelection(submission.body) === true);
+      if (revalidateSelection && !isSubmissionCurrent()) return failure(403, "quota_only_selection_changed");
       enforcement = isBudget ? budgetSimulation({ proof, isSubmissionCurrent, registry }) : createQuotaEnforcementRepository(db, {
         now, mode, readGuardInputs, coverageOwnerId: coverageEpochId ? instanceId : undefined, isSubmissionCurrent,
       });
@@ -201,10 +205,12 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       }
       const json = /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
         ? await response.clone().json().catch(() => null) : null;
-      if (isBudget && typeof json?.model === "string" && /^[a-z0-9][a-z0-9_.:-]{0,199}$/i.test(json.model) &&
+      if ((isBudget || reviewedGuardResponses) && typeof json?.model === "string" && /^[a-z0-9][a-z0-9_.:-]{0,199}$/i.test(json.model) &&
           !/^sk-/i.test(json.model)) write("observeReturnedModel", { returnedModel: json.model });
       const usage = normalizeUsage(json?.usage);
-      const complete = response.ok && json?.model === model && Array.isArray(json.choices) && json.choices.length === 1 &&
+      const returnedModelMatches = json?.model === model ||
+        (mode === "quota_guard" && reviewedGuardResponses && resolveReviewedModel("openai", json?.model)?.model === model);
+      const complete = response.ok && returnedModelMatches && Array.isArray(json.choices) && json.choices.length === 1 &&
         Boolean(json.choices[0]?.finish_reason) && usage?.inputTokens != null && usage.outputTokens != null;
       let usageEventId;
       if (usage) {

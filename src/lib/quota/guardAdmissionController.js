@@ -6,7 +6,7 @@ import { claimGuardPilotOwner } from "./guardPilotFiles.js";
 import { readOpenAiGuardBinding } from "./openAiGuardBinding.js";
 import { createOpenAiGuardNativePilot } from "./openAiGuardNativePilot.js";
 import { QUOTA_GUARD_RISK_VERSION } from "./quotaGuard.js";
-import { GUARD_ADMISSION_KIND, GUARD_NATIVE_EPOCH, guardAdmissionHasUnresolved, guardCoverageKey,
+import { GUARD_ADMISSION_KIND, GUARD_NATIVE_EPOCH, GUARD_NATIVE_LIVE_EPOCH, guardAdmissionHasUnresolved, guardCoverageKey,
   readGuardCoverageInventory, readGuardProtectedCoverage } from "./quotaGuardCoverage.js";
 
 const DAY = 86_400_000;
@@ -92,7 +92,8 @@ export function createGuardAdmissionController({ db, connectionId, model, profil
           throw new Error("admission_previous_commitments_unresolved");
         }
         registry.openEpoch({ id: epochId, instanceId: ownerId, route: "chat_completions", operation: "chat", transport: "http",
-          instrumentationVersion: GUARD_NATIVE_EPOCH, barrierCertified: true, openedAt: at });
+          instrumentationVersion: loopbackOrigin === undefined ? GUARD_NATIVE_LIVE_EPOCH : GUARD_NATIVE_EPOCH,
+          barrierCertified: true, openedAt: at });
         db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmission',?,?)",
           [guardCoverageKey(scope, window.start), JSON.stringify({ kind: GUARD_ADMISSION_KIND, evidenceId: randomUUID(),
             epochId, ownerId, sealedAt: at, inventoryRevision: inventory.revision, policyRevision: policy.revision })]);
@@ -111,7 +112,7 @@ export function createGuardAdmissionController({ db, connectionId, model, profil
     }
   }
 
-  async function handle(request) {
+  async function handle(request, selection) {
     if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions") {
       return Response.json({ error: { code: "guard_pilot_route_unavailable" } }, { status: 404 });
     }
@@ -119,6 +120,7 @@ export function createGuardAdmissionController({ db, connectionId, model, profil
     if (singleSubmission && pending.size) return unavailable("guard_pilot_submission_in_progress");
     const at = now();
     if (!current || at < current.window.start) return unavailable("guard_admission_unavailable");
+    if (selection && selection.epochId !== current.epochId) return unavailable("guard_admission_invalidated");
     try {
       const valid = db.transaction(() => {
         assertQuotaCredentialAvailable(db, connectionId, at);
@@ -138,7 +140,8 @@ export function createGuardAdmissionController({ db, connectionId, model, profil
       pause();
       return unavailable("guard_admission_unavailable");
     }
-    const operation = current.handle(request);
+    const operation = current.handle(request, selection && (body =>
+      admission === current && !switching && !closing && selection.isCurrent(body)));
     pending.add(operation);
     try {
       return await operation;

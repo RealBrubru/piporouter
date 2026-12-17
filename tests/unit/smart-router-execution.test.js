@@ -1,0 +1,273 @@
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MIGRATIONS } from "@/lib/db/migrations/index.js";
+import { createAttemptRegistryRepository } from "@/lib/db/repos/attemptRegistryRepo.js";
+import { createQuotaEnforcementRepository } from "@/lib/db/repos/quotaEnforcementRepo.js";
+import { createQuotaRepository } from "@/lib/db/repos/quotaRepo.js";
+import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
+import { createGuardPilotListener } from "@/lib/quota/guardPilotListener.js";
+import { readOpenAiGuardBinding, recordOpenAiGuardIssuance } from "@/lib/quota/openAiGuardBinding.js";
+import { GUARD_NATIVE_EPOCH, GUARD_NATIVE_LIVE_EPOCH } from "@/lib/quota/quotaGuardCoverage.js";
+import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
+import { QUOTA_GUARD_RISK_VERSION } from "@/lib/quota/quotaGuard.js";
+import { createSmartRouterExecution } from "@/lib/routing/smartRouterExecution.js";
+
+const start = Date.UTC(2026, 4, 1);
+const day = 86_400_000;
+const chosen = "10000000-0000-4000-8000-000000000002";
+const other = "10000000-0000-4000-8000-000000000001";
+const model = "gpt-5.4-nano";
+const snapshot = "gpt-5.4-nano-2026-03-17";
+const localToken = "fixture-router-local-token";
+const profile = { model, inputPaddingPercent: 150, maxBodyBytes: 1024, maxCompletionTokens: 32 };
+const resource = { organizationId: "fixture-org", groupId: "fixture-group" };
+const settings = { ...resource, source: "local_only", localCap: "1000", estimator: profile,
+  zeroAdditionalChargesRequired: false, maxCollectionAgeMs: 1000, maxObservationTailMs: 1000, maxReportingLagMs: 0 };
+const json = { model: "openai/" + model, messages: [{ role: "user", content: "synthetic" }], max_completion_tokens: 4 };
+const listen = server => new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+let directory, db, clock, policy, router, ingress, upstream, calls, respond;
+const now = () => clock;
+
+function reply(res, { status = 200, returned = snapshot, usage = { prompt_tokens: 12, completion_tokens: 4 } } = {}) {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify({ model: returned, choices: [{ finish_reason: "stop" }], usage }));
+}
+
+function observe(connectionId, { instrumentation = "openai-direct-v3", binding = { status: "unknown" } } = {}) {
+  const registry = createAttemptRegistryRepository(db, { now });
+  const at = clock - 20, epochId = randomUUID(), attemptId = randomUUID();
+  registry.openEpoch({ id: epochId, instanceId: randomUUID(), route: "chat_completions", operation: "chat", transport: "http",
+    instrumentationVersion: instrumentation, openedAt: at, barrierCertified: instrumentation !== "openai-direct-v3" });
+  let version = registry.prepare({ request: { id: randomUUID(), route: "chat_completions", requestedModel: json.model, receivedAt: at },
+    attempt: { id: attemptId, epochId, provider: "openai", connectionId, purpose: "primary" },
+    eventId: randomUUID(), occurredAt: at, knownAt: at }).version;
+  const event = () => ({ attemptId, expectedVersion: version, eventId: randomUUID(), occurredAt: at, knownAt: at });
+  version = registry.markDispatchPossible({ ...event(), sentModel: model, binding }).version;
+  version = registry.acknowledge({ ...event(), source: "transport", providerAccepted: "unknown", httpStatus: 200 }).version;
+  version = registry.recordUsage({ ...event(), usage: { inputTokens: "2", outputTokens: "1",
+    quality: "measured", source: "provider", completeness: "complete" } }).version;
+  registry.finish({ ...event(), state: "closed", outcome: "completed" });
+}
+
+async function stage({ observeChosen = true, cap, expires, priorNative, ...options } = {}) {
+  if (cap) accept({ ...settings, localCap: cap });
+  const apiKey = { id: "fixture-tracking", object: "organization.project.service_account.api_key",
+    created_at: (start - 10_000) / 1000, value: "fixture-own-transport-credential", expires_at: expires };
+  recordOpenAiGuardIssuance(db, { connectionId: chosen, projectId: "fixture-project", apiKey, at: now() });
+  if (observeChosen) observe(chosen);
+  if (priorNative) {
+    const proof = readOpenAiGuardBinding(db, { connectionId: chosen, model, at: now(), requireIssuance: true }).binding;
+    clock += 50;
+    observe(chosen, { instrumentation: priorNative === "loopback" ? GUARD_NATIVE_EPOCH : GUARD_NATIVE_LIVE_EPOCH,
+      binding: { status: "confirmed", organizationId: proof.organizationId, validFrom: proof.validFrom,
+        evidenceId: proof.evidenceId, credentialVersionId: priorNative === "other version" ? randomUUID() : proof.credentialVersionId } });
+  }
+  observe(other);
+  router = createSmartRouterExecution({ db, now, connectionId: chosen, model, profile, expectedKeyId: "pilot",
+    timeoutMs: 500, priorityOrder: [other, chosen], loopbackOrigin: "http://127.0.0.1:" + upstream.address().port, ...options });
+  ingress = createGuardPilotListener(router, profile);
+  await listen(ingress);
+  await router.stage(start);
+  clock = start + 1;
+}
+
+function accept(values) {
+  const revision = policy.setGuardPolicy(values);
+  policy.acceptGuardRisk({ ...resource, revision, version: QUOTA_GUARD_RISK_VERSION, accepted: true, externalUnknownAccepted: true });
+}
+
+function invoke({ key = localToken, body = json, path = "/v1/chat/completions" } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ hostname: "127.0.0.1", port: ingress.address().port, path, method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + key } }, res => {
+      const chunks = [];
+      res.on("data", value => chunks.push(value));
+      res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks)) }));
+    });
+    req.on("error", reject);
+    req.end(JSON.stringify(body));
+  });
+}
+
+function decisions() {
+  return db.all(`SELECT a.connectionId,a.state AS attempt,a.outcome,a.dispatchAt,d.state AS commitment,d.measured
+    FROM quotaEnforcementDecisions d JOIN inferenceAttempts a ON a.id=d.attemptId ORDER BY d.decidedAt`);
+}
+
+// Inject a configuration change after the real reserve, immediately before arm starts its transaction.
+function changeBeforeBarrier(change) {
+  const original = db.exec.bind(db);
+  let changed = false;
+  vi.spyOn(db, "exec").mockImplementation(sql => {
+    if (!changed && sql === "BEGIN IMMEDIATE" && decisions().some(row => row.commitment === "reserved")) {
+      changed = true;
+      change();
+    }
+    return original(sql);
+  });
+}
+
+beforeEach(async () => {
+  router = ingress = null;
+  directory = mkdtempSync(join(tmpdir(), "smart-router-execution-"));
+  const file = join(directory, "fixture.sqlite");
+  markGuardPilotDirectory(file);
+  db = await openQuotaPilotWriter(file, { manageSignals: false });
+  for (const migration of MIGRATIONS) db.transaction(() => migration.up(db));
+  clock = start - 1000;
+  calls = [];
+  respond = reply;
+  upstream = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", chunk => chunks.push(chunk));
+    req.on("end", () => {
+      calls.push({ path: req.url, authorization: req.headers.authorization, body: JSON.parse(Buffer.concat(chunks)) });
+      respond(res);
+    });
+  });
+  await listen(upstream);
+  const quota = createQuotaRepository(db, { now });
+  policy = createQuotaEnforcementRepository(db, { now, mode: "quota_guard" });
+  quota.putOrganization({ id: resource.organizationId, provider: "openai", externalId: "fixture-external",
+    credentialRef: "ref:fixture", config: { groups: [{ id: resource.groupId, limit: 2000, models: [model] }] } });
+  const timestamp = new Date(start - 10_000).toISOString();
+  for (const [id, active, apiKey] of [[other, 0, "fixture-other-transport-credential"], [chosen, 1, "fixture-own-transport-credential"]]) {
+    db.run(`INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt)
+      VALUES (?,'openai','apikey',?,?,?,?)`, [id, active, JSON.stringify({ apiKey }), timestamp, timestamp]);
+  }
+  quota.bindConnection({ organizationId: resource.organizationId, connectionId: chosen,
+    projectId: "fixture-project", apiKeyId: "fixture-tracking", validFrom: now() });
+  accept(settings);
+  policy.protectConnection(chosen);
+  for (const [id, key] of [["pilot", localToken], ["another-key", "fixture-another-local-token"]]) {
+    db.run(`INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy)
+      VALUES (?,?,1,?,1,?,?)`, [id, key, timestamp, JSON.stringify([json.model]),
+      JSON.stringify({ mode: "restricted", connectionIds: [chosen, other] })]);
+  }
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await router?.close();
+  for (const server of [ingress, upstream]) if (server) {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  }
+  db.close();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+it.each(["priority_order", "quota_first"])("uses the protected candidate for %s after eligibility with multiple connection rows", async strategy => {
+  await stage({ strategy });
+  expect((await invoke()).status).toBe(200);
+  expect(calls).toEqual([{ path: "/v1/chat/completions", authorization: "Bearer fixture-own-transport-credential",
+    body: { ...json, model, n: 1, stream: false } }]);
+  expect(decisions()).toEqual([{ connectionId: chosen, attempt: "closed", outcome: "completed",
+    dispatchAt: now(), commitment: "measured", measured: "16" }]);
+  const events = db.all(`SELECT e.kind,e.details FROM inferenceAttemptEvents e JOIN quotaEnforcementDecisions d ON d.attemptId=e.attemptId
+    ORDER BY e.sequence`);
+  expect(events.map(row => row.kind)).toEqual(["prepare", "dispatch", "acknowledge", "returned_model", "usage", "finish"]);
+  expect(JSON.parse(events[3].details)).toEqual({ returnedModel: snapshot });
+  expect((await invoke()).status).toBe(403);
+  expect(calls).toHaveLength(1);
+});
+
+it("does not turn reference prices into comparable execution estimates", async () => {
+  await stage({ strategy: "lowest_estimated_cost" });
+  expect(await invoke()).toMatchObject({ status: 403, body: { error: { code: "no_comparable_estimates" } } });
+  expect(decisions()).toEqual([]);
+  expect(calls).toEqual([]);
+});
+
+it.each(["same version", "other version", "loopback"])("uses prior native HTTPS availability only for the same credential (%s)", async priorNative => {
+  await stage({ observeChosen: false, priorNative });
+  const status = priorNative === "same version" ? 200 : 403;
+  expect((await invoke()).status).toBe(status);
+  expect(calls.map(call => call.authorization)).toEqual(status === 200 ? ["Bearer fixture-own-transport-credential"] : []);
+});
+
+it("blocks a newly active alternate connection instead of falling back", async () => {
+  await stage();
+  db.run("UPDATE providerConnections SET isActive=1 WHERE id=?", [other]);
+  expect(await invoke()).toMatchObject({ status: 403, body: { error: { code: "no_eligible_candidate" } } });
+  expect(calls).toEqual([]);
+  expect(decisions()).toEqual([]);
+});
+
+it("rejects wrong keys, models, route, and connection access without fallback", async () => {
+  await stage();
+  expect((await invoke({ key: "fixture-another-local-token" })).status).toBe(401);
+  expect((await invoke({ body: { ...json, model: "openai/gpt-other" } })).status).toBe(403);
+  expect((await invoke({ body: { ...json, stream: true } })).status).toBe(400);
+  expect((await invoke({ path: "/v1/responses" })).status).toBe(404);
+  db.run("UPDATE apiKeys SET connectionPolicy=? WHERE id='pilot'",
+    [JSON.stringify({ mode: "restricted", connectionIds: [other] })]);
+  expect(await invoke()).toMatchObject({ status: 403, body: { error: { code: "no_eligible_candidate" } } });
+  expect(calls).toEqual([]);
+  expect(decisions()).toEqual([]);
+});
+
+it.each(["missing", "stale", "exhausted", "rolled UTC"])("fails before reserve on %s evidence", async outcome => {
+  await stage({ observeChosen: outcome !== "missing", cap: outcome === "exhausted" ? "20" : undefined });
+  if (outcome === "stale") clock += 5 * 60_000;
+  if (outcome === "rolled UTC") clock = start + day;
+  expect(await invoke()).toMatchObject({ status: 403, body: { error: { code: "no_eligible_candidate" } } });
+  expect(calls).toEqual([]);
+  expect(decisions()).toEqual([]);
+});
+
+it.each(["policy", "key", "credential", "expiry", "UTC window"])("revalidates %s at the persistent barrier", async reason => {
+  await stage({ expires: reason === "expiry" ? start / 1000 + 3 : undefined });
+  changeBeforeBarrier(() => {
+    if (reason === "policy") db.run("UPDATE quotaGuardPolicies SET acceptance=NULL WHERE organizationId=?", [resource.organizationId]);
+    if (reason === "key") db.run("UPDATE apiKeys SET isActive=0 WHERE id='pilot'");
+    if (reason === "credential") db.run("UPDATE providerConnections SET data=?,updatedAt=? WHERE id=?",
+      [JSON.stringify({ apiKey: "fixture-rotated-secret" }), new Date(now()).toISOString(), chosen]);
+    if (reason === "expiry") clock = start + 3000;
+    if (reason === "UTC window") clock = start + day;
+  });
+  expect((await invoke()).status).toBe(403);
+  expect(calls).toEqual([]);
+  expect(decisions()).toMatchObject([{ attempt: "not_sent", dispatchAt: null, commitment: "released" }]);
+});
+
+it("never sends twice when requests race", async () => {
+  await stage();
+  let release, entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  respond = res => { release = () => reply(res); entered(); };
+  const first = invoke();
+  await started;
+  const second = await invoke();
+  release();
+  expect((await first).status).toBe(200);
+  expect(second.status).toBe(403);
+  expect(calls).toHaveLength(1);
+  expect(decisions()).toHaveLength(1);
+});
+
+it("releases on an internal transport preparation failure before send", async () => {
+  await stage({ timeoutMs: 0 });
+  expect((await invoke()).status).toBe(503);
+  expect(calls).toEqual([]);
+  expect(decisions()).toMatchObject([{ attempt: "not_sent", dispatchAt: null, commitment: "released" }]);
+});
+
+it.each(["timeout", "absent", "partial", "unreviewed snapshot", "provider error"])("retains the commitment after %s without replay or fallback", async failure => {
+  await stage({ timeoutMs: 70 });
+  respond = res => {
+    if (failure === "timeout") return;
+    if (failure === "absent") reply(res, { usage: null });
+    if (failure === "partial") reply(res, { usage: { prompt_tokens: 12 } });
+    if (failure === "unreviewed snapshot") reply(res, { returned: "gpt-5.4-nano-unreviewed" });
+    if (failure === "provider error") reply(res, { status: 429, usage: null });
+  };
+  expect((await invoke()).status).toBe(failure === "timeout" ? 502 : failure === "provider error" ? 429 : 200);
+  expect(decisions()).toMatchObject([{ connectionId: chosen, commitment: "dispatch_possible", dispatchAt: now(),
+    attempt: failure === "timeout" ? "uncertain" : "closed", measured: null }]);
+  expect((await invoke()).status).toBe(403);
+  expect(calls).toHaveLength(1);
+});
