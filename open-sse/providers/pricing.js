@@ -1,8 +1,10 @@
 import { canonicalizeUsage } from "../utils/usageTracking.js";
+import { resolveReviewedModel } from "./modelCatalog.js";
 
 // Pricing rates for AI models — all rates in $/1M tokens
 //
-// Fallback order (first match wins):
+// Direct OpenAI uses reviewed identities and exact bundled entries only.
+// Legacy display fallback order for other providers (first match wins):
 //   1. PROVIDER_PRICING[provider][model]  — provider-specific override
 //   2. FREE_MODEL_NAMESPACES               — upstream bills these at $0
 //   3. MODEL_PRICING[model]               — canonical model price (provider-agnostic)
@@ -436,6 +438,15 @@ export function matchPattern(pattern, model) {
 export function getPricingForModel(provider, model) {
   if (!model) return null;
 
+  if (provider === "openai") {
+    const rates = resolveReviewedModel(provider, model)?.tariff?.rates;
+    if (rates) {
+      return { input: Number(rates.input), cached: Number(rates.cachedInput), output: Number(rates.output),
+        reasoning: Number(rates.reasoning) };
+    }
+    return Object.hasOwn(OPENAI_STANDARD_PRICING, model) ? OPENAI_STANDARD_PRICING[model] : null;
+  }
+
   // 1. Provider-specific override
   if (provider && PROVIDER_PRICING[provider]?.[model]) {
     return PROVIDER_PRICING[provider][model];
@@ -446,6 +457,8 @@ export function getPricingForModel(provider, model) {
 
   // 3. Canonical model pricing (strip vendor prefix if needed: "deepseek/deepseek-chat" → "deepseek-chat")
   const baseModel = model.includes("/") ? model.split("/").pop() : model;
+  // A reviewed direct-provider identity does not supply rates for other providers.
+  if (resolveReviewedModel("openai", baseModel)) return null;
   if (MODEL_PRICING[baseModel]) return MODEL_PRICING[baseModel];
   if (MODEL_PRICING[model]) return MODEL_PRICING[model];
 

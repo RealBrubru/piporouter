@@ -32,7 +32,18 @@ export default {
     { id: "gpt-5.5", name: "GPT-5.5" },
     { id: "gpt-5.4", name: "GPT-5.4" },
     { id: "gpt-5.4-mini", name: "GPT-5.4 Mini" },
-    { id: "gpt-5.4-nano", name: "GPT-5.4 Nano" },
+    {
+      id: "gpt-5.4-nano", name: "GPT-5.4 Nano",
+      catalog: {
+        aliases: ["openai/gpt-5.4-nano"],
+        snapshots: ["gpt-5.4-nano-2026-03-17"],
+        source: "https://developers.openai.com/api/docs/models/gpt-5.4-nano",
+        tariff: {
+          currency: "USD", priceKind: "standard", revision: "openai-gpt-5.4-nano-standard-2026-12-17",
+          verifiedOn: "2026-12-17", rates: { input: "0.20", cachedInput: "0.02", output: "1.25", reasoning: "1.25" },
+        },
+      },
+    },
     { id: "gpt-5.2", name: "GPT-5.2" },
     { id: "gpt-5.1", name: "GPT-5.1" },
     { id: "gpt-5", name: "GPT-5" },

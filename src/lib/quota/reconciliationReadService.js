@@ -1,5 +1,6 @@
 import { readGuardProtectedCoverage } from "./quotaGuardCoverage.js";
 import { createHash } from "node:crypto";
+import { resolveReviewedModel } from "open-sse/providers/modelCatalog.js";
 import { createQuotaRepository } from "../db/repos/quotaRepo.js";
 import { createAttemptRegistryRepository } from "../db/repos/attemptRegistryRepo.js";
 import { normalizeQuotaQuery, quotaBucketWidth } from "./query.js";
@@ -33,11 +34,23 @@ function decimalFraction(n) {
   return `0.${"0".repeat(Number(exponent) - 1)}${digits}`;
 }
 
-function makePolicy(organization, group, window, query, readAt) {
+function makePolicy(organization, group, window, query, readAt, { catalogClassification = false } = {}) {
   const { groups, usageStaleAfterMs, usageIntervalMs, safetyMargin } = organization.config;
-  const models = group.models.map(identifier).filter(Boolean).sort();
-  const excludedModels = groups.filter(item => item.id !== group.id)
-    .flatMap(item => item.models.map(identifier).filter(Boolean)).sort();
+  const modelsFor = item => {
+    const exact = item.models.map(identifier).filter(Boolean);
+    if (!catalogClassification) return exact;
+    const expanded = exact.flatMap(model => {
+      const identity = resolveReviewedModel(organization.provider, model);
+      if (!identity || identity.model !== model) return [];
+      // Conflicting explicit assignments must not create overlapping group totals.
+      const conflict = groups.some(other => other.id !== item.id && other.models.some(id =>
+        resolveReviewedModel(organization.provider, id)?.model === identity.model));
+      return conflict ? [] : identity.snapshots;
+    });
+    return [...new Set([...exact, ...expanded])];
+  };
+  const models = modelsFor(group).sort();
+  const excludedModels = groups.filter(item => item.id !== group.id).flatMap(modelsFor).sort();
   const margin = decimalFraction(safetyMargin);
   if ((margin.split(".")[1]?.length ?? 0) > 18) return null;
   return {
@@ -60,6 +73,7 @@ function makePolicy(organization, group, window, query, readAt) {
     maxObservationTailMs: usageIntervalMs,
     models,
     excludedModels,
+    catalogClassification,
     usageScope: query.scope,
     resolution: query.resolution,
   };
@@ -199,6 +213,7 @@ function readLocalHistory(db, policy, provider, evaluatedAt, readAt) {
         WHERE other.connectionId = h.connectionId AND other.organizationId <> ?)
     ORDER BY h.timestamp, h.id LIMIT ?`, [provider, iso(policy.window.start), iso(end), organizationId, organizationId, MAX_HISTORY_ROWS + 1]);
   const totals = { observed: null, estimated: null };
+  const unclassifiedTotals = { observed: null, estimated: null };
   const events = [];
   for (const item of candidates.slice(0, MAX_HISTORY_ROWS)) {
     const timestamp = Date.parse(item.timestamp);
@@ -211,7 +226,8 @@ function readLocalHistory(db, policy, provider, evaluatedAt, readAt) {
     const model = identifier(item.model);
     const group = policy.models.includes(model) ? "configured" : policy.excludedModels.includes(model) ? "other_group" : "unknown";
     if (tokens.amount !== null && group !== "other_group") {
-      totals[tokens.state] = (totals[tokens.state] ?? 0n) + BigInt(tokens.amount);
+      const subtotal = policy.catalogClassification && group === "unknown" ? unclassifiedTotals : totals;
+      subtotal[tokens.state] = (subtotal[tokens.state] ?? 0n) + BigInt(tokens.amount);
     }
     events.push({
       id: scopedReference(organizationId, "usageHistory-row", String(item.id)),
@@ -242,8 +258,11 @@ function readLocalHistory(db, policy, provider, evaluatedAt, readAt) {
       estimated: totals.estimated?.toString() ?? null,
       unknownEvents: events.filter(event => event.state === "unknown" && event.group !== "other_group").length,
     },
+    ...(policy.catalogClassification ? { unclassifiedTotals: serializedTotals(unclassifiedTotals) } : {}),
   };
 }
+
+const serializedTotals = totals => Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, value?.toString() ?? null]));
 
 function readRegistry(db, policy, provider, evaluation, legacy, { ledgerAttemptIds, protectedEpochId, closedCostDay = false } = {}) {
   if (!db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'inferenceAttemptEvents'")) return null;
@@ -284,6 +303,7 @@ function readRegistry(db, policy, provider, evaluation, legacy, { ledgerAttemptI
   const bindings = { confirmed: 0, configured: 0, unknown: 0 };
   const purposes = { primary: 0, retry: 0, fallback: 0, other: 0 };
   const totals = { observed: null, partialKnown: null, estimated: null };
+  const unclassifiedTotals = { ...totals };
   const gapEpochs = new Set();
   const historyIds = new Set(legacy.events.map(event => event.id));
   const targetGroup = model => policy.models.includes(model) ? "configured" : policy.excludedModels.includes(model) ? "other_group" : "unknown";
@@ -305,17 +325,22 @@ function readRegistry(db, policy, provider, evaluation, legacy, { ledgerAttemptI
     const { quality, completeness, explicitZero, inputTokens, outputTokens } = view.usage;
     const sentModel = identifier(view.dispatch?.sentModel);
     const returnedModel = identifier(view.returnedModel);
+    const unclassifiedReturnedModel = view.returnedModel != null && returnedModel === null;
     const sentGroup = targetGroup(sentModel);
     const returnedGroup = targetGroup(returnedModel);
     const classificationConflict = sentGroup !== "unknown" && returnedGroup !== "unknown" && sentGroup !== returnedGroup;
-    const model = classificationConflict ? null : returnedModel ?? sentModel;
+    const model = classificationConflict || (policy.catalogClassification && unclassifiedReturnedModel)
+      ? null : returnedModel ?? sentModel;
     const group = targetGroup(model);
     if (group === "other_group") continue;
     const rank = quality === "measured" ? completeness === "complete" ? "measured" : "partial"
       : quality === "not_applicable" ? "notApplicable" : quality;
     const amount = inputTokens !== null || outputTokens !== null ? String(BigInt(inputTokens ?? 0) + BigInt(outputTokens ?? 0)) : null;
     const subtotal = { measured: "observed", partial: "partialKnown", estimated: "estimated" }[rank];
-    if (subtotal && amount !== null) totals[subtotal] = (totals[subtotal] ?? 0n) + BigInt(amount);
+    if (subtotal && amount !== null) {
+      const groupTotals = policy.catalogClassification && group === "unknown" ? unclassifiedTotals : totals;
+      groupTotals[subtotal] = (groupTotals[subtotal] ?? 0n) + BigInt(amount);
+    }
     counts[rank]++;
     if (pending) counts.pending++;
     if (crossesWindow) counts.crossesWindow++;
@@ -331,6 +356,7 @@ function readRegistry(db, policy, provider, evaluation, legacy, { ledgerAttemptI
       submissionCause: view.events[0].details.submissionCause ?? null,
       binding: bindingStatus, bindingValidFrom: binding?.validFrom ?? null,
       window: { start, end }, crossesWindow, knownAt, state, outcome, group, sentModel, returnedModel,
+      ...(unclassifiedReturnedModel ? { unclassifiedReturnedModel: true } : {}),
       usage: { quality, completeness, explicitZero, inputTokens, outputTokens, amount,
         cachedInputTokens: view.usage.cachedInputTokens, reasoningTokens: view.usage.reasoningTokens },
     });
@@ -344,7 +370,8 @@ function readRegistry(db, policy, provider, evaluation, legacy, { ledgerAttemptI
   }
   const truncated = rows.length > MAX_REGISTRY_ATTEMPTS;
   if (!events.length && !truncated) return null;
-  return { attempts, events, revisions, evidence: { totals: Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, value?.toString() ?? null])),
+  return { attempts, events, revisions, evidence: { totals: serializedTotals(totals),
+    ...(policy.catalogClassification ? { unclassifiedTotals: serializedTotals(unclassifiedTotals) } : {}),
     counts, bindings, purposes, linkedHistoryRows, gapEpochs: gapEpochs.size, truncated } };
 }
 
@@ -456,7 +483,7 @@ export function createQuotaReconciliationReadService(db, { now = Date.now } = {}
       const start = Math.floor(target / DAY_MS) * DAY_MS;
       const window = { start, end: start + DAY_MS };
       const query = normalizeQuotaQuery({ source: "usage", start: start / 1000, end: window.end / 1000, resolution });
-      const policy = makePolicy(organization, group, window, query, readAt);
+      const policy = makePolicy(organization, group, window, query, readAt, { catalogClassification: true });
       if (!policy) return unavailable("unsupported_policy_precision");
       const { remote, localHistory, registry } = readReconciliationInputs(readDb, repository, organization, policy, query, evaluation);
       if (registry?.events.length) {

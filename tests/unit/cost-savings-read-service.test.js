@@ -38,7 +38,7 @@ beforeEach(async () => {
 });
 afterEach(() => { db.close(); rmSync(directory, { recursive: true, force: true }); vi.restoreAllMocks(); });
 
-function attempt(instrumentationVersion = "openai-direct-v3", usage = modelUsage, binding = "configured", sentModel = model) {
+function attempt(instrumentationVersion = "openai-direct-v3", usage = modelUsage, binding = "configured", sentModel = model, returnedModel) {
   const epochId = randomUUID(), attemptId = randomUUID();
   registry.openEpoch({ id: epochId, instanceId: randomUUID(), instrumentationVersion, route: "chat_completions",
     operation: "chat", transport: "http", barrierCertified: false, openedAt: clock });
@@ -48,6 +48,7 @@ function attempt(instrumentationVersion = "openai-direct-v3", usage = modelUsage
   const event = () => ({ attemptId, expectedVersion: version, eventId: randomUUID(), occurredAt: clock, knownAt: clock });
   version = registry.markDispatchPossible({ ...event(), sentModel, binding: { status: binding, organizationId, validFrom: dayStart } }).version;
   version = registry.acknowledge({ ...event(), source: "transport", httpStatus: 200, providerAccepted: "unknown" }).version;
+  if (returnedModel) version = registry.observeReturnedModel({ ...event(), returnedModel }).version;
   if (usage) version = registry.recordUsage({ ...event(), usage }).version;
   registry.finish({ ...event(), state: "closed", outcome: "completed" });
   clock++;
@@ -148,6 +149,19 @@ it("prices exact OpenAI standard entries and leaves foreign, generic and free al
   expect(view.referenceCost).toMatchObject({ amountNanoUsd: "25500", priced: 1, records: 5, coverage: "partial" });
   expect(view.referenceCost.tariffs.map(row => row.model)).toEqual([model]);
   expect(view.coverage.consumption).toBe("partial");
+});
+
+it("prices a reviewed returned snapshot at its current reference rate without inferring a charge", () => {
+  const nano = "gpt-5.4-nano";
+  attempt("openai-direct-v3", { ...modelUsage, inputTokens: "12", outputTokens: "4", cachedInputTokens: "0", reasoningTokens: "0" },
+    "configured", nano, "gpt-5.4-nano-2026-03-17");
+  clock = end + 1000;
+  const view = service.read(query);
+  expect(view.referenceCost).toMatchObject({ amountNanoUsd: "7400", coverage: "complete",
+    tariffs: [{ model: nano, basis: "current_reference", priceKind: "standard", verifiedOn: "2026-12-17" }] });
+  expect(view.coverage.consumption).toBe("partial");
+  expect(view.reportedCharges.amountNanoUsd).toBeNull();
+  expect(view.estimatedSavings.amountNanoUsd).toBeNull();
 });
 
 it("restricts the HTTP view to authorized OpenAI organizations and closed UTC dates, with no SQLite changes", async () => {

@@ -1,23 +1,7 @@
-import { createHash } from "node:crypto";
-import { OPENAI_STANDARD_PRICING } from "open-sse/providers/pricing.js";
 import { createQuotaRepository } from "../db/repos/quotaRepo.js";
 import { readClosedOpenAiCostDay, summarizeOpenAiCostDayUsage } from "../quota/reconciliationReadService.js";
 import { calculateCostAndSavings, COST_DAY_MS } from "./costSavings.js";
-
-function currentReference(model) {
-  const price = model && Object.hasOwn(OPENAI_STANDARD_PRICING, model) ? OPENAI_STANDARD_PRICING[model] : null;
-  if (!price) return null;
-  // Apply the bundled list-price rules to recorded quantities. This is a
-  // current reference scenario, independent of account or historical pricing.
-  const rates = {
-    input: String(price.input), cachedInput: String(price.cached ?? price.input),
-    cacheWrite: String(price.cache_creation ?? price.input), output: String(price.output),
-    reasoning: String(price.reasoning ?? price.output),
-  };
-  const revision = createHash("sha256").update(JSON.stringify([model, rates])).digest("hex");
-  return { model, provider: "openai", currency: "USD", priceKind: "standard", source: "bundled_catalog",
-    basis: "current_reference", revision, rates };
-}
+import { openAiStandardTariff } from "./openAiTariff.js";
 
 function selectedDay(repo, scope, source, readAt) {
   const start = scope.dayStart / 1000;
@@ -65,8 +49,13 @@ export function createCostSavingsReadService(db, { now = Date.now } = {}) {
       const usage = selectedDay(repo, scope, "usage", readAt);
       const registry = readClosedOpenAiCostDay(readDb, organizationId, window, readAt);
       const attempts = (registry?.events ?? []).map(event => {
-        const model = event.returnedModel ?? event.sentModel;
-        return { ...event, organizationId, model, referenceTariff: currentReference(model) };
+        const identifier = event.returnedModel ?? event.sentModel;
+        const tariff = event.unclassifiedReturnedModel ? null : openAiStandardTariff(identifier);
+        const sent = openAiStandardTariff(event.sentModel);
+        const referenceTariff = tariff && (!sent || sent.model === tariff.model) ? tariff : null;
+        // The supported direct text telemetry has no separate cache-write quantity.
+        const usage = referenceTariff?.verifiedOn ? { ...event.usage, cacheWriteTokens: "0" } : event.usage;
+        return { ...event, usage, organizationId, model: referenceTariff?.model ?? identifier, referenceTariff };
       });
       const providerUsage = summarizeOpenAiCostDayUsage(usage.rows, organizationId);
       const localCoverage = attempts.length ? "partial" : "unknown";

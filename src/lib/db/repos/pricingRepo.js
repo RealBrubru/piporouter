@@ -43,6 +43,13 @@ export async function getPricingForModel(provider, model) {
   return overrides ? { ...defaults, ...overrides } : defaults;
 }
 
+export async function getOpenAiAnalyticsQuote(model, returnedModel, tokens) {
+  const overrides = (await getUserPricing()).openai;
+  const override = overrides && Object.hasOwn(overrides, model) ? overrides[model] : null;
+  const { quoteOpenAiAnalytics } = await import("../../cost/openAiTariff.js");
+  return quoteOpenAiAnalytics(model, tokens, override, returnedModel);
+}
+
 // Atomic merge inside transaction (per-provider read-modify-write)
 export async function updatePricing(pricingData) {
   const db = await getAdapter();

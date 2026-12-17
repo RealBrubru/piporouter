@@ -238,10 +238,11 @@ export async function handleNonStreamingResponse({ providerResponse, attempt, pr
   trackDone();
   const contentType = providerResponse.headers.get("content-type") || "";
   let responseBody;
+  let returnedModel;
 
   if (contentType.includes("text/event-stream")) {
     const sseText = await readAttemptSseText(providerResponse, attempt);
-    const parsed = parseSSEToOpenAIResponse(sseText, model);
+    const parsed = parseSSEToOpenAIResponse(sseText, model, value => { returnedModel = value; });
     if (!parsed) {
       appendLog({ status: `FAILED ${HTTP_STATUS.BAD_GATEWAY}` });
       return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "Invalid SSE response for non-streaming request");
@@ -258,6 +259,7 @@ export async function handleNonStreamingResponse({ providerResponse, attempt, pr
   } else {
     try {
       responseBody = await providerResponse.json();
+      returnedModel = responseBody?.model;
       attempt?.json(responseBody);
     } catch (err) {
       attempt?.failure(err.name === "TimeoutError" ? "timeout" : "transport_error");
@@ -286,7 +288,8 @@ export async function handleNonStreamingResponse({ providerResponse, attempt, pr
 
   const usage = extractUsageFromResponse(responseBody);
   appendLog({ tokens: usage, status: "200 OK" });
-  saveUsageStats({ provider, model, tokens: usage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
+  saveUsageStats({ provider, model, returnedModel: provider === "openai" ? returnedModel : undefined,
+    tokens: usage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
   if (log?.line) log.line(reqTag, "📊", formatDoneLine({ usage, latency: { total: Date.now() - requestStartTime } }));
 
   const translatedResponse = needsTranslation(targetFormat, sourceFormat)

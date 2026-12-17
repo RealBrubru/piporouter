@@ -140,9 +140,15 @@ async function ensureRingInitialized() {
   } catch {}
 }
 
-async function calculateCost(provider, model, tokens) {
+async function calculateCost(provider, model, tokens, returnedModel) {
   if (!tokens || !provider || !model) return null;
   try {
+    if (provider === "openai") {
+      const { getOpenAiAnalyticsQuote } = await import("./pricingRepo.js");
+      const quote = await getOpenAiAnalyticsQuote(model, returnedModel, tokens);
+      // Keep the existing REAL storage contract for Analytics presentation.
+      return quote ? { usd: Number(quote.amountNanoUsd) / 1_000_000_000, quote } : null;
+    }
     const { getPricingForModel } = await import("./pricingRepo.js");
     const pricing = await getPricingForModel(provider, model);
     if (!pricing) return null;
@@ -150,7 +156,8 @@ async function calculateCost(provider, model, tokens) {
     // Delegate the actual math to the single source of truth (avoids the two
     // copies drifting apart).
     const { calculateCostFromTokens } = await import("open-sse/providers/pricing.js");
-    return calculateCostFromTokens(tokens, pricing);
+    const usd = calculateCostFromTokens(tokens, pricing);
+    return usd === null ? null : { usd };
   } catch (e) {
     console.error("Error calculating cost:", e);
     return null;
@@ -251,7 +258,14 @@ export async function saveRequestUsage(entry) {
     const db = await getAdapter();
 
     if (!entry.timestamp) entry.timestamp = new Date().toISOString();
-    entry.cost = await calculateCost(entry.provider, entry.model, entry.tokens);
+    // Model labels are bounded and secret-like strings are excluded from metadata.
+    const returnedModel = typeof entry.returnedModel === "string" &&
+      /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(entry.returnedModel) &&
+      !/(?:^|:)sk-/i.test(entry.returnedModel) ? entry.returnedModel : null;
+    const rated = entry.returnedModel != null && returnedModel === null ? null
+      : await calculateCost(entry.provider, entry.model, entry.tokens, returnedModel);
+    const meta = { ...(returnedModel ? { returnedModel } : {}), ...(rated?.quote ? { pricing: rated.quote } : {}) };
+    entry.cost = rated?.usd ?? null;
 
     const tokens = entry.tokens || {};
     const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
@@ -292,7 +306,7 @@ export async function saveRequestUsage(entry) {
           entry.timestamp, entry.provider || null, entry.model || null,
           entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
           promptTokens, completionTokens, entry.cost, entry.status || "ok",
-          stringifyJson(tokens), stringifyJson({}),
+          stringifyJson(tokens), stringifyJson(meta),
         ]
       );
 

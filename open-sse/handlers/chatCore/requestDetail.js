@@ -108,7 +108,7 @@ export function formatDoneLine({ usage, latency }) {
   return `DONE ${latency?.total ?? 0}ms${ttftStr} · ${usageSummary}`;
 }
 
-export function saveUsageStats({ provider, model, tokens, connectionId, apiKey, endpoint, label = "USAGE", silent = false }) {
+export function saveUsageStats({ provider, model, returnedModel, tokens, connectionId, apiKey, endpoint, label = "USAGE", silent = false }) {
   // Use cache-inclusive canonical counts for validation, storage and pricing.
   const normalized = canonicalizeUsage(tokens);
   if (!normalized) return;
@@ -123,6 +123,7 @@ export function saveUsageStats({ provider, model, tokens, connectionId, apiKey, 
   saveRequestUsage({
     provider: provider || "unknown",
     model: model || "unknown",
+    returnedModel,
     tokens: normalized,
     timestamp: new Date().toISOString(),
     connectionId: connectionId || undefined,

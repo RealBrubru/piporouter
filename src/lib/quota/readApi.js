@@ -180,10 +180,16 @@ function publicReconciliation(view) {
     ]),
     local: {
       totals: pickFields(provenance.local.totals, ["observed", "estimated", "unknownEvents"]),
+      ...(provenance.local.unclassifiedTotals ? {
+        unclassifiedTotals: pickFields(provenance.local.unclassifiedTotals, ["observed", "estimated"]),
+      } : {}),
       limitations: provenance.local.reasons,
       truncated: provenance.local.truncated,
       ...(registry ? { registry: {
         totals: pickFields(registry.totals, ["observed", "partialKnown", "estimated"]),
+        ...(registry.unclassifiedTotals ? {
+          unclassifiedTotals: pickFields(registry.unclassifiedTotals, ["observed", "partialKnown", "estimated"]),
+        } : {}),
         counts: pickFields(registry.counts, ["measured", "partial", "estimated", "pending", "unknown", "notApplicable", "crossesWindow"]),
         bindings: pickFields(registry.bindings, ["confirmed", "configured", "unknown"]),
         purposes: pickFields(registry.purposes, ["primary", "retry", "fallback", "other"]),

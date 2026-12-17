@@ -43,7 +43,8 @@ function rated(scope, attempt, tariff, basis) {
   const quote = rateBudgetUsage({ scopeId: scope.organizationId, provider: "openai", model: attempt.model, basis, tariff,
     usage: { input: usage.inputTokens, output: usage.outputTokens, cachedInput, cacheWrite, reasoning } });
   return { amount: quote.amount, reason: quote.reason, tariff: { model: attempt.model, source: tariff.source,
-    revision: tariff.revision, basis: tariff.basis, priceKind: tariff.priceKind } };
+    revision: tariff.revision, basis: tariff.basis, priceKind: tariff.priceKind,
+    ...(tariff.verifiedOn ? { verifiedOn: tariff.verifiedOn, sourceUrl: tariff.sourceUrl } : {}) } };
 }
 
 function summarize(rows) {

@@ -319,6 +319,25 @@ describe("DB SQLite layer — public API parity", () => {
     expect(global._pendingRequests.byModel["gpt-4 (openai)"]).toBeUndefined();
   });
 
+  it("rates new OpenAI Analytics rows and leaves previously stored costs intact", async () => {
+    const { getAdapter } = await import("@/lib/db/driver.js");
+    const db = await getAdapter();
+    const model = "gpt-5.4-nano";
+    const snapshot = "gpt-5.4-nano-2026-03-17";
+    const timestamp = "2026-03-18T01:00:00.000Z";
+    db.run("INSERT INTO usageHistory(timestamp, provider, model, cost) VALUES (?, 'openai', ?, ?)",
+      [timestamp, model, 0.000055]);
+    const entry = { provider: "openai", model, returnedModel: snapshot, timestamp,
+      tokens: { prompt_tokens: 12, completion_tokens: 4, cached_tokens: 0, reasoning_tokens: 0 } };
+    await sqliteDb.saveRequestUsage({ ...entry, timestamp: "2026-03-18T01:00:01.000Z" });
+    await sqliteDb.saveRequestUsage({ ...entry, timestamp: "2026-03-18T01:00:02.000Z", returnedModel: "gpt-5.4-nano-2099-03-17" });
+    const rows = db.all("SELECT cost, model, meta FROM usageHistory WHERE provider = 'openai' AND model = ? ORDER BY id", [model]);
+    expect(rows.map(row => row.cost)).toEqual([0.000055, 0.0000074, null]);
+    expect(JSON.parse(rows[1].meta)).toMatchObject({ returnedModel: snapshot,
+      pricing: { amountNanoUsd: "7400", basis: "estimated", tariff: { model, priceKind: "standard" } } });
+    expect(JSON.parse(rows[2].meta)).toEqual({ returnedModel: "gpt-5.4-nano-2099-03-17" });
+  });
+
   it("requestDetails: save → query with paging", async () => {
     // Enable observability first
     await sqliteDb.updateSettings({ enableObservability: true, observabilityBatchSize: 1 });

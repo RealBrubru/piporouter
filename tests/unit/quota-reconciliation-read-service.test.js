@@ -107,14 +107,48 @@ function registryFixture() {
 const measuredRegistryUsage = { quality: "measured", source: "provider", completeness: "complete",
   inputTokens: "19", outputTokens: "144", reasoningTokens: "128", cachedInputTokens: "7" };
 
-function dispatchRegistry(attempt, at, status = "configured", validFrom = midnight) {
+function dispatchRegistry(attempt, at, status = "configured", validFrom = midnight, sentModel = "fixture-chat-v1") {
   const binding = status === "unknown" ? { status } : { status, organizationId: orgId, validFrom,
     ...(status === "confirmed" ? { credentialVersionId: randomUUID(), evidenceId: randomUUID() } : {}) };
-  attempt.event("markDispatchPossible", at, { binding, sentModel: "fixture-chat-v1" });
+  attempt.event("markDispatchPossible", at, { binding, sentModel });
   attempt.event("acknowledge", at, { source: "transport", httpStatus: 200, providerAccepted: "unknown" });
 }
 
 describe("quota reconciliation local read service", () => {
+  it("classifies a reviewed snapshot in the configured reporting group without inferring an incentive", async () => {
+    const model = "gpt-5.4-nano";
+    const snapshot = "gpt-5.4-nano-2026-03-17";
+    repo.putOrganization({ ...org, config: { groups: [...org.config.groups,
+      { id: "fixture-group-two", limit: 10000, models: [model] }] } });
+    connection();
+    bind();
+    const { start } = registryFixture();
+    const attempt = start({ request: { id: randomUUID(), receivedAt: midnight + 100, route: "chat_completions",
+      requestedModel: `openai/${model}` } });
+    dispatchRegistry(attempt, midnight + 120, "configured", midnight, model);
+    attempt.event("observeReturnedModel", midnight + 121, { returnedModel: snapshot });
+    attempt.event("recordUsage", midnight + 121, {
+      usage: { ...measuredRegistryUsage, inputTokens: "12", outputTokens: "4", reasoningTokens: "0", cachedInputTokens: "0" },
+    });
+    attempt.event("finish", midnight + 122, { state: "closed", outcome: "completed" });
+    await collect({ buckets: [bucket(midnight, dayEnd, [row({ model: snapshot, service_tier: "standard", incentive: "unknown",
+      input_tokens: 12, output_tokens: 4, input_cached_tokens: 0, num_model_requests: 1 })])] });
+    const view = read({ groupId: "fixture-group-two" });
+    expect(view.provenance.local.attempts).toMatchObject([{ sentModel: model, returnedModel: snapshot, group: "configured",
+      usage: { amount: "16" } }]);
+    expect(view.provenance.local.registry.totals.observed).toBe("16");
+    expect(view.provenance.remote.buckets[0].rows[0]).toMatchObject({ model: snapshot, incentive: "unknown" });
+    expect(view.result.indicative.amount).toBeNull();
+    expect(read().provenance.local.registry).toBeUndefined();
+
+    repo.putOrganization({ ...org, config: { groups: [{ ...org.config.groups[0], models: [snapshot] },
+      { id: "fixture-group-two", limit: 10000, models: [model] }] } });
+    for (const selected of [groupId, "fixture-group-two"]) {
+      expect(read({ groupId: selected }).provenance.local.registry).toMatchObject({
+        totals: { observed: null }, unclassifiedTotals: { observed: "16" },
+      });
+    }
+  });
   it("uses dimensional snapshots and the half-open UTC history window without leaking secrets", async () => {
     connection();
     bind();

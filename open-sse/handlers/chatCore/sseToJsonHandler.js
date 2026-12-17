@@ -115,7 +115,7 @@ function chatCompletionToResponses(responseBody, customToolNames = null) {
  * Parse OpenAI-style SSE text into a single chat completion JSON.
  * Used when provider forces streaming but client wants non-streaming.
  */
-export function parseSSEToOpenAIResponse(rawSSE, fallbackModel) {
+export function parseSSEToOpenAIResponse(rawSSE, fallbackModel, onReturnedModel) {
   const chunks = [];
   let streamError = null;
 
@@ -135,6 +135,8 @@ export function parseSSEToOpenAIResponse(rawSSE, fallbackModel) {
   if (chunks.length === 0) return null;
 
   const first = chunks[0];
+  const returnedModel = chunks.find(chunk => typeof chunk?.model === "string" && chunk.model)?.model;
+  if (returnedModel) onReturnedModel?.(returnedModel);
   const contentParts = [];
   const reasoningParts = [];
   const toolCallMap = new Map(); // index -> { id, type, function: { name, arguments } }
@@ -301,7 +303,8 @@ export async function handleForcedSSEToJson({ providerResponse, attempt, sourceF
   // Standard Chat Completions SSE path
   try {
     const sseText = await readAttemptSseText(providerResponse, attempt);
-    const parsed = parseSSEToOpenAIResponse(sseText, model);
+    let returnedModel;
+    const parsed = parseSSEToOpenAIResponse(sseText, model, value => { returnedModel = value; });
     if (!parsed) return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "Invalid SSE response for non-streaming request");
     if (parsed.error) {
       const upstreamStatus = Number(parsed.error.status);
@@ -318,7 +321,8 @@ export async function handleForcedSSEToJson({ providerResponse, attempt, sourceF
 
     const usage = parsed.usage || {};
     appendLog({ tokens: usage, status: "200 OK" });
-    saveUsageStats({ provider, model, tokens: usage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
+    saveUsageStats({ provider, model, returnedModel: provider === "openai" ? returnedModel : undefined,
+      tokens: usage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
     if (log?.line) log.line(reqTag, "📊", formatDoneLine({ usage, latency: { total: Date.now() - requestStartTime } }));
 
     const totalLatency = Date.now() - requestStartTime;
