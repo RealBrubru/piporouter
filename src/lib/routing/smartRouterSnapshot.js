@@ -13,6 +13,7 @@ import { readOpenAiGuardBinding } from "../quota/openAiGuardBinding.js";
 import { estimateOpenAiGuardSubmission } from "../quota/openAiGuardEstimate.js";
 import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isDirectOpenAiConnection, isOpenAiModelShadowed, prepareOpenAiDirectBody, validTextRequest } from "../quota/openAiProtectedRequest.js";
 import { readGuardPlanningOwner } from "../quota/guardAdmissionController.js";
+import { GUARD_NATIVE_LIVE_EPOCH } from "../quota/quotaGuardCoverage.js";
 import { isProtectedChatRoute } from "@/sse/services/connectionEligibility.js";
 import { extractClientApiKey } from "@/shared/utils/clientApiKey.js";
 
@@ -38,32 +39,37 @@ async function readBody(request) {
     if (chunk.done) return parseJson(Buffer.concat(chunks).toString("utf8"));
     size += chunk.value.byteLength;
     if (size > MAX_BODY_BYTES) {
-      await reader.cancel();
+      void reader.cancel().catch(() => {});
       return null;
     }
     chunks.push(chunk.value);
   }
 }
 
-function connectionAvailability(db, row, data, model, at) {
+function connectionAvailability(db, row, data, model, at, includeNative = false) {
   const markedUnavailable = ["error", "unavailable", "expired"].includes(data.testStatus);
   const recordedStatus = { status: markedUnavailable ? "unavailable" : "unknown",
     source: markedUnavailable ? "connection_status" : "unknown" };
   const updated = Date.parse(row.updatedAt);
   if (!Number.isSafeInteger(updated) || updated > at) return recordedStatus;
-  // Use only the direct transport journal. Synthetic protected responses and
-  // administrator-editable connection health labels cannot establish health.
+  // A native HTTPS observation belongs to the verified credential version.
+  // Loopback responses and administrator-editable health labels cannot establish health.
+  const credentialVersion = includeNative
+    ? readOpenAiGuardBinding(db, { connectionId: row.id, model, at, requireIssuance: true }).binding?.credentialVersionId
+    : null;
   const readLatest = earliestDispatch => db.get(`SELECT response.occurredAt AS observedAt, a.dispatchAt,
       json_extract(response.details,'$.httpStatus') AS status
     FROM inferenceAttempts a JOIN inferenceCoverageEpochs e ON e.id=a.epochId
     JOIN inferenceAttemptEvents dispatch ON dispatch.attemptId=a.id AND dispatch.kind='dispatch'
     JOIN inferenceAttemptEvents response ON response.attemptId=a.id AND response.kind='acknowledge'
     WHERE a.connectionId=? AND a.provider='openai' AND a.dispatchAt>=? AND a.dispatchAt<=?
-      AND e.instrumentationVersion='openai-direct-v3' AND e.route='chat_completions' AND e.operation='chat' AND e.transport='http'
+      AND (e.instrumentationVersion='openai-direct-v3' OR
+        (e.instrumentationVersion=? AND e.barrierCertified=1 AND json_extract(dispatch.details,'$.binding.credentialVersionId')=?))
+      AND e.route='chat_completions' AND e.operation='chat' AND e.transport='http'
       AND json_extract(dispatch.details,'$.sentModel')=? AND dispatch.recordedAt<=?
       AND response.occurredAt<=? AND response.recordedAt<=?
     ORDER BY response.occurredAt DESC, response.sequence DESC LIMIT 1`,
-  [row.id, earliestDispatch, at, model, at, at, at]);
+  [row.id, earliestDispatch, at, GUARD_NATIVE_LIVE_EPOCH, credentialVersion ?? null, model, at, at, at]);
   const observation = readLatest(updated);
   if (!observation || observation.status == null) return recordedStatus;
   const { observedAt } = observation;
@@ -87,6 +93,24 @@ function cooldown(data, model) {
   return times.every(value => Number.isSafeInteger(value) && value >= 0) ? Math.max(...times) : undefined;
 }
 
+function guardSelectionCurrent(db, { key, keyId, connectionId, model, at }) {
+  const record = readApiKeyByKey(db, key);
+  if (!record?.isActive || record.id !== keyId || !record.access?.restricted || record.access.allow.length !== 1 ||
+      !allowsDirectOpenAiModel(record, "openai/" + model) ||
+      record.connectionPolicy.mode !== "restricted" || !record.connectionPolicy.connectionIds.includes(connectionId) ||
+      isOpenAiModelShadowed(db, model)) return false;
+  const row = db.get(`SELECT c.id,c.data,c.updatedAt FROM providerConnections c
+    JOIN quotaEnforcementConnections p ON p.connectionId=c.id AND p.mode='quota_guard'
+    WHERE c.id=? AND c.provider='openai' AND c.authType='apikey' AND c.isActive=1
+    AND NOT EXISTS (SELECT 1 FROM kv WHERE scope=? AND key=?)`,
+  [connectionId, BUDGET_BINDINGS_SCOPE, connectionId + "/" + model]);
+  const data = parseJson(row?.data);
+  if (!row || !isDirectOpenAiConnection(data)) return false;
+  const lockedUntil = cooldown(data, model);
+  return (lockedUntil === null || lockedUntil <= at) &&
+    connectionAvailability(db, row, data, model, at, true).status === "available";
+}
+
 function readGuard(db, controller, row, model, body, at) {
   const identity = readOpenAiGuardBinding(db, { connectionId: row.id, model, at, requireIssuance: true });
   if (identity.status !== "confirmed") return { issue: "guard_binding_unverified" };
@@ -107,7 +131,8 @@ function readGuard(db, controller, row, model, body, at) {
   const issue = view.reason;
   return { evidence: { ...evidence, status: issue === "quota_exhausted" ? "exhausted" : issue ? "unknown" : "fits",
     riskAcceptance: !issue || issue === "quota_exhausted" ? "valid" : "unknown",
-    validUntil: issue ? window + DAY : Math.min(view.validUntil, identity.validUntil ?? Infinity) }, issue };
+    validUntil: issue ? window + DAY : Math.min(view.validUntil, identity.validUntil ?? Infinity) },
+    issue, epochId: owner.epochId };
 }
 
 function readBudget(db, bindings, row, model, body, at) {
@@ -151,7 +176,8 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
 
     try {
       return readOnly(db)(() => {
-        const record = readApiKeyByKey(db, extractClientApiKey(request));
+        const key = extractClientApiKey(request);
+        const record = readApiKeyByKey(db, key);
         if (!record?.isActive || (expectedKeyId && record.id !== expectedKeyId) || record.connectionPolicy.mode === "invalid") return unavailable("local_key_policy_unavailable");
         if (isOpenAiModelShadowed(db, model)) return unavailable("unsupported_direct_model");
         const at = now();
@@ -169,6 +195,7 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
         const candidates = [];
         const diagnostics = [];
         const quotes = new Map();
+        const guardSelections = new Map();
 
         for (const row of rows) {
           const data = parseJson(row.data) ?? {};
@@ -182,7 +209,7 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
           if (direct && item.active) {
             try {
               assertQuotaCredentialAvailable(db, row.id, at);
-              item.availability = connectionAvailability(db, row, data, model, at);
+              item.availability = connectionAvailability(db, row, data, model, at, Boolean(guardController) && mode === "quota_guard");
               if (mode === "observation") item.operationalPath = "ready_for_revalidation";
               else if (row.mode && row.budgetAssignment) {
                 item.path = "unsupported";
@@ -203,6 +230,11 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
               observedAt: at, validUntil: at + 1, ...facts.evidence };
           }
           if (facts.amount != null) quotes.set(row.id, { amount: facts.amount, padding: facts.padding });
+          if (facts.epochId && !facts.issue) {
+            guardSelections.set(row.id, { epochId: facts.epochId, isCurrent: body => body === serialized && guardSelectionCurrent(db, {
+              key, keyId: record.id, connectionId: row.id, model, at: now(),
+            }) });
+          }
           diagnostics.push({ connectionId: row.id, issue: facts.issue ?? null,
             externalUnreported: facts.evidence?.externalUnreported ?? "unknown" });
           candidates.push(item);
@@ -218,6 +250,7 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
         const snapshot = { strategy, evaluatedAt: at, priorityOrder: priorityOrder.filter(id => access.connectionIds.includes(id)),
           request: { model: canonical, access, comparisonKey, policy }, candidates };
         const result = { status: "available", reason: modelAllowed ? null : "model_not_authorized", diagnostics, snapshot };
+        if (guardController) result.guardSelections = guardSelections;
         if (includeEconomics && modelAllowed) {
           const economics = new Map();
           for (const { connectionId, model, path } of candidates) {

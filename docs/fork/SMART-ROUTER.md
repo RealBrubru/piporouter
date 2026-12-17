@@ -89,3 +89,7 @@ Use the local key named **Smart Router demo**, the model `openai/fixture-smart-m
 | No connections example or zero additional charges enabled with monetary consideration | No eligible connections. |
 
 The [Chromium walkthrough](../../tests/fixtures/smart-router-browser.mjs) refreshes fixtures before each simulation. It compares read-only SQLite fingerprints after each simulation and preference save, excluding only the preferences row. The fixture tool lives in the test suite and is never called by the application.
+
+## Isolated execution
+
+The [Smart Router Execution v1 pilot](SMART-ROUTER-EXECUTION.md) uses the planner before native Quota Guard admission. The administrative simulation and its `dispatch: not_authorized` contract remain separate.

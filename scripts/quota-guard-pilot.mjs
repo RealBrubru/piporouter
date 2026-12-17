@@ -5,7 +5,8 @@ import { registerHooks } from "node:module";
 const DAY = 86_400_000;
 const organizationId = "pilot-org";
 const groupId = "pilot-group";
-const connectionId = "pilot-connection";
+const routerConnectionId = "7c3d8e8f-eb74-48f6-902b-d512ba882d65";
+const localKeyId = "pilot-local";
 const safeId = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(value) && !/^sk-/i.test(value);
 
 async function readPrivateInput() {
@@ -20,9 +21,11 @@ async function readPrivateInput() {
 }
 
 async function main() {
-  const [command, dir, portArg] = process.argv.slice(2);
+  const [command, dir, ...args] = process.argv.slice(2);
+  const portArg = command === "serve" ? args.shift() : undefined;
+  const smartRouter = args.length === 1 && args[0] === "--smart-router";
   const port = Number(portArg);
-  if (!dir || !["init", "serve"].includes(command) ||
+  if (!dir || !["init", "serve"].includes(command) || (args.length && !smartRouter) ||
       (command === "serve" && (!Number.isInteger(port) || port < 1024 || port > 65535))) throw new Error();
   process.umask(0o077);
   const directory = resolve(dir);
@@ -36,6 +39,7 @@ async function main() {
   } });
   const { guardPilotIsolated, markGuardPilotDirectory } = await import("../src/lib/quota/guardPilotFiles.js");
   if (command === "init") {
+    const connectionId = smartRouter ? routerConnectionId : "pilot-connection";
     const input = await readPrivateInput();
     const { openAiOrganizationId, projectId, issuance, model, nominalTokens, localCap, localApiKey,
       inputPaddingPercent, maxBodyBytes, maxCompletionTokens, safetyMargin } = input;
@@ -75,7 +79,7 @@ async function main() {
       repository.protectConnection(connectionId);
       recordOpenAiGuardIssuance(db, { connectionId, projectId, apiKey: issuance.api_key });
       db.run(`INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy)
-        VALUES ('pilot-local',?,1,?,1,?,?)`, [localApiKey, timestamp, JSON.stringify(["openai/" + model]),
+        VALUES (?,?,1,?,1,?,?)`, [localKeyId, localApiKey, timestamp, JSON.stringify(["openai/" + model]),
         JSON.stringify({ mode: "restricted", connectionIds: [connectionId] })]);
     } finally {
       db.close();
@@ -85,7 +89,6 @@ async function main() {
   }
   if (!guardPilotIsolated(file) || !existsSync(file) || (statSync(directory).mode & 0o077)) throw new Error();
   const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
-  const { createGuardAdmissionController } = await import("../src/lib/quota/guardAdmissionController.js");
   const { createGuardPilotListener } = await import("../src/lib/quota/guardPilotListener.js");
   const db = await openQuotaPilotWriter(file, { manageSignals: false });
   let controller, server;
@@ -94,7 +97,18 @@ async function main() {
     const profile = JSON.parse(settings.settings).estimator ??
       JSON.parse(db.get("SELECT value FROM kv WHERE scope='quotaGuardPilot' AND key='profile'")?.value ?? "null");
     if (!profile) throw new Error("Guard estimator unavailable");
-    controller = createGuardAdmissionController({ db, connectionId, model: profile.model, profile, singleSubmission: true });
+    // Plain serve can use the same isolated identity for a separately authorized
+    // native Guard run. The Smart Router still requires its own explicit flag.
+    const connectionId = smartRouter || db.get("SELECT 1 FROM providerConnections WHERE id=?", [routerConnectionId])
+      ? routerConnectionId : "pilot-connection";
+    const guard = { db, connectionId, model: profile.model, profile, singleSubmission: true };
+    if (smartRouter) {
+      const { createSmartRouterExecution } = await import("../src/lib/routing/smartRouterExecution.js");
+      controller = createSmartRouterExecution({ ...guard, expectedKeyId: localKeyId });
+    } else {
+      const { createGuardAdmissionController } = await import("../src/lib/quota/guardAdmissionController.js");
+      controller = createGuardAdmissionController(guard);
+    }
     const window = await controller.stage((Math.floor(Date.now() / DAY) + 1) * DAY);
     server = createGuardPilotListener(controller, profile);
     await new Promise((resolve, reject) => server.once("error", reject).listen(port, "127.0.0.1", resolve));

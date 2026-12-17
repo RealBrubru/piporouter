@@ -11,6 +11,7 @@ export function createOpenAiGuardNativePilot({ db, connectionId, model, profile,
   const estimateProfile = Object.freeze({ ...profile });
   return createOpenAiQuotaPilot({
     db, connectionId, model, now, instanceId, mode: "quota_guard", coverageEpochId: epochId,
+    reviewedGuardResponses: requireIssuance,
     prepareTransport: () => prepareOpenAiSingleSend({ timeoutMs, loopbackOrigin }),
     attestSubmission: ({ body, submissionIdentity }) => {
       const at = now();
