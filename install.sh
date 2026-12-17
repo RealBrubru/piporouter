@@ -6,6 +6,13 @@ umask 077
 revision=33cd0deaee57ddce38d4dd6cb4200dedf20c0bb7
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
+if [ "${1:-}" = "--native" ]; then
+    shift
+    native_script="$(dirname "$0")/scripts/developer-preview/install-native.sh"
+    [ -f "$native_script" ] || die "Use --native from a verified PipoRouter checkout."
+    exec sh "$native_script" "$@"
+fi
+
 platform_for() {
     case "$1" in
         Linux/x86_64|Linux/amd64|linux/x86_64|linux/amd64) echo linux/amd64 ;;

@@ -4,9 +4,9 @@ The official domain, [piporouter.com](https://piporouter.com), went live on Dece
 
 Serve only the contents of `public/`. The English page is at `/` and Brazilian Portuguese is at `/pt-br/`. The site uses local HTML, CSS and the project mark. It needs a static file server with no application upstream.
 
-The public routes `/docs` and `/github` redirect to the official documentation and repository. When releasing preview.2, update `/install.sh` to serve `/releases/0.1.0-preview.2/install.sh` directly without a response transformation or generic HTML fallback. Serve the installer and checksum as plain text. Keep all versioned installer bytes stable.
+The public routes `/docs` and `/github` redirect to the official documentation and repository. The `/install.sh` route serves `/releases/0.1.0-preview.2/install.sh` directly without a response transformation or generic HTML fallback. Serve the installer and checksum as plain text. Keep all versioned installer bytes stable.
 
-The preview.2 site and installer artifacts are staged for review. The preview.1 versioned installer and checksum must remain available when preview.2 is published.
+The preview.1 and preview.2 versioned Docker installers and checksums remain available.
 
 ## Provenance
 
@@ -20,3 +20,5 @@ From this directory, check every public asset before staging:
 ```sh
 (cd public && sha256sum -c ../PUBLIC-ASSETS.sha256)
 ```
+
+The native preview.3 candidate stages `/releases/0.1.0-preview.3/install-native.sh` and its `.sha256` file. At publication, expose the two exact routes as plain text with no transformation or HTML fallback. Verify both downloads anonymously against the manifest. Preserve existing versioned files and the Docker Quick Install route. The application pin, static verification and proposed public command are documented in [Native Linux](../NATIVE-LINUX.md).

@@ -1,5 +1,6 @@
 const { createHmac } = require("node:crypto");
-const { statSync } = require("node:fs");
+const { lstatSync } = require("node:fs");
+const { isAbsolute } = require("node:path");
 
 const secrets = [
   ["INITIAL_PASSWORD", process.env.INITIAL_PASSWORD, 48],
@@ -17,9 +18,13 @@ if (process.env.JWT_SECRET.includes(process.env.INITIAL_PASSWORD)) {
   throw new Error("Generate the administrator password and JWT secret independently.");
 }
 
-const data = statSync("/app/data");
-if (data.uid !== process.getuid() || (data.mode & 0o077) !== 0) {
-  throw new Error("The Developer Preview requires an app-owned SQLite volume with owner-only permissions.");
+const dataDir = process.env.DATA_DIR;
+if (!dataDir || !isAbsolute(dataDir) || dataDir === "/" || dataDir.endsWith("/")) {
+  throw new Error("Set DATA_DIR to an absolute private data directory without a trailing slash.");
+}
+const data = lstatSync(dataDir);
+if (!data.isDirectory() || data.uid !== process.getuid() || (data.mode & 0o077) !== 0) {
+  throw new Error("The Developer Preview requires an app-owned data directory with owner-only permissions.");
 }
 
 process.umask(0o077);
