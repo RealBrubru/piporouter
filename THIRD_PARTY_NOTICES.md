@@ -2,6 +2,14 @@
 
 The project and CLI retain their respective [MIT licenses](LICENSE) and [CLI license](cli/LICENSE). The notices below cover the identified code incorporated into the MiniMax Code client.
 
+## Provider identification images
+
+Marcelaopimenta contributed the provider images in [PR #4](https://github.com/RealBrubru/piporouter/pull/4). The submitted files matched the [9Router asset tree](https://github.com/decolua/9router/tree/44e0aa4ffabc1ea8665b12a5de2a5bfb127a9cfd/public/providers) byte for byte. The upstream [MIT notice](https://github.com/decolua/9router/blob/44e0aa4ffabc1ea8665b12a5de2a5bfb127a9cfd/LICENSE), copyright 2024–2026 decolua and contributors, is retained in the project [LICENSE](LICENSE).
+
+The included images identify individual providers and tools in the interface. Their marks belong to their respective owners. Their display conveys no partnership, endorsement, or sponsorship. The project MIT license does not grant additional rights to those marks.
+
+The OpenAI and Codex assets (`openai.png`, `codex.png`, `oai-cc.png`, `oai-r.png`) and the identical file submitted for AssemblyAI and OpenAI (`assemblyai.png`) were excluded. GitHub and Copilot (`github.png`, `copilot.png`) and the Google marks (`antigravity.png`, `gemini.png`, `gemini-cli.png`, `google-ai-plan.png`, `google-pse.png`, `google-tts.png`, `nanobanana.png`, `vertex.png`, `vertex-partner.png`) were kept out pending assets cleared for this usage. Qoder and Qoder CN remain outside this distribution. See the [OpenAI](https://openai.com/brand/), [GitHub](https://brand.github.com/foundations/logo) and [Google](https://about.google/brand-resource-center/brand-elements/) guidelines.
+
 ## MiniMax Code OAuth lease protocol
 
 [The MiniMax lease client](open-sse/services/minimaxCodeLease.js) includes a JavaScript adaptation of the client-side subset of the MiniMax Code OAuth lease protocol. The original project identifies MiniMax Code as the copyright holder. Preserve its [MIT license](licenses/minimax-code/LICENSE) and [NOTICE](licenses/minimax-code/NOTICE). [Original protocol sources](https://github.com/MiniMax-AI/minimax-code/tree/c59cf5377045aa1a3e699c242d089b73b7cdc2ad/packages/oauth-lease-protocol)
