@@ -82,7 +82,7 @@ Plan the Developer Preview after the initial Smart Router and Cost & Savings Das
 - **Quota Dashboard diagnostics and Guard configuration.** Make advanced diagnostics and Guard configuration collapsible or move them into separate views.
 - **Providers responsive layout.** Investigate possible horizontal overflow on the Providers page at narrow widths.
 - **Smart Router mobile results.** Consider more compact candidate cards at narrow widths.
-- **Smart Router availability discovery.** Improve evidence for new and infrequently used connections. Keep unknown availability distinct from known unavailability and design any external checks separately.
+- **Smart Router Cold Start & Availability Management.** Establish evidence for new and infrequently used connections, expire old observations, and design availability recovery after failures or credential changes. Keep unknown availability distinct from known unavailability. Evaluate any external checks separately and preserve eligibility, admission, and financial policy boundaries.
 - **Budgets usability.** Distinguish Not applicable from Unknown for daily indicators in Monthly Only mode. Distinguish missing provider data from other unknown states. Explain Calculated exposure. Improve navigation between diagnostics, policies, tariffs and connections. Clarify the initial create and select flows.
 - **Diagnóstico e apresentação.** Granular Observability, Request Lifecycle Dashboard com matriz de cobertura e Request Inspector, e Timezone Management.
 - **Operação do Attempt Registry.** Política configurável de falha, incluindo a futura opção Required, e retenção configurável de metadados. [Propostas](ATTEMPT-REGISTRY.md#integração-e-backlog)
