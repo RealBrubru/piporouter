@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { Fragment, useEffect, useState, useSyncExternalStore } from "react";
 import { getCurrentLocale, onLocaleChange, translate as t } from "@/i18n/runtime";
 import Button from "@/shared/components/Button";
 import Card from "@/shared/components/Card";
@@ -213,6 +213,89 @@ function Simulation({ keys, run, busy, dirty }) {
   </Card>;
 }
 
+const economicReasons = {
+  unsupported_economic_context: "Economic diagnostics are available for direct OpenAI API key connections.",
+  economic_evidence_unavailable: "Economic evidence could not be read.",
+  quota_binding_unavailable: "No active quota binding was found.",
+  quota_binding_incompatible: "The quota binding is incompatible with the current connection.",
+  quota_group_conflict: "The model matches conflicting quota groups.",
+  quota_group_unclassified: "The model has no matching nominal quota group.",
+  unsupported_quota_window: "This quota window is outside the supported UTC token scope.",
+  provider_observation_unavailable: "No usable provider observation was found for this UTC day.",
+  provider_observation_stale: "The provider observation has expired.",
+  credential_scope_unverified: "The observation cannot be verified for the current credential and window.",
+  conflicting_provider_observations: "Provider records conflict for this credential and model.",
+  matching_incentive_unobserved: "No matching incentivized usage was observed.",
+  additional_charge_exclusion_unproven: "Available evidence does not rule out additional charges.",
+  other_provider_tier_observed: "The provider reported usage in another service tier.",
+  positive_request_estimate: "The request has a positive cost estimate.",
+  provider_credit_balance_unavailable: "No attributable provider credit balance is available.",
+  billable_usage_unattributed: "No attributable billed usage is available.",
+  reference_tariff_unavailable: "No applicable catalog reference tariff was found.",
+  applicable_request_estimate_unavailable: "No applicable estimate was produced for this request.",
+  applicable_historical_tariff_unavailable: "There is no measured usage with an applicable historical tariff for this request.",
+  reported_charge_unattributed: "No reported charge can be attributed to this connection and model.",
+  organization_charge_unattributed: "Reported organization costs cannot be attributed to this connection and model.",
+};
+
+const economicSources = {
+  connection_configuration: "Connection configuration",
+  quota_group_configuration: "Nominal quota configuration",
+  collector_usage: "Collector Usage",
+  collector_costs: "Collector Costs",
+  bundled_catalog: "PipoRouter catalog",
+  local_budget: "Budget Manager estimate",
+};
+
+const economicScopes = {
+  connection: "Connection",
+  organization_group: "Organization quota group",
+  credential_model: "Credential and model",
+  organization: "Organization",
+  provider_model: "Provider and model",
+  connection_model: "Connection and model",
+};
+
+function EconomicDetails({ economics, locale, dateFormat }) {
+  const { access, consumption, exposure, valuation } = economics;
+  const time = value => dateFormat.format(value) + " UTC";
+  const rows = access?.status === "configured" ? [
+    ["Access", access, t("API key · plan unknown")],
+    ["Nominal quota", consumption.quota, consumption.quota.nominalLimit != null &&
+      `${consumption.quota.nominalLimit} ${t(consumption.quota.unit === "tokens" ? "tokens" : "configured units")}`],
+    ["Incentivized usage", consumption.incentives, consumption.incentives.amount != null &&
+      `${consumption.incentives.amount} ${t("tokens")}`],
+    ["Additional charges", exposure, exposure.status === "possible" && t("Possible")],
+    ["Reference price", valuation.reference, valuation.reference.status === "known" &&
+      `USD / 1M · ${t("Input")}: ${valuation.reference.rates.input} · ${t("Cached input")}: ${valuation.reference.rates.cachedInput ?? t("Unknown")} · ${t("Output")}: ${valuation.reference.rates.output}`],
+    ["Request estimate", valuation.estimate, exactUsd(valuation.estimate.amountNanoUsd, locale)],
+    ["Calculated cost", valuation.calculated],
+    ["Reported charges", valuation.reported],
+    ["Promotional credits", consumption.promotionalCredits],
+    ["Purchased credits", consumption.purchasedCredits],
+    ["Billed usage", consumption.billable],
+  ] : [];
+
+  return <details className="border-t border-border-subtle pt-2">
+    <summary className="cursor-pointer font-medium">{t("Resource economics")}</summary>
+    {rows.length === 0
+      ? <p className="mt-2 text-text-muted">{t(economicReasons[economics.reason ?? access?.reason] ?? "Unknown")}</p>
+      : <dl className="mt-2 grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[auto_1fr]">
+        {rows.map(([label, fact, value]) => <Fragment key={label}>
+          <dt className="text-text-muted">{t(label)}</dt>
+          <dd className="break-words">
+            {value || t("Unknown")}
+            {fact.reason && <span className="block text-text-muted">{t(economicReasons[fact.reason] ?? "Unknown")}</span>}
+            {fact.source && <span className="block text-text-muted">{t(economicSources[fact.source])} · {t(economicScopes[fact.scope])}</span>}
+            {fact.verifiedOn && <span className="block text-text-muted">{t("Reference tariff verified on")} {fact.verifiedOn}</span>}
+            {fact.window && <span className="block text-text-muted">{time(fact.window.start)} – {time(fact.window.end)}</span>}
+            {fact.validUntil != null && <span className="block text-text-muted">{t("Valid until")} {time(fact.validUntil)}</span>}
+          </dd>
+        </Fragment>)}
+      </dl>}
+  </details>;
+}
+
 function Decision({ result, name, locale }) {
   const { plan, diagnostics, reason } = result;
   const issues = new Map(diagnostics.map(item => [item.connectionId, item]));
@@ -248,6 +331,7 @@ function Decision({ result, name, locale }) {
             {reason !== "model_not_authorized" && reasons.length > 0 && <ul className="list-disc space-y-1 pl-5 text-text-muted">
               {reasons.map(text => <li key={text}>{text}</li>)}
             </ul>}
+            {e.resourceEconomics && <EconomicDetails economics={e.resourceEconomics} locale={locale} dateFormat={dateFormat} />}
           </article>;
         })}
       </div>

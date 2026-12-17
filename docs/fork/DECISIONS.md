@@ -85,3 +85,9 @@ Em Dynamic Free Model Discovery, a proposta é descobrir o modelo, verificar sua
 O PipoRouter usa a paleta Midnight, Graphite, Sky Blue e Snow e o símbolo provisório compartilhado entre login, navegação, favicon e PWA. A versão de produto é `0.1.0-dev`. As versões do esquema SQLite e os identificadores de compatibilidade dos provedores têm ciclos próprios. O cliente Cline mantém os valores de cabeçalho usados antes da mudança de versão.
 
 A ativação, retomada automática e sondagem do Cloudflare Tunnel ficam bloqueadas enquanto o serviço depender de infraestrutura não aprovada. Configurações antigas permanecem no armazenamento e o estado efetivo do Cloudflare Tunnel é desativado. Tailscale conserva suporte independente. Quota Tracker e Quota Dashboard mantêm suas funções distintas. Headroom segue opcional e a revisão dos auto-pings permanece no backlog.
+
+## Resource Economics read foundation
+
+Economic facts are independent dimensions evaluated for an effective connection, provider-specific model, path and instant. The initial OpenAI direct read combines configured access, nominal quota groups, verified temporal bindings, existing Collector evidence and separate valuations. Reference price, observed incentivized usage and monetary estimates carry no authority to spend. Unattributed organization charges, unknown account terms and unsupported credit evidence remain unknown at connection scope.
+
+The administrative Smart Router simulation attaches the [economic diagnosis](RESOURCE-ECONOMICS.md) after planning. Ranking, financial eligibility, Quota Only, reservation and dispatch remain governed by their existing contracts. This increment adds no persistence or new dashboard.
