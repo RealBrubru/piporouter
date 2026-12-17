@@ -1,0 +1,36 @@
+name: Native Linux installation
+
+on:
+  push:
+    branches: [feature/native-linux-install]
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Native Linux on ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Fetch the exact candidate
+        shell: bash
+        run: |
+          git init -q
+          git fetch --no-tags --depth=1 https://github.com/RealBrubru/piporouter.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Check the default Compose installer
+        run: sh tests/fixtures/developer-preview-installer.sh
+      - name: Build, install, and test the native service
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: sh tests/fixtures/native-linux-install.sh

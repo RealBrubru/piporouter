@@ -1,5 +1,7 @@
 # Install the PipoRouter Developer Preview with Docker
 
+Docker Compose is the default. The [native Linux candidate](NATIVE-LINUX.md) runs the standalone service under systemd on a compatible Debian or Ubuntu host.
+
 The preview.2 installer builds locally on Linux AMD64 or ARM64 from a verified Git commit. Use Docker Engine with Buildx and the Compose v2 plugin. The host needs Git, a POSIX shell, and standard file utilities. Node.js, npm and the compiler run inside the build image.
 
 ## Install
