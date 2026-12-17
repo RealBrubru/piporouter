@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: |
           git init -q
-          git fetch --no-tags --depth=1 https://github.com/RealBrubru/piporouter.git "$GITHUB_SHA"
+          git fetch --no-tags https://github.com/RealBrubru/piporouter.git "$GITHUB_SHA"
           git checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Check the default Compose installer
