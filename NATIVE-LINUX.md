@@ -1,12 +1,12 @@
 # Install the PipoRouter Developer Preview natively on Linux
 
-The [Docker Compose installer](DOCKER.md) remains the default. The native candidate builds and runs the same Next.js standalone application directly on a Linux host with systemd. Use an AMD64 (x86_64) or ARM64 (aarch64) Debian 12 or Ubuntu 24.04 host. The branch CI exercises Ubuntu 24.04 on both architectures. Debian 12 remains a compatibility target until a full installation is tested there.
+Native Linux debuts in `0.1.0-preview.3` and runs the Next.js standalone application directly under systemd. The default [Docker Compose installer](DOCKER.md) serves `0.1.0-preview.2`. Use an AMD64 (x86_64) or ARM64 (aarch64) Debian 12 or Ubuntu 24.04 host. The branch CI exercises Ubuntu 24.04 on both architectures. Debian 12 remains a compatibility target until a full installation is tested there.
 
 ## Prepare and install
 
 Install the prerequisites using your distribution's package manager. The installer checks them and leaves package management to the administrator. On Debian or Ubuntu the package set is `ca-certificates curl git xz-utils python3 build-essential iproute2`. Use a system with systemd as PID 1. The build needs enough memory and disk for a clean Next.js build and a native SQLite compilation.
 
-After preview.3 is published, copy and run this command as a normal user. It downloads the complete versioned installer into a private temporary directory and verifies the reviewed SHA-256 before invoking sudo on the local file:
+Copy and run this command as a normal user. It downloads the complete versioned installer into a private temporary directory and verifies the reviewed SHA-256 before invoking sudo on the local file:
 
 ```sh
 (
@@ -20,7 +20,7 @@ After preview.3 is published, copy and run this command as a normal user. It dow
 )
 ```
 
-To inspect before installation, insert `less ./install-native.sh` between the checksum check and sudo. Keep the expected checksum from the reviewed documentation. The versioned checksum file is available for automation after publication. The installer contains the secret generator and pins application commit `c1bad6126447e35135c4b2711d2ed8d1aeea166e`. Users need Git on the host for this internal fetch, with no manual checkout or application SHA.
+To inspect before installation, insert `less ./install-native.sh` between the checksum check and sudo. Keep the expected checksum from the reviewed documentation. The [versioned checksum file](https://piporouter.com/releases/0.1.0-preview.3/install-native.sh.sha256) is also available for automation. The installer contains the secret generator and pins application commit `c1bad6126447e35135c4b2711d2ed8d1aeea166e`. Users need Git on the host for this internal fetch, with no manual checkout or application SHA.
 
 The root step creates one system account, one private state directory and one systemd unit. The dedicated account fetches and builds the exact commit without administrative privileges. The installer verifies the pinned Node.js 22.23.5 archive with the published architecture-specific SHA-256, checks npm 10.9.9, uses lockfile-based installation with lifecycle scripts disabled, and builds and loads better-sqlite3 with the bundled Node headers. Build inputs require access to GitHub, nodejs.org and the npm registry. The host supplies the compiler and system libraries.
 
@@ -46,9 +46,9 @@ sudo systemctl restart piporouter-native.service
 
 The unit starts at boot and restarts after failure. The standalone app is in `/opt/piporouter-native/app`. The SQLite file is `db/data.sqlite` within the private data directory. Back up that directory while the service is stopped together with the private runtime environment and the Git revision recorded in `/opt/piporouter-native/revision`. A failed installation can leave reserved paths and the dedicated account for diagnosis. Check `systemctl status` and the journal locally. Existing service files, accounts, paths and occupied ports cause a refusal.
 
-Automatic updates, Docker-to-native migration and distribution packages are outside the candidate scope. The official Quick Install continues to install the published Docker Compose preview.
+Automatic updates, Docker-to-native migration and distribution packages are outside the native preview scope. The official Quick Install continues to install the published Docker Compose preview.
 
-## Review the candidate before publication
+## Verify from a checkout
 
 Use the reviewed Git tree or branch checkout and compare the bytes before running the local installer:
 
@@ -59,4 +59,4 @@ sh tests/fixtures/native-release-artifact.sh
   sudo sh ./install-native.sh)
 ```
 
-Wait for the pinned application commit to be available anonymously on GitHub before running the full install. The first command rebuilds the installer from that commit and compares it with the staged artifact without installing anything. The project website and the versioned download are published separately after approval.
+The first command reproduces the installer from its pinned commit and compares it with the tracked artifact without installing anything.

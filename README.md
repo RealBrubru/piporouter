@@ -34,7 +34,7 @@ AI resources are spread across providers, subscriptions, credits, and quotas. It
 
 ## Quick start on Linux AMD64 or ARM64
 
-Docker Compose is the default. The optional [native Linux installation guide](NATIVE-LINUX.md) covers the review candidate for Ubuntu and Debian.
+Docker Compose is the default. The optional [Native Linux 0.1.0-preview.3 installer](NATIVE-LINUX.md) runs directly under systemd.
 
 Install Git, Docker Engine with local socket access, Buildx, Compose v2, a POSIX shell, curl and standard Linux utilities including `ss`.
 

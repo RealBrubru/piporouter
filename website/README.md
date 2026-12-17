@@ -21,4 +21,4 @@ From this directory, check every public asset before staging:
 (cd public && sha256sum -c ../PUBLIC-ASSETS.sha256)
 ```
 
-The native preview.3 candidate stages `/releases/0.1.0-preview.3/install-native.sh` and its `.sha256` file. At publication, expose the two exact routes as plain text with no transformation or HTML fallback. Verify both downloads anonymously against the manifest. Preserve existing versioned files and the Docker Quick Install route. The application pin, static verification and proposed public command are documented in [Native Linux](../NATIVE-LINUX.md).
+Native preview.3 uses `/releases/0.1.0-preview.3/install-native.sh` and its `.sha256` file. At publication, expose the two exact routes as plain text with no transformation or HTML fallback. Verify both downloads anonymously against the manifest. Preserve existing versioned files and the Docker Quick Install route. The application pin, static verification and proposed public command are documented in [Native Linux](../NATIVE-LINUX.md).

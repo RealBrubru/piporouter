@@ -34,7 +34,7 @@ Os recursos de IA se espalham por provedores, assinaturas, créditos e franquias
 
 ## Instalação rápida em Linux AMD64 ou ARM64
 
-Docker Compose é o padrão. O [guia opcional de instalação nativa](NATIVE-LINUX.md) cobre a candidata em revisão para Ubuntu e Debian.
+Docker Compose é o padrão. O [instalador opcional Native Linux 0.1.0-preview.3](NATIVE-LINUX.md) roda diretamente sob systemd.
 
 Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell POSIX, curl e utilitários Linux incluindo `ss`.
 
