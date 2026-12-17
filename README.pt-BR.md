@@ -38,7 +38,7 @@ Docker Compose é o padrão. O [instalador opcional Native Linux 0.1.0-preview.3
 
 Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell POSIX, curl e utilitários Linux incluindo `ss`.
 
-> O Quick Install público serve o instalador Docker Compose da `0.1.0-preview.2`. O build e a instalação Docker passaram em runners Linux AMD64 e ARM64 nativos.
+> O Quick Install seleciona Docker Compose `0.1.0-preview.2` por padrão. O build e a instalação Docker passaram em runners Linux AMD64 e ARM64 nativos.
 
 ### Quick Install · Instalação rápida
 
@@ -46,7 +46,13 @@ Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell
 curl -fsSL https://piporouter.com/install.sh | sh
 ```
 
-A instalação rápida executa os bytes recebidos do domínio à medida que chegam, antes de conferir o checksum. Um download interrompido pode deixar uma instalação parcial, e um pipeline simples pode ocultar uma falha do curl. A instalação verificada confere o arquivo completo com o SHA-256 publicado antes de executá-lo.
+**Native Linux · 0.1.0-preview.3**
+
+```sh
+curl -fsSL https://piporouter.com/install.sh | sh -s -- --native
+```
+
+O Quick Install executa o dispatcher recebido do domínio do projeto. O dispatcher baixa o instalador versionado completo e confere o SHA-256 fixado antes de executá-lo. O Verified Install usa o checksum obtido separadamente na documentação revisada e permite inspecionar o instalador antes de executá-lo.
 
 ### Verified Install · Instalação verificada
 

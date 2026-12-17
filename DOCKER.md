@@ -16,7 +16,7 @@ The [installer](install.sh) builds the candidate application commit `33cd0deaee5
 curl -fsSL https://piporouter.com/install.sh | sh
 ```
 
-Quick Install executes the bytes received from the domain as they arrive, before checking a checksum. A broken download can leave a partial installation, and a plain shell pipeline can hide a curl failure. Verified Install checks the complete file against the published SHA-256 before running it. HTTPS authenticates the transport. For verification against a separately obtained digest, use the SHA-256 published in the reviewed repository.
+Quick Install runs the dispatcher received from the project domain. The dispatcher downloads the complete versioned installer and checks its pinned SHA-256 before execution. Verified Install uses a checksum obtained independently from the reviewed documentation and lets you inspect the installer before running it.
 
 ### Verified Install
 
