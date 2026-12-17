@@ -6,7 +6,7 @@ The preview.2 installer builds locally on Linux AMD64 or ARM64 from a verified G
 
 ## Install
 
-The `0.1.0-preview.2` installer is a review candidate. The public Quick Install still serves `0.1.0-preview.1` until release. Native installation validation passed on Linux AMD64 and ARM64. For a local review, use the candidate installer from a checkout that contains its pinned application commit.
+The public Quick Install serves the Docker Compose installer for `0.1.0-preview.2`. The Docker build and install passed on native Linux AMD64 and ARM64 runners.
 
 The [installer](install.sh) builds the candidate application commit `33cd0deaee57ddce38d4dd6cb4200dedf20c0bb7`. The script was pinned separately in `60dd56d86026f59825e6d1d64201021c2ac72c79`. A later documentation commit records its byte checksum. This lets readers verify the script before execution without embedding its own commit hash.
 

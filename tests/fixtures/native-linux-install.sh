@@ -5,13 +5,15 @@ service=piporouter-native.service
 config=/etc/piporouter-native
 data=/var/lib/piporouter-native-ci
 port=24284
+installer=website/public/releases/0.1.0-preview.3/install-native.sh
+revision=$(sed -n 's/^release_revision=//p' "$installer")
 
 trap 'sudo systemctl stop "$service" >/dev/null 2>&1 || true' EXIT
 test "$(uname -m)" = "$EXPECTED_ARCH"
 printf 'Host: %s\n' "$(uname -sm)"
 sudo env PIPOROUTER_NATIVE_OFFLINE=1 PIPOROUTER_NATIVE_PORT="$port" PIPOROUTER_NATIVE_DATA_DIR="$data" \
-    sh ./install.sh --native "$GITHUB_SHA"
-test "$(sudo cat /opt/piporouter-native/revision)" = "$GITHUB_SHA"
+    sh "$installer"
+test "$(sudo cat /opt/piporouter-native/revision)" = "$revision"
 test "$(systemctl show -p User --value "$service")" = piporouter-native
 test "$(systemctl show -p Restart --value "$service")" = on-failure
 test -n "$(systemctl show -p IPAddressDeny --value "$service")"
@@ -21,7 +23,7 @@ test "$(ss -H -ltn "sport = :$port" | awk '{print $4}')" = "127.0.0.1:$port"
 
 fixture=tests/fixtures/developer-preview-native.py
 sudo python3 "$fixture" "$config" "$port" initial
-if sudo env PIPOROUTER_NATIVE_PORT=24285 sh ./install.sh --native "$GITHUB_SHA"; then
+if sudo env PIPOROUTER_NATIVE_PORT=24285 sh "$installer"; then
     echo 'An existing native installation was overwritten.' >&2
     exit 1
 fi

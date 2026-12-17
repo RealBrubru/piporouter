@@ -34,9 +34,11 @@ Os recursos de IA se espalham por provedores, assinaturas, créditos e franquias
 
 ## Instalação rápida em Linux AMD64 ou ARM64
 
+Docker Compose é o padrão. O [guia opcional de instalação nativa](NATIVE-LINUX.md) cobre a candidata em revisão para Ubuntu e Debian.
+
 Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell POSIX, curl e utilitários Linux incluindo `ss`.
 
-> O instalador `0.1.0-preview.2` é uma candidata em revisão. O Quick Install público serve `0.1.0-preview.1` até o lançamento. A homologação nativa da instalação foi concluída em Linux AMD64 e ARM64.
+> O Quick Install público serve o instalador Docker Compose da `0.1.0-preview.2`. O build e a instalação Docker passaram em runners Linux AMD64 e ARM64 nativos.
 
 ### Quick Install · Instalação rápida
 

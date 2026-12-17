@@ -5,4 +5,6 @@
 ea37b1260a6c49b81c1cd61c753a551b74559bb3e2ae491912a6e2e350d3d0d2  ./releases/0.1.0-preview.1/install.sh.sha256
 6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502  ./releases/0.1.0-preview.2/install.sh
 380270ba3e0e4f7d154a660276295fd2a0bcfd546b94c50217a1e93950a2a48f  ./releases/0.1.0-preview.2/install.sh.sha256
+1d711b60e2e1c70d6cd83b036375b56af053a4ec4f893bc4f19bdc52782c34d7  ./releases/0.1.0-preview.3/install-native.sh
+c883913f0a4611b39ea3818648d265644608a149c063b46d2cc913858dcabfe2  ./releases/0.1.0-preview.3/install-native.sh.sha256
 ac60bb729e8db9f80efecc6b53357edccdb9dc0cfe1e2ae01ef134f7d82b7087  ./styles.css

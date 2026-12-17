@@ -30,6 +30,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Check the default Compose installer
         run: sh tests/fixtures/developer-preview-installer.sh
+      - name: Verify the versioned native installer
+        run: sh tests/fixtures/native-release-artifact.sh
       - name: Build, install, and test the native service
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
