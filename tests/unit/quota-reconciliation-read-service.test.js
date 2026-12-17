@@ -145,8 +145,9 @@ describe("quota reconciliation local read service", () => {
       { id: "fixture-group-two", limit: 10000, models: [model] }] } });
     for (const selected of [groupId, "fixture-group-two"]) {
       expect(read({ groupId: selected }).provenance.local.registry).toMatchObject({
-        totals: { observed: null }, unclassifiedTotals: { observed: "16" },
+        totals: { observed: null }, counts: { measured: 0 }, unclassified: true,
       });
+      expect(read({ groupId: selected }).provenance.local.registry).not.toHaveProperty("unclassifiedTotals");
     }
   });
   it("uses dimensional snapshots and the half-open UTC history window without leaking secrets", async () => {
@@ -460,9 +461,9 @@ describe("Registry evidence in quota reconciliation", () => {
     registry.markCoverageGap({ id: epochId, occurredAt: midnight + 131, reason: "storage_failure" });
     const result = read();
     expect(result.provenance.local.registry).toMatchObject({
-      counts: { partial: 1, estimated: 1, pending: 1, unknown: 1, notApplicable: 1 }, gapEpochs: 1,
+      counts: { partial: 1, estimated: 1, pending: 1, unknown: 1, notApplicable: 0 }, gapEpochs: 1,
       totals: { observed: null, partialKnown: "19", estimated: "3" },
-      bindings: { configured: 2, unknown: 2 }, purposes: { primary: 2, retry: 1, fallback: 1 },
+      bindings: { configured: 2, unknown: 1 }, purposes: { primary: 1, retry: 1, fallback: 1 },
     });
     expect(result.provenance.local.reasons).toContain("registry_coverage_gap");
     const attempts = result.provenance.local.attempts;

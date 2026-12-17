@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { resolveReviewedModel } from "open-sse/providers/modelCatalog.js";
 import { getPricingForModel } from "open-sse/providers/pricing.js";
-import { openAiStandardTariff, quoteOpenAiAnalytics } from "../../src/lib/cost/openAiTariff.js";
+import { openAiStandardTariff, quoteOpenAiAnalytics, resolveOpenAiReference } from "../../src/lib/cost/openAiTariff.js";
 
 const model = "gpt-5.4-nano";
 const alias = "openai/gpt-5.4-nano";
@@ -13,11 +13,21 @@ describe("reviewed OpenAI model and pricing", () => {
     expect(resolveReviewedModel("openai", alias)).toBe(resolveReviewedModel("openai", snapshot));
     expect(openAiStandardTariff(alias)).toEqual(openAiStandardTariff(snapshot));
     expect(quoteOpenAiAnalytics(model, usage, null, snapshot)).toMatchObject({
-      amountNanoUsd: "7400", basis: "estimated", tariff: { model, priceKind: "standard",
+      amountNanoUsd: "7400", basis: "estimated", modelSource: "provider_returned", tariff: { model, priceKind: "standard",
         revision: "openai-gpt-5.4-nano-standard-2026-12-17",
         sourceUrl: "https://developers.openai.com/api/docs/models/gpt-5.4-nano" },
     });
     expect(quoteOpenAiAnalytics(model, { ...usage, cached_tokens: 2, reasoning_tokens: 3 })?.amountNanoUsd).toBe("7040");
+  });
+
+  it("keeps streaming usage without a returned model explicitly estimated at the recorded model rate", () => {
+    expect(quoteOpenAiAnalytics(alias, usage)).toMatchObject({
+      amountNanoUsd: "7400", basis: "estimated", modelSource: "recorded_model",
+    });
+    expect(quoteOpenAiAnalytics("gpt-5.4-nano-2099-03-17", usage)).toBeNull();
+    expect(resolveOpenAiReference(model, "gpt-5.4-nano-2099-03-17")).toBeNull();
+    expect(resolveOpenAiReference(model, "gpt-5")).toBeNull();
+    expect(resolveOpenAiReference("fixture-unpriced-alias", snapshot)).toEqual(openAiStandardTariff(snapshot));
   });
 
   it("keeps unknown and incompatible returned identities unpriced", () => {

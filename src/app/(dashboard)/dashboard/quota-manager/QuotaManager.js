@@ -314,7 +314,7 @@ export default function QuotaManager() {
                 </>
               ) : "Availability is indeterminate"} />
             <Metric title="Locally observed usage" value={fmt.number(indicators.observed)} unit={group.unit}
-              note="Attempt Registry · may include attempts without a classified model" />
+              note="Attempt Registry · models attributed to this group" />
           </div>
           <Card>
             <details>
@@ -336,6 +336,9 @@ export default function QuotaManager() {
               </dl>
             )}
             {result?.quality?.local.status === "partial" && <p className="mt-3 text-sm text-text-muted">Local coverage is partial</p>}
+            {result?.local?.unclassified && (
+              <p className="mt-3 text-sm text-text-muted">Some local usage could not be assigned to a quota group and is excluded from group totals.</p>
+            )}
             <p className="mt-3 text-sm text-text-muted">Usage sources may overlap. Compare the subtotals separately.</p>
           </Card>
         </>

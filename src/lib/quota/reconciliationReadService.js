@@ -213,7 +213,6 @@ function readLocalHistory(db, policy, provider, evaluatedAt, readAt) {
         WHERE other.connectionId = h.connectionId AND other.organizationId <> ?)
     ORDER BY h.timestamp, h.id LIMIT ?`, [provider, iso(policy.window.start), iso(end), organizationId, organizationId, MAX_HISTORY_ROWS + 1]);
   const totals = { observed: null, estimated: null };
-  const unclassifiedTotals = { observed: null, estimated: null };
   const events = [];
   for (const item of candidates.slice(0, MAX_HISTORY_ROWS)) {
     const timestamp = Date.parse(item.timestamp);
@@ -225,9 +224,8 @@ function readLocalHistory(db, policy, provider, evaluatedAt, readAt) {
     const tokens = historicTokens(item.tokens);
     const model = identifier(item.model);
     const group = policy.models.includes(model) ? "configured" : policy.excludedModels.includes(model) ? "other_group" : "unknown";
-    if (tokens.amount !== null && group !== "other_group") {
-      const subtotal = policy.catalogClassification && group === "unknown" ? unclassifiedTotals : totals;
-      subtotal[tokens.state] = (subtotal[tokens.state] ?? 0n) + BigInt(tokens.amount);
+    if (tokens.amount !== null && (group === "configured" || (!policy.catalogClassification && group === "unknown"))) {
+      totals[tokens.state] = (totals[tokens.state] ?? 0n) + BigInt(tokens.amount);
     }
     events.push({
       id: scopedReference(organizationId, "usageHistory-row", String(item.id)),
@@ -256,9 +254,10 @@ function readLocalHistory(db, policy, provider, evaluatedAt, readAt) {
     totals: {
       observed: totals.observed?.toString() ?? null,
       estimated: totals.estimated?.toString() ?? null,
-      unknownEvents: events.filter(event => event.state === "unknown" && event.group !== "other_group").length,
+      unknownEvents: events.filter(event => event.state === "unknown" &&
+        (policy.catalogClassification ? event.group === "configured" : event.group !== "other_group")).length,
     },
-    ...(policy.catalogClassification ? { unclassifiedTotals: serializedTotals(unclassifiedTotals) } : {}),
+    ...(policy.catalogClassification ? { unclassified: events.some(event => event.group === "unknown") } : {}),
   };
 }
 
@@ -303,7 +302,7 @@ function readRegistry(db, policy, provider, evaluation, legacy, { ledgerAttemptI
   const bindings = { confirmed: 0, configured: 0, unknown: 0 };
   const purposes = { primary: 0, retry: 0, fallback: 0, other: 0 };
   const totals = { observed: null, partialKnown: null, estimated: null };
-  const unclassifiedTotals = { ...totals };
+  let unclassified = false;
   const gapEpochs = new Set();
   const historyIds = new Set(legacy.events.map(event => event.id));
   const targetGroup = model => policy.models.includes(model) ? "configured" : policy.excludedModels.includes(model) ? "other_group" : "unknown";
@@ -337,15 +336,16 @@ function readRegistry(db, policy, provider, evaluation, legacy, { ledgerAttemptI
       : quality === "not_applicable" ? "notApplicable" : quality;
     const amount = inputTokens !== null || outputTokens !== null ? String(BigInt(inputTokens ?? 0) + BigInt(outputTokens ?? 0)) : null;
     const subtotal = { measured: "observed", partial: "partialKnown", estimated: "estimated" }[rank];
-    if (subtotal && amount !== null) {
-      const groupTotals = policy.catalogClassification && group === "unknown" ? unclassifiedTotals : totals;
-      groupTotals[subtotal] = (groupTotals[subtotal] ?? 0n) + BigInt(amount);
+    if (policy.catalogClassification && group === "unknown") {
+      unclassified ||= rank !== "notApplicable";
+    } else {
+      if (subtotal && amount !== null) totals[subtotal] = (totals[subtotal] ?? 0n) + BigInt(amount);
+      counts[rank]++;
+      if (pending) counts.pending++;
+      if (crossesWindow) counts.crossesWindow++;
+      bindings[bindingStatus]++;
+      purposes[Object.hasOwn(purposes, purpose) ? purpose : "other"]++;
     }
-    counts[rank]++;
-    if (pending) counts.pending++;
-    if (crossesWindow) counts.crossesWindow++;
-    bindings[bindingStatus]++;
-    purposes[Object.hasOwn(purposes, purpose) ? purpose : "other"]++;
     if (row.gapAt !== null && row.gapAt <= knowledgeAt) gapEpochs.add(row.epochId);
     if (closedCostDay ? row.linkedHistoryId != null :
       historyIds.has(scopedReference(organizationId, "usageHistory-row", row.linkedHistoryId))) linkedHistoryRows++;
@@ -371,7 +371,7 @@ function readRegistry(db, policy, provider, evaluation, legacy, { ledgerAttemptI
   const truncated = rows.length > MAX_REGISTRY_ATTEMPTS;
   if (!events.length && !truncated) return null;
   return { attempts, events, revisions, evidence: { totals: serializedTotals(totals),
-    ...(policy.catalogClassification ? { unclassifiedTotals: serializedTotals(unclassifiedTotals) } : {}),
+    ...(policy.catalogClassification ? { unclassified } : {}),
     counts, bindings, purposes, linkedHistoryRows, gapEpochs: gapEpochs.size, truncated } };
 }
 

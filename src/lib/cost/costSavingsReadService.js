@@ -1,7 +1,7 @@
 import { createQuotaRepository } from "../db/repos/quotaRepo.js";
 import { readClosedOpenAiCostDay, summarizeOpenAiCostDayUsage } from "../quota/reconciliationReadService.js";
 import { calculateCostAndSavings, COST_DAY_MS } from "./costSavings.js";
-import { openAiStandardTariff } from "./openAiTariff.js";
+import { resolveOpenAiReference } from "./openAiTariff.js";
 
 function selectedDay(repo, scope, source, readAt) {
   const start = scope.dayStart / 1000;
@@ -50,9 +50,7 @@ export function createCostSavingsReadService(db, { now = Date.now } = {}) {
       const registry = readClosedOpenAiCostDay(readDb, organizationId, window, readAt);
       const attempts = (registry?.events ?? []).map(event => {
         const identifier = event.returnedModel ?? event.sentModel;
-        const tariff = event.unclassifiedReturnedModel ? null : openAiStandardTariff(identifier);
-        const sent = openAiStandardTariff(event.sentModel);
-        const referenceTariff = tariff && (!sent || sent.model === tariff.model) ? tariff : null;
+        const referenceTariff = event.unclassifiedReturnedModel ? null : resolveOpenAiReference(event.sentModel, event.returnedModel);
         // The supported direct text telemetry has no separate cache-write quantity.
         const usage = referenceTariff?.verifiedOn ? { ...event.usage, cacheWriteTokens: "0" } : event.usage;
         return { ...event, usage, organizationId, model: referenceTariff?.model ?? identifier, referenceTariff };

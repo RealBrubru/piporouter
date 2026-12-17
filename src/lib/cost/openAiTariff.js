@@ -24,13 +24,20 @@ export function openAiStandardTariff(identifier) {
     basis: "current_reference", revision: digest(identifier, rates), rates };
 }
 
+export function resolveOpenAiReference(recordedModel, returnedModel) {
+  const recorded = openAiStandardTariff(recordedModel);
+  if (returnedModel == null || returnedModel === recordedModel) return recorded;
+  const returned = openAiStandardTariff(returnedModel);
+  return returned && (!recorded || recorded.model === returned.model) ? returned : null;
+}
+
 export function quoteOpenAiAnalytics(identifier, tokens, override, returnedModel = null) {
-  const standard = openAiStandardTariff(identifier);
-  const returned = returnedModel && returnedModel !== identifier ? openAiStandardTariff(returnedModel) : null;
-  if (returnedModel && returnedModel !== identifier && (!returned || (standard && standard.model !== returned.model))) return null;
-  // An identifier-specific override applies only to that identifier or its reviewed snapshot.
-  if (returned && !standard) override = null;
-  const reference = returned ?? standard;
+  const reference = resolveOpenAiReference(identifier, returnedModel);
+  if (returnedModel !== null && returnedModel !== identifier) {
+    if (!reference) return null;
+    // An identifier-specific override applies only to that identifier or its reviewed snapshot.
+    if (!openAiStandardTariff(identifier)) override = null;
+  }
   const model = reference?.model ?? identifier;
   let tariff = reference;
   if (override) {
@@ -52,5 +59,6 @@ export function quoteOpenAiAnalytics(identifier, tokens, override, returnedModel
     usage: Object.fromEntries(Object.entries(counts).map(([category, count]) => [category, String(count)])) });
   if (quote.amount === null) return null;
   const { rates: _rates, ...provenance } = tariff;
-  return { amountNanoUsd: quote.amount, basis: quote.basis, tariff: provenance };
+  return { amountNanoUsd: quote.amount, basis: quote.basis, tariff: provenance,
+    modelSource: returnedModel === null ? "recorded_model" : "provider_returned" };
 }
