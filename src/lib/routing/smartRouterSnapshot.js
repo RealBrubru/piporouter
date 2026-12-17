@@ -3,6 +3,7 @@ import { DefaultExecutor } from "open-sse/executors/default.js";
 import { getModelLockKey, MODEL_LOCK_ALL } from "open-sse/services/accountFallback.js";
 import { createBudgetSimulationBindings, BUDGET_BINDINGS_SCOPE } from "../budget/budgetSimulationBindings.js";
 import { estimateOpenAiBudgetUsage } from "../budget/openAiBudgetEstimate.js";
+import { readOpenAiResourceEconomics } from "../cost/resourceEconomics.js";
 import { parseJson } from "../db/helpers/jsonCol.js";
 import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { createBudgetReservationRepository } from "../db/repos/budgetReservationRepo.js";
@@ -10,7 +11,7 @@ import { createQuotaEnforcementRepository } from "../db/repos/quotaEnforcementRe
 import { assertQuotaCredentialAvailable } from "../db/repos/quotaCredentialIdentity.js";
 import { readOpenAiGuardBinding } from "../quota/openAiGuardBinding.js";
 import { estimateOpenAiGuardSubmission } from "../quota/openAiGuardEstimate.js";
-import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isOpenAiModelShadowed, prepareOpenAiDirectBody, validTextRequest } from "../quota/openAiProtectedRequest.js";
+import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isDirectOpenAiConnection, isOpenAiModelShadowed, prepareOpenAiDirectBody, validTextRequest } from "../quota/openAiProtectedRequest.js";
 import { readGuardPlanningOwner } from "../quota/guardAdmissionController.js";
 import { isProtectedChatRoute } from "@/sse/services/connectionEligibility.js";
 import { extractClientApiKey } from "@/shared/utils/clientApiKey.js";
@@ -123,7 +124,7 @@ function readBudget(db, bindings, row, model, body, at) {
     issue: view.reasons[0] ?? null, amount: view.estimatedAmount, padding: assignment.profile.inputPaddingPercent };
 }
 
-export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetProofKey, guardController } = {}) {
+export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetProofKey, guardController, includeEconomics = false } = {}) {
   const bindings = budgetProofKey == null ? null : createBudgetSimulationBindings(db, { proofKey: budgetProofKey, now });
 
   // routing is a server-owned policy for this simulation, never inference JSON.
@@ -171,10 +172,7 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
 
         for (const row of rows) {
           const data = parseJson(row.data) ?? {};
-          const transportConfig = data.providerSpecificData ?? {};
-          const direct = typeof data.apiKey === "string" && data.apiKey.length > 0 && data.apiKey.trim() === data.apiKey &&
-            !transportConfig.connectionProxyEnabled && !transportConfig.proxyPoolId &&
-            !transportConfig.connectionProxyPoolId && !transportConfig.connectionProxyUrl && !transportConfig.vercelRelayUrl;
+          const direct = isDirectOpenAiConnection(data);
           const mode = row.mode ?? (row.budgetAssignment ? "budget_manager" : "observation");
           const item = { connectionId: row.id, model: canonical, provider: "openai", path: direct ? "direct" : "unsupported",
             active: row.isActive === 1, mode, cooldownUntil: cooldown(data, model), availability: { status: "unknown" },
@@ -219,7 +217,20 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
         const policy = { allowedModes: [...allowedModes], allowMonetarySpend, zeroAdditionalChargesRequired };
         const snapshot = { strategy, evaluatedAt: at, priorityOrder: priorityOrder.filter(id => access.connectionIds.includes(id)),
           request: { model: canonical, access, comparisonKey, policy }, candidates };
-        return { status: "available", reason: modelAllowed ? null : "model_not_authorized", diagnostics, snapshot };
+        const result = { status: "available", reason: modelAllowed ? null : "model_not_authorized", diagnostics, snapshot };
+        if (includeEconomics && modelAllowed) {
+          const economics = new Map();
+          for (const { connectionId, model, path } of candidates) {
+            try {
+              economics.set(connectionId, readOpenAiResourceEconomics(db, { connectionId, model, path, at,
+                estimatedAmountNanoUsd: quotes.get(connectionId)?.amount }));
+            } catch {
+              economics.set(connectionId, { status: "unknown", reason: "economic_evidence_unavailable" });
+            }
+          }
+          result.economics = economics;
+        }
+        return result;
       });
     } catch {
       return unavailable("snapshot_evidence_unavailable");

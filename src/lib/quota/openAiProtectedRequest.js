@@ -21,6 +21,13 @@ export function allowsDirectOpenAiModel(record, canonical) {
   return !record.access?.restricted || record.access.allow.some(entry => entry.toLowerCase() === canonical.toLowerCase());
 }
 
+export function isDirectOpenAiConnection(data) {
+  const transport = data?.providerSpecificData ?? {};
+  return typeof data?.apiKey === "string" && data.apiKey.length > 0 && data.apiKey.trim() === data.apiKey &&
+    !transport.connectionProxyEnabled && !transport.proxyPoolId &&
+    !transport.connectionProxyPoolId && !transport.connectionProxyUrl && !transport.vercelRelayUrl;
+}
+
 export function isOpenAiModelShadowed(db, model) {
   const canonical = `openai/${model}`;
   return Boolean(db.get("SELECT 1 FROM combos WHERE name IN (?, ?)", [canonical, model]) ||

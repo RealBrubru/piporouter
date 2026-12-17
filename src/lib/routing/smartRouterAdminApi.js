@@ -104,10 +104,16 @@ async function simulate(db, input, now, proofKey) {
     headers: { authorization: "Bearer " + key, "content-type": "application/json" },
     body: JSON.stringify({ model: input.model, messages: [{ role: "user", content: input.text }],
       max_completion_tokens: input.maxCompletionTokens }) });
-  const result = await createSmartRouterSnapshotAdapter(db, { now, budgetProofKey: proofKey }).read(local, storedPreferences(db), input.keyId);
+  const result = await createSmartRouterSnapshotAdapter(db, { now, budgetProofKey: proofKey, includeEconomics: true })
+    .read(local, storedPreferences(db), input.keyId);
   if (!result.snapshot) return reply({ code: result.reason, dispatch: "not_authorized" }, 422);
   // Only send the allowlisted plan and diagnostic codes, never its inputs.
-  return reply({ plan: planSmartRoute(result.snapshot), reason: result.reason, diagnostics: result.diagnostics });
+  const plan = planSmartRoute(result.snapshot);
+  for (const item of plan.considered) {
+    const economics = result.economics?.get(item.connectionId);
+    if (economics) item.evidence.resourceEconomics = economics;
+  }
+  return reply({ plan, reason: result.reason, diagnostics: result.diagnostics });
 }
 
 export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSession, read = getAdapter,

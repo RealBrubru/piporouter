@@ -475,7 +475,17 @@ it("resolves the selected local key, scrubs labels and simulates all strategies 
       expect(response.status).toBe(200);
       const serialized = await response.text();
       expect(serialized).not.toMatch(/fixture-local-key|fixture-provider-private|fixture-message-private|credentialMac|fingerprint|comparisonKey/);
-      expect(JSON.parse(serialized).plan).toMatchObject({ order, strategy, dispatch: "not_authorized" });
+      const { plan: actual } = JSON.parse(serialized);
+      expect(actual).toMatchObject({ order, strategy, dispatch: "not_authorized" });
+      const baseline = await adapter.read(request(), { ...routing, strategy, priorityOrder: [a, b, c] });
+      for (const candidate of actual.considered) {
+        expect(candidate.evidence.resourceEconomics).toMatchObject({
+          access: { status: "configured", scope: "connection" },
+          valuation: { estimate: { status: candidate.connectionId === c ? "unknown" : "estimated" } },
+        });
+        delete candidate.evidence.resourceEconomics;
+      }
+      expect(actual).toEqual(planSmartRoute(baseline.snapshot));
       expect(db.get("SELECT total_changes() AS count").count).toBe(changes);
     } finally {
       db.exec("PRAGMA query_only=OFF");
@@ -490,4 +500,25 @@ it("resolves the selected local key, scrubs labels and simulates all strategies 
     zeroAdditionalChargesRequired: false, allowedModes: ["observation"] }))).status).toBe(200);
   expect((await (await handle(adminRequest(incoming))).json()).plan.state).toBe("no_comparable_estimates");
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("keeps the strict barrier when a direct candidate has a known reference tariff", async () => {
+  const id = identity(1), keyId = identity(2), knownModel = "gpt-5.4-nano";
+  addConnection(id);
+  observe(id, { sentModel: knownModel });
+  client([id], { models: ["openai/" + knownModel] });
+  db.run("UPDATE apiKeys SET id=?", [keyId]);
+  const handle = adminApi();
+  const result = await handle(adminRequest({ action: "save_preferences", ...routing, revision: null, priorityOrder: [],
+    zeroAdditionalChargesRequired: true }));
+  expect(result.status).toBe(200);
+  const simulate = await handle(adminRequest({ action: "simulate", keyId, model: "openai/" + knownModel,
+    text: fixtureText, maxCompletionTokens: 4 }));
+  expect(simulate.status).toBe(200);
+  const { plan } = await simulate.json();
+  expect(plan).toMatchObject({ state: "no_eligible_candidate", order: [], dispatch: "not_authorized" });
+  expect(plan.considered[0]).toMatchObject({ eligible: false,
+    reasons: expect.arrayContaining(["zero_additional_charges_required"]),
+    evidence: { resourceEconomics: { valuation: { reference: { status: "known" } },
+      exposure: { status: "unknown" } } } });
 });
