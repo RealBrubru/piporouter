@@ -75,3 +75,7 @@ Administrative writes create configuration only. Conventional routing is outside
 Validate migration 005 to 006 on a disposable copy, then rehearse the dashboard with no provider network access. Create and edit budgets, pin a tariff, change its revision, and accept and revoke simulated spending. Compare the response with the persisted policy and confirm that no inference attempt or commitment was created. Require separate approval for any active-instance rollout, with inference ingress isolated during the upgrade, confirmed backup and version-aware rollback.
 
 Operational coverage, cross-window attribution, live dispatch, provider charge reconciliation and credit balances, streaming, additional APIs, combos, retries, additional providers and Smart Router remain in the backlog.
+
+## Isolated native execution
+
+[Budget Manager Execution v1](BUDGET-MANAGER-EXECUTION.md) adds a separately authorized isolated listener. The Dashboard and simulation keep their existing contract and do not enable live submission.

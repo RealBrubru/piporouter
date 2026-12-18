@@ -41,12 +41,13 @@ function transportFailure(error, signal) {
  * implementations.
  */
 export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTransport, attestSubmission, attestUsage,
-  now = Date.now, instanceId = randomUUID(), mode = "quota_only", readGuardInputs, coverageEpochId, budgetSimulation,
-  reviewedGuardResponses = false }) {
+  now = Date.now, instanceId = randomUUID(), mode = "quota_only", readGuardInputs, coverageEpochId, budgetAccounting,
+  budgetNative = false, reviewedGuardResponses = false }) {
   if (![prepareTransport, attestSubmission, attestUsage].every(fn => typeof fn === "function")) {
     throw new TypeError("Protected pilot dependencies are required");
   }
-  const isBudget = mode === "budget_manager" && typeof budgetSimulation === "function";
+  const isBudget = mode === "budget_manager" && typeof budgetAccounting === "function";
+  if (budgetNative && (!isBudget || !coverageEpochId)) throw new TypeError("Native budget admission required");
   if (!isBudget && !["quota_only", "quota_guard"].includes(mode)) {
     throw new TypeError("Invalid protected pilot mode");
   }
@@ -65,6 +66,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
 
   return async function handle(request, revalidateSelection, requestContext) {
     const receivedAt = requestContext?.receivedAt ?? now();
+    if (budgetNative && typeof revalidateSelection !== "function") return failure(403, "budget_manager_selection_required");
     if (coverageEpochId && failedCoverageEpochs.has(epochId)) return failure(503, "quota_only_coverage_unavailable");
     if (!isProtectedChatRoute(request)) return failure(403, "quota_only_unsupported_route");
     if (!hasProtectedOpenAiAuth(request)) {
@@ -150,7 +152,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         (!requestContext || !db.get("SELECT 1 FROM inferenceAttempts WHERE requestId=? AND dispatchAt IS NOT NULL LIMIT 1",
           [requestContext.requestId]));
       if (revalidateSelection && !isSubmissionCurrent()) return failure(403, "quota_only_selection_changed");
-      enforcement = isBudget ? budgetSimulation({ proof, isSubmissionCurrent, registry }) : createQuotaEnforcementRepository(db, {
+      enforcement = isBudget ? budgetAccounting({ proof, isSubmissionCurrent, registry }) : createQuotaEnforcementRepository(db, {
         now, mode, readGuardInputs, coverageOwnerId: coverageEpochId ? instanceId : undefined, isSubmissionCurrent,
       });
       const at = now();
@@ -200,7 +202,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         write("finish", { state: "uncertain", outcome: request.signal.aborted ? "cancelled" : "timeout" });
         return failure(409, "quota_only_permit_unusable");
       }
-      const response = await send(isBudget ? Object.freeze({
+      const response = await send(isBudget && !budgetNative ? Object.freeze({
         method: submission.method, body: submission.body, signal: submission.signal,
       }) : submission);
       write("acknowledge", { source: "transport", providerAccepted: "unknown", httpStatus: response.status });
@@ -214,7 +216,8 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
           !/^sk-/i.test(json.model)) write("observeReturnedModel", { returnedModel: json.model });
       const usage = normalizeUsage(json?.usage);
       const returnedModelMatches = json?.model === model ||
-        (mode === "quota_guard" && reviewedGuardResponses && resolveReviewedModel("openai", json?.model)?.model === model);
+        ((budgetNative || (mode === "quota_guard" && reviewedGuardResponses)) &&
+          resolveReviewedModel("openai", json?.model)?.model === model);
       const complete = response.ok && returnedModelMatches && Array.isArray(json.choices) && json.choices.length === 1 &&
         Boolean(json.choices[0]?.finish_reason) && usage?.inputTokens != null && usage.outputTokens != null;
       let usageEventId;

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { DefaultExecutor } from "open-sse/executors/default.js";
 import { getModelLockKey, MODEL_LOCK_ALL } from "open-sse/services/accountFallback.js";
-import { createBudgetSimulationBindings, BUDGET_BINDINGS_SCOPE } from "../budget/budgetSimulationBindings.js";
+import { createBudgetExecutionBindings, createBudgetSimulationBindings, BUDGET_BINDINGS_SCOPE } from "../budget/budgetSimulationBindings.js";
+import { BUDGET_EXECUTION_BINDINGS_SCOPE, BUDGET_NATIVE_LIVE_EPOCH } from "../budget/budgetExecutionConstants.js";
 import { estimateOpenAiBudgetUsage } from "../budget/openAiBudgetEstimate.js";
 import { readOpenAiResourceEconomics } from "../cost/resourceEconomics.js";
 import { parseJson } from "../db/helpers/jsonCol.js";
@@ -49,7 +50,7 @@ async function readBody(request) {
 
 const unknownAvailability = reason => ({ status: "unknown", source: "unknown", reason });
 
-function connectionAvailability(db, row, data, model, at, includeNative = false) {
+function connectionAvailability(db, row, data, model, at, includeGuard = false, budgetRevision = null) {
   const markedUnavailable = ["error", "unavailable", "expired"].includes(data.testStatus);
   const negativeStatus = { status: "unavailable", source: "connection_status" };
   const updated = Date.parse(row.updatedAt);
@@ -59,7 +60,7 @@ function connectionAvailability(db, row, data, model, at, includeNative = false)
   // Native HTTPS evidence belongs to the verified credential version. Loopback
   // and editable connection metadata cannot establish availability.
   try {
-    const credentialVersion = includeNative
+    const credentialVersion = includeGuard
       ? readOpenAiGuardBinding(db, { connectionId: row.id, model, at, requireIssuance: true }).binding?.credentialVersionId
       : null;
     const readLatest = earliestDispatch => db.all(`SELECT response.occurredAt AS observedAt, MAX(a.dispatchAt) AS dispatchAt,
@@ -71,13 +72,16 @@ function connectionAvailability(db, row, data, model, at, includeNative = false)
       JOIN inferenceAttemptEvents response ON response.attemptId=a.id AND response.kind='acknowledge'
       WHERE a.connectionId=? AND a.provider='openai' AND a.dispatchAt>=? AND a.dispatchAt<=?
         AND (e.instrumentationVersion='openai-direct-v3' OR
-          (e.instrumentationVersion=? AND e.barrierCertified=1 AND json_extract(dispatch.details,'$.binding.credentialVersionId')=?))
+          (e.instrumentationVersion=? AND e.barrierCertified=1 AND json_extract(dispatch.details,'$.binding.credentialVersionId')=?) OR
+          (e.instrumentationVersion=? AND e.barrierCertified=1 AND EXISTS (
+            SELECT 1 FROM budgetCommitments b WHERE b.attemptId=a.id AND b.barrierEventId=dispatch.eventId
+              AND json_extract(b.estimateInput,'$.bindingRevision')=?)))
         AND e.route='chat_completions' AND e.operation='chat' AND e.transport='http'
         AND json_extract(dispatch.details,'$.sentModel')=? AND dispatch.recordedAt<=?
         AND response.occurredAt<=? AND response.recordedAt<=?
       GROUP BY response.occurredAt, succeeded
       ORDER BY response.occurredAt DESC, succeeded LIMIT 2`,
-    [row.id, earliestDispatch, at, GUARD_NATIVE_LIVE_EPOCH, credentialVersion ?? null, model, at, at, at]);
+    [row.id, earliestDispatch, at, GUARD_NATIVE_LIVE_EPOCH, credentialVersion ?? null, BUDGET_NATIVE_LIVE_EPOCH, budgetRevision, model, at, at, at]);
     const observations = readLatest(updated);
     const observation = observations[0];
     if (!observation) {
@@ -122,22 +126,24 @@ function cooldown(data, model) {
   return times.every(value => Number.isSafeInteger(value) && value >= 0) ? Math.max(...times) : undefined;
 }
 
-function guardSelectionCurrent(db, { key, keyId, connectionId, model, at, allowColdStart }) {
+function protectedSelectionCurrent(db, { key, keyId, connectionId, model, at, allowColdStart, budgetBindings, budgetRevision }) {
   const record = readApiKeyByKey(db, key);
   if (!record?.isActive || record.id !== keyId || !record.access?.restricted || record.access.allow.length !== 1 ||
       !allowsDirectOpenAiModel(record, "openai/" + model) ||
       record.connectionPolicy.mode !== "restricted" || !record.connectionPolicy.connectionIds.includes(connectionId) ||
       isOpenAiModelShadowed(db, model)) return false;
-  const row = db.get(`SELECT c.id,c.data,c.updatedAt FROM providerConnections c
-    JOIN quotaEnforcementConnections p ON p.connectionId=c.id AND p.mode='quota_guard'
-    WHERE c.id=? AND c.provider='openai' AND c.authType='apikey' AND c.isActive=1
-    AND NOT EXISTS (SELECT 1 FROM kv WHERE scope=? AND key=?)`,
-  [connectionId, BUDGET_BINDINGS_SCOPE, connectionId + "/" + model]);
+  const row = db.get(`SELECT c.id,c.data,c.updatedAt,p.mode FROM providerConnections c
+    LEFT JOIN quotaEnforcementConnections p ON p.connectionId=c.id
+    WHERE c.id=? AND c.provider='openai' AND c.authType='apikey' AND c.isActive=1`, [connectionId]);
   const data = parseJson(row?.data);
   if (!row || !isDirectOpenAiConnection(data)) return false;
+  if (budgetBindings) {
+    if (row.mode || budgetBindings.resolve(connectionId, model, at).revision !== budgetRevision) return false;
+  } else if (row.mode !== "quota_guard" || db.get("SELECT 1 FROM kv WHERE scope IN (?,?) AND key=?",
+    [BUDGET_BINDINGS_SCOPE, BUDGET_EXECUTION_BINDINGS_SCOPE, connectionId + "/" + model])) return false;
   const lockedUntil = cooldown(data, model);
   return (lockedUntil === null || lockedUntil <= at) &&
-    assessSmartRouterAvailability(connectionAvailability(db, row, data, model, at, true), allowColdStart, at).reason === null;
+    assessSmartRouterAvailability(connectionAvailability(db, row, data, model, at, !budgetBindings, budgetRevision ?? null), allowColdStart, at).reason === null;
 }
 
 function readGuard(db, controller, row, model, body, at) {
@@ -164,7 +170,7 @@ function readGuard(db, controller, row, model, body, at) {
     issue, epochId: owner.epochId };
 }
 
-function readBudget(db, bindings, row, model, body, at) {
+function readBudget(db, bindings, row, model, body, at, live = false) {
   const evidence = { quality: "estimated", source: "local_budget", externalUnreported: "unknown" };
   if (!bindings) return { evidence, issue: "budget_verification_unavailable" };
   const assignment = bindings.resolve(row.id, model, at);
@@ -173,15 +179,18 @@ function readBudget(db, bindings, row, model, body, at) {
   const estimate = estimateOpenAiBudgetUsage(body, assignment.profile, assignment.tariff, at);
   if (!estimate.usage) return { evidence, issue: estimate.reason };
   const repository = createBudgetReservationRepository(db, { now: () => at });
-  const view = repository.inspectSubmission({ scopeId: assignment.scopeId, model, tariffRevision: assignment.tariff.revision, usage: estimate.usage });
+  const view = repository.inspectSubmission({ scopeId: assignment.scopeId, model, tariffRevision: assignment.tariff.revision, usage: estimate.usage, previewOpening: live });
   return { evidence: { ...evidence, status: view.fits === true && view.state === "available" ? "fits" : view.state === "limited" ? "exhausted" : "unknown" },
-    issue: view.reasons[0] ?? null, amount: view.estimatedAmount, padding: assignment.profile.inputPaddingPercent };
+    issue: view.reasons[0] ?? null, amount: view.estimatedAmount, padding: assignment.profile.inputPaddingPercent, bindingRevision: assignment.revision };
 }
 
-export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetProofKey, guardController, includeEconomics = false } = {}) {
+export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetProofKey, budgetExecutionProofKey,
+  guardController, includeEconomics = false } = {}) {
   const bindings = budgetProofKey == null ? null : createBudgetSimulationBindings(db, { proofKey: budgetProofKey, now });
 
-  // routing is a server-owned policy for this simulation, never inference JSON.
+  const liveBindings = budgetExecutionProofKey == null ? null : createBudgetExecutionBindings(db, { proofKey: budgetExecutionProofKey, now });
+
+  // Routing is a server-owned policy, never inference JSON.
   async function read(request, { strategy, priorityOrder = [], allowedModes, allowMonetarySpend, zeroAdditionalChargesRequired, allowColdStart = false } = {}, expectedKeyId) {
     if (!STRATEGIES.includes(strategy) || typeof allowMonetarySpend !== "boolean" ||
         typeof zeroAdditionalChargesRequired !== "boolean" || typeof allowColdStart !== "boolean" || !Array.isArray(allowedModes) ||
@@ -214,25 +223,27 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
         const modelAllowed = allowsDirectOpenAiModel(record, canonical);
         const restricted = record.connectionPolicy.mode === "restricted";
         const connectionFilter = restricted ? JSON.stringify(record.connectionPolicy.connectionIds) : null;
-        const rows = !modelAllowed ? [] : db.all(`SELECT c.id,c.isActive,c.data,c.updatedAt,p.mode,b.key AS budgetAssignment
+        const rows = !modelAllowed ? [] : db.all(`SELECT c.id,c.isActive,c.data,c.updatedAt,p.mode,b.key AS budgetAssignment,l.key AS liveBudgetAssignment
           FROM providerConnections c LEFT JOIN quotaEnforcementConnections p ON p.connectionId=c.id
           LEFT JOIN kv b ON b.scope=? AND b.key=c.id||'/'||?
+          LEFT JOIN kv l ON l.scope=? AND l.key=c.id||'/'||?
           WHERE c.provider='openai' AND c.authType='apikey'
             AND (? IS NULL OR c.id IN (SELECT value FROM json_each(?))) ORDER BY c.id`,
-        [BUDGET_BINDINGS_SCOPE, model, connectionFilter, connectionFilter]).filter(row => UUID.test(row.id));
+        [BUDGET_BINDINGS_SCOPE, model, BUDGET_EXECUTION_BINDINGS_SCOPE, model, connectionFilter, connectionFilter]).filter(row => UUID.test(row.id));
         const access = { models: modelAllowed ? [canonical] : [], connectionIds: rows.map(row => row.id) };
         const candidates = [];
         const diagnostics = [];
         const quotes = new Map();
         const guardSelections = new Map();
+        const budgetSelections = new Map();
 
         for (const row of rows) {
           const data = parseJson(row.data) ?? {};
           const direct = isDirectOpenAiConnection(data);
-          const mode = row.mode ?? (row.budgetAssignment ? "budget_manager" : "observation");
+          const mode = row.mode ?? (row.budgetAssignment || row.liveBudgetAssignment ? "budget_manager" : "observation");
           const item = { connectionId: row.id, model: canonical, provider: "openai", path: direct ? "direct" : "unsupported",
             active: row.isActive === 1, mode, cooldownUntil: cooldown(data, model), availability: { status: "unknown" },
-            operationalPath: mode === "budget_manager" && !row.mode ? "simulated_only" : "unsupported" };
+            operationalPath: mode === "budget_manager" && !row.liveBudgetAssignment ? "simulated_only" : "unsupported" };
           let facts = {};
           if (direct && !item.active) item.availability = connectionAvailability(db, row, data, model, at);
           if (direct && item.active) {
@@ -240,13 +251,22 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
               assertQuotaCredentialAvailable(db, row.id, at);
               item.availability = connectionAvailability(db, row, data, model, at, Boolean(guardController) && mode === "quota_guard");
               if (mode === "observation") item.operationalPath = "ready_for_revalidation";
-              else if (row.mode && row.budgetAssignment) {
+              else if (row.mode && (row.budgetAssignment || row.liveBudgetAssignment)) {
                 item.path = "unsupported";
                 facts.issue = "protection_mode_conflict";
               } else if (!restricted) facts.issue = "restricted_local_key_required";
               else if (mode === "quota_only") facts.issue = "strict_submission_bound_unavailable";
               else if (mode === "quota_guard") facts = readGuard(db, guardController, row, model, serialized, at);
-              else if (mode === "budget_manager") facts = readBudget(db, bindings, row, model, serialized, at);
+              else if (mode === "budget_manager") {
+                if (row.liveBudgetAssignment && liveBindings) {
+                  facts = readBudget(db, liveBindings, row, model, serialized, at, true);
+                  if (facts.bindingRevision) {
+                    item.availability = connectionAvailability(db, row, data, model, at, false, facts.bindingRevision);
+                    item.operationalPath = "ready_for_revalidation";
+                  }
+                } else if (!liveBindings && !row.liveBudgetAssignment) facts = readBudget(db, bindings, row, model, serialized, at);
+                else facts.issue = "budget_execution_acceptance_required";
+              }
             } catch (error) {
               if (error?.code !== "QUOTA_CREDENTIAL_CONFLICT") throw error;
               item.path = "unsupported";
@@ -259,11 +279,14 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
               observedAt: at, validUntil: at + 1, ...facts.evidence };
           }
           if (facts.amount != null) quotes.set(row.id, { amount: facts.amount, padding: facts.padding });
-          if (facts.epochId && !facts.issue) {
-            guardSelections.set(row.id, { epochId: facts.epochId, isCurrent: body => body === serialized && guardSelectionCurrent(db, {
+          if ((facts.epochId || (liveBindings && facts.bindingRevision)) && !facts.issue) {
+            const isCurrent = body => body === serialized && protectedSelectionCurrent(db, {
               key, keyId: record.id, connectionId: row.id, model, at: now(),
               allowColdStart: assessSmartRouterAvailability(item.availability, allowColdStart, at).coldStart === "allowed",
-            }) });
+              budgetBindings: facts.epochId ? null : liveBindings, budgetRevision: facts.bindingRevision,
+            });
+            if (facts.epochId) guardSelections.set(row.id, { epochId: facts.epochId, isCurrent });
+            else budgetSelections.set(row.id, { isCurrent });
           }
           diagnostics.push({ connectionId: row.id, issue: facts.issue ?? null,
             externalUnreported: facts.evidence?.externalUnreported ?? "unknown" });
@@ -281,6 +304,7 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
           request: { model: canonical, access, comparisonKey, policy }, candidates };
         const result = { status: "available", reason: modelAllowed ? null : "model_not_authorized", diagnostics, snapshot };
         if (guardController) result.guardSelections = guardSelections;
+        if (liveBindings) result.budgetSelections = budgetSelections;
         if (includeEconomics && modelAllowed) {
           const economics = new Map();
           for (const { connectionId, model, path } of candidates) {

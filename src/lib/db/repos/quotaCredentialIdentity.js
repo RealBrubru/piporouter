@@ -1,4 +1,5 @@
 import { parseJson } from "../helpers/jsonCol.js";
+import { BUDGET_EXECUTION_BINDINGS_SCOPE } from "../../budget/budgetExecutionConstants.js";
 
 const credentialFields = (data) => [data?.apiKey, data?.accessToken]
   .filter(value => typeof value === "string" && value.trim()).map(value => value.trim());
@@ -11,9 +12,13 @@ export class QuotaCredentialConflict extends Error {
   }
 }
 
+const hasSettings = db => Boolean(db.get("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='kv'"));
+
 function protectedConnections(db) {
-  return db.all(`SELECT c.id, c.data FROM quotaEnforcementConnections p
-    JOIN providerConnections c ON c.id = p.connectionId`);
+  const quota = "SELECT c.id,c.data FROM quotaEnforcementConnections p JOIN providerConnections c ON c.id=p.connectionId";
+  if (!hasSettings(db)) return db.all(quota);
+  return db.all(`${quota} UNION SELECT c.id,c.data FROM kv b
+    JOIN providerConnections c ON c.id=substr(b.key,1,instr(b.key,'/')-1) WHERE b.scope=?`, [BUDGET_EXECUTION_BINDINGS_SCOPE]);
 }
 
 function administrativeConflicts(db, id, at) {
@@ -63,7 +68,9 @@ export function assertQuotaCredentialAvailable(db, id, at = Date.now()) {
 }
 
 export function assertProtectedCredentialUnchanged(db, id, before, after) {
-  if (!db.get("SELECT 1 FROM quotaEnforcementConnections WHERE connectionId = ?", [id])) return;
+  const quota = db.get("SELECT 1 FROM quotaEnforcementConnections WHERE connectionId=?", [id]);
+  if (!quota && !(hasSettings(db) && db.get("SELECT 1 FROM kv WHERE scope=? AND substr(key,1,instr(key,'/')-1)=? LIMIT 1",
+    [BUDGET_EXECUTION_BINDINGS_SCOPE, id]))) return;
   if (!after || before.provider !== after.provider || before.authType !== after.authType ||
       before.apiKey !== after.apiKey || before.accessToken !== after.accessToken) {
     throw new QuotaCredentialConflict();

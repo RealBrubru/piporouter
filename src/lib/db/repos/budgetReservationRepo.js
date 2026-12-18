@@ -1,4 +1,6 @@
 import { evaluateBudget, rateBudgetUsage } from "../../budget/budget.js";
+import { resolveReviewedModel } from "../../../../open-sse/providers/modelCatalog.js";
+import { BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH } from "../../budget/budgetExecutionConstants.js";
 import { createAttemptRegistryRepository } from "./attemptRegistryRepo.js";
 import { fields, opaqueId, requireValue, textId, timestamp } from "./attemptRegistryState.js";
 import { writeReservation } from "./reservationTransaction.js";
@@ -17,7 +19,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
   const tariffRow = (scopeId, provider, model) => db.get(
     "SELECT * FROM budgetTariffs WHERE scopeId=? AND provider=? AND model=? ORDER BY sequence DESC LIMIT 1", [scopeId, provider, model]);
   const commitment = attemptId => db.get("SELECT * FROM budgetCommitments WHERE attemptId=?", [attemptId]);
-  const attemptRow = attemptId => db.get(`SELECT a.*, e.barrierCertified, e.closedAt, r.receivedAt
+  const attemptRow = attemptId => db.get(`SELECT a.*, e.barrierCertified, e.closedAt, e.instrumentationVersion, r.receivedAt
     FROM inferenceAttempts a JOIN inferenceCoverageEpochs e ON e.id=a.epochId
     JOIN inferenceRequests r ON r.id=a.requestId WHERE a.id=?`, [attemptId]);
   const latestEventTime = attemptId => db.get(
@@ -90,7 +92,10 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     const events = db.all(`SELECT details FROM inferenceAttemptEvents WHERE attemptId=?
       AND kind IN ('acknowledge','returned_model') ORDER BY version DESC`, [row.attemptId]);
     const returnedModel = events.map(entry => JSON.parse(entry.details).returnedModel).find(Boolean);
-    return !returnedModel || returnedModel === row.model;
+    if (!returnedModel || returnedModel === row.model) return true;
+    const epoch = attemptRow(row.attemptId)?.instrumentationVersion;
+    return [BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH].includes(epoch) && row.provider === "openai" &&
+      resolveReviewedModel(row.provider, returnedModel)?.model === row.model;
   }
 
   function measuredQuote(row, event) {
@@ -179,14 +184,19 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     return view;
   }
 
+  function openingAt(ctx) {
+    const { policy, calendar, ledger } = ctx;
+    return { scopeId: policy.scopeId, currency: policy.currency, period: calendar.period,
+      day: calendar.day, policyRevision: policy.revision, monthly: ledger.monthly };
+  }
+
   function ensureOpening(ctx) {
     const { at, policy, calendar, ledger } = ctx;
     if (!calendar.eligible || ctx.blocker) return;
     db.run("INSERT INTO budgetPeriods VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING",
       [policy.scopeId, calendar.period, policy.currency, policy.timeZone, at]);
     if (ctx.saved) return;
-    ctx.opening = { scopeId: policy.scopeId, currency: policy.currency, period: calendar.period,
-      day: calendar.day, policyRevision: policy.revision, monthly: ledger.monthly };
+    ctx.opening = openingAt(ctx);
     const allocation = assess(ctx).daily?.allocation ?? null;
     requireValue(policy.mode === "monthly_only" || allocation !== null, "budget_opening_unavailable");
     db.run("INSERT INTO budgetDayOpenings VALUES (?,?,?,?,?,?,?,?)",
@@ -330,7 +340,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     return (db.readTransaction ?? db.transaction).call(db, () => diagnostics(context(scopeId, timestamp(now()))));
   }
 
-  function inspectSubmission({ scopeId, model, tariffRevision, usage }) {
+  function inspectSubmission({ scopeId, model, tariffRevision, usage, previewOpening = false }) {
     return (db.readTransaction ?? db.transaction).call(db, () => {
       const at = timestamp(now());
       const row = tariffRow(scopeId, "openai", model);
@@ -339,6 +349,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       const quote = rateBudgetUsage({ scopeId, provider: "openai", model, basis: "estimated", tariff, usage });
       if (quote.reason) return diagnostics(quote);
       const ctx = context(scopeId, at, tariff);
+      if (previewOpening && !ctx.reason && !ctx.blocker && !ctx.opening && ctx.calendar.eligible) ctx.opening = openingAt(ctx);
       return { ...((ctx.reason || ctx.blocker) ? diagnostics(ctx) : assess(ctx, quote)), estimatedAmount: quote.amount };
     });
   }
