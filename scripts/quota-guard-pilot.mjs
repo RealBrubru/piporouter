@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, statSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { registerHooks } from "node:module";
@@ -7,6 +8,7 @@ const organizationId = "pilot-org";
 const groupId = "pilot-group";
 const routerConnectionId = "7c3d8e8f-eb74-48f6-902b-d512ba882d65";
 const localKeyId = "pilot-local";
+const fleetKey = "routerFleet";
 const safeId = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(value) && !/^sk-/i.test(value);
 
 async function readPrivateInput() {
@@ -24,10 +26,11 @@ async function main() {
   const [command, dir, ...args] = process.argv.slice(2);
   const portArg = command === "serve" ? args.shift() : undefined;
   const smartRouter = args.length === 1 && args[0] === "--smart-router";
+  const multi = args.length === 1 && args[0] === "--smart-router-multi";
   const availability = command === "availability" && args.length === 1 && ["strict", "cold-start"].includes(args[0]);
   const port = Number(portArg);
   if (!dir || (!["init", "serve"].includes(command) && !availability) ||
-      (!availability && args.length && !smartRouter) ||
+      (!availability && args.length && !smartRouter && !multi) ||
       (command === "serve" && (!Number.isInteger(port) || port < 1024 || port > 65535))) throw new Error();
   process.umask(0o077);
   const directory = resolve(dir);
@@ -41,18 +44,24 @@ async function main() {
   } });
   const { guardPilotIsolated, markGuardPilotDirectory } = await import("../src/lib/quota/guardPilotFiles.js");
   if (command === "init") {
-    const connectionId = smartRouter ? routerConnectionId : "pilot-connection";
     const input = await readPrivateInput();
-    const { openAiOrganizationId, projectId, issuance, model, nominalTokens, localCap, localApiKey,
-      inputPaddingPercent, maxBodyBytes, maxCompletionTokens, safetyMargin } = input;
+    const { model, localApiKey, inputPaddingPercent, maxBodyBytes, maxCompletionTokens, strategy = "quota_first" } = input;
     const profile = { model, inputPaddingPercent, maxBodyBytes, maxCompletionTokens };
+    const entries = multi ? input.connections : [input];
+    const validConnection = ({ openAiOrganizationId, projectId, issuance, nominalTokens, localCap, safetyMargin,
+      acceptResidualRisk, acceptUnknownExternalUse } = {}) =>
+      [openAiOrganizationId, projectId].every(safeId) &&
+      issuance?.object === "organization.project.service_account" && safeId(issuance.api_key?.id) &&
+      typeof issuance.api_key?.value === "string" && issuance.api_key.value &&
+      Number.isSafeInteger(nominalTokens) && Number.isSafeInteger(localCap) && localCap < nominalTokens && localCap > 0 &&
+      Number.isFinite(safetyMargin) && safetyMargin > 0 && safetyMargin < 1 &&
+      acceptResidualRisk === true && acceptUnknownExternalUse === true;
     const { isOpenAiGuardProfile } = await import("../src/lib/quota/openAiGuardEstimate.js");
-    if (![openAiOrganizationId, projectId].every(safeId) || !isOpenAiGuardProfile(profile) || typeof localApiKey !== "string" || !/^[a-f0-9]{64}$/.test(localApiKey) ||
-        issuance?.object !== "organization.project.service_account" || !safeId(issuance.api_key?.id) ||
-        typeof issuance.api_key?.value !== "string" || !issuance.api_key.value ||
-        !Number.isSafeInteger(nominalTokens) || !Number.isSafeInteger(localCap) || localCap >= nominalTokens || localCap < 1 ||
-        !Number.isFinite(safetyMargin) || safetyMargin <= 0 || safetyMargin >= 1 ||
-        input.acceptResidualRisk !== true || input.acceptUnknownExternalUse !== true) throw new Error();
+    if (!isOpenAiGuardProfile(profile) || typeof localApiKey !== "string" || !/^[a-f0-9]{64}$/.test(localApiKey) ||
+        !Array.isArray(entries) || (multi && (entries.length < 2 || entries.length > 8)) ||
+        !entries.every(validConnection) ||
+        new Set(entries.map(entry => entry.openAiOrganizationId)).size !== entries.length ||
+        (multi && !["priority_order", "quota_first", "lowest_estimated_cost"].includes(strategy))) throw new Error();
     mkdirSync(directory, { mode: 0o700 });
     mkdirSync(resolve(directory, "db"), { mode: 0o700 });
     markGuardPilotDirectory(file);
@@ -69,20 +78,34 @@ async function main() {
       const repository = createQuotaEnforcementRepository(db, { mode: "quota_guard" });
       const start = Date.now();
       const timestamp = new Date(start).toISOString();
-      quota.putOrganization({ id: organizationId, provider: "openai", externalId: openAiOrganizationId,
-        credentialRef: "ref:pilot-collector-disabled", config: { safetyMargin, groups: [{ id: groupId, limit: nominalTokens, models: [model] }] } });
-      db.run(`INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt)
-        VALUES (?,'openai','apikey',1,?,?,?)`, [connectionId, JSON.stringify({ apiKey: issuance.api_key.value }), timestamp, timestamp]);
-      quota.bindConnection({ organizationId, connectionId, projectId, apiKeyId: issuance.api_key.id, validFrom: start });
-      const scope = { organizationId, groupId };
-      const revision = repository.setGuardPolicy({ ...scope, source: "local_only", localCap: String(localCap),
-        zeroAdditionalChargesRequired: false, estimator: profile, maxCollectionAgeMs: 300000, maxObservationTailMs: 60000, maxReportingLagMs: 0 });
-      repository.acceptGuardRisk({ ...scope, revision, version: QUOTA_GUARD_RISK_VERSION, accepted: true, externalUnknownAccepted: true });
-      repository.protectConnection(connectionId);
-      recordOpenAiGuardIssuance(db, { connectionId, projectId, apiKey: issuance.api_key });
+      const connectionIds = [];
+      for (const [index, entry] of entries.entries()) {
+        const { openAiOrganizationId, projectId, issuance, nominalTokens, localCap, safetyMargin } = entry;
+        const connectionId = multi ? randomUUID() : smartRouter ? routerConnectionId : "pilot-connection";
+        const orgId = multi ? `pilot-org-${index + 1}` : organizationId;
+        connectionIds.push(connectionId);
+        quota.putOrganization({ id: orgId, provider: "openai", externalId: openAiOrganizationId,
+          credentialRef: "ref:pilot-collector-disabled", config: { safetyMargin, groups: [{ id: groupId, limit: nominalTokens, models: [model] }] } });
+        db.run(`INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt)
+          VALUES (?,'openai','apikey',1,?,?,?)`, [connectionId, JSON.stringify({ apiKey: issuance.api_key.value }), timestamp, timestamp]);
+        quota.bindConnection({ organizationId: orgId, connectionId, projectId, apiKeyId: issuance.api_key.id, validFrom: start });
+        const scope = { organizationId: orgId, groupId };
+        const revision = repository.setGuardPolicy({ ...scope, source: "local_only", localCap: String(localCap),
+          zeroAdditionalChargesRequired: false, estimator: profile, maxCollectionAgeMs: 300000, maxObservationTailMs: 60000, maxReportingLagMs: 0 });
+        repository.acceptGuardRisk({ ...scope, revision, version: QUOTA_GUARD_RISK_VERSION, accepted: true, externalUnknownAccepted: true });
+        repository.protectConnection(connectionId);
+        recordOpenAiGuardIssuance(db, { connectionId, projectId, apiKey: issuance.api_key });
+      }
       db.run(`INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy)
         VALUES (?,?,1,?,1,?,?)`, [localKeyId, localApiKey, timestamp, JSON.stringify(["openai/" + model]),
-        JSON.stringify({ mode: "restricted", connectionIds: [connectionId] })]);
+        JSON.stringify({ mode: "restricted", connectionIds })]);
+      if (multi) {
+        const { readSmartRouterPreferences, writeSmartRouterPreferences } = await import("../src/lib/routing/smartRouterPreferences.js");
+        const defaults = readSmartRouterPreferences(db);
+        if (!writeSmartRouterPreferences(db, { ...defaults, strategy, priorityOrder: connectionIds,
+          allowedModes: ["quota_guard"], allowMonetarySpend: true })) throw new Error();
+        db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot',?,?)", [fleetKey, JSON.stringify({ profile, connectionIds })]);
+      }
     } finally {
       db.close();
     }
@@ -95,8 +118,9 @@ async function main() {
   const db = await openQuotaPilotWriter(file, { manageSignals: false });
   let controller, server;
   try {
+    const fleet = JSON.parse(db.get("SELECT value FROM kv WHERE scope='quotaGuardPilot' AND key=?", [fleetKey])?.value ?? "null");
     if (availability) {
-      if (!db.get("SELECT 1 FROM providerConnections WHERE id=?", [routerConnectionId])) throw new Error();
+      if (!fleet && !db.get("SELECT 1 FROM providerConnections WHERE id=?", [routerConnectionId])) throw new Error();
       const { readSmartRouterPreferences, writeSmartRouterPreferences } = await import("../src/lib/routing/smartRouterPreferences.js");
       const current = readSmartRouterPreferences(db);
       if (!writeSmartRouterPreferences(db, { ...current, allowColdStart: args[0] === "cold-start" })) throw new Error();
@@ -104,21 +128,23 @@ async function main() {
       console.log("Isolated Smart Router availability policy set to " + args[0] + ".");
       return;
     }
+    if (Boolean(fleet) !== multi) throw new Error("Select the matching isolated pilot mode");
     const settings = db.get("SELECT settings FROM quotaGuardPolicies WHERE organizationId=? AND groupId=?", [organizationId, groupId]);
-    const profile = JSON.parse(settings.settings).estimator ??
+    const profile = fleet?.profile ?? (settings && JSON.parse(settings.settings).estimator) ??
       JSON.parse(db.get("SELECT value FROM kv WHERE scope='quotaGuardPilot' AND key='profile'")?.value ?? "null");
     if (!profile) throw new Error("Guard estimator unavailable");
-    // Plain serve can use the same isolated identity for a separately authorized
-    // native Guard run. The Smart Router still requires its own explicit flag.
-    const connectionId = smartRouter || db.get("SELECT 1 FROM providerConnections WHERE id=?", [routerConnectionId])
-      ? routerConnectionId : "pilot-connection";
-    const guard = { db, connectionId, model: profile.model, profile, singleSubmission: true };
-    if (smartRouter) {
+    if (multi && !Array.isArray(fleet.connectionIds)) throw new Error("Guard inventory unavailable");
+    const guard = { db, model: profile.model, profile };
+    if (smartRouter || multi) {
       const { createSmartRouterExecution } = await import("../src/lib/routing/smartRouterExecution.js");
-      controller = createSmartRouterExecution({ ...guard, expectedKeyId: localKeyId });
+      controller = createSmartRouterExecution({ ...guard, expectedKeyId: localKeyId,
+        ...(fleet ? { connectionIds: fleet.connectionIds } : { connectionId: routerConnectionId }) });
     } else {
       const { createGuardAdmissionController } = await import("../src/lib/quota/guardAdmissionController.js");
-      controller = createGuardAdmissionController(guard);
+      // Plain serve can still run the separately authorized single-connection baseline.
+      const connectionId = db.get("SELECT 1 FROM providerConnections WHERE id=?", [routerConnectionId])
+        ? routerConnectionId : "pilot-connection";
+      controller = createGuardAdmissionController({ ...guard, connectionId, singleSubmission: true });
     }
     const window = await controller.stage((Math.floor(Date.now() / DAY) + 1) * DAY);
     server = createGuardPilotListener(controller, profile);

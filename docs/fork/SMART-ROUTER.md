@@ -107,3 +107,5 @@ History for another model, a superseded credential, a simulated path, or a dispa
 ## Isolated execution
 
 The [Smart Router Execution v1 pilot](SMART-ROUTER-EXECUTION.md) uses the planner before native Quota Guard admission. The administrative simulation and its `dispatch: not_authorized` contract remain separate.
+
+The [multi-connection mode](SMART-ROUTER-EXECUTION.md#multi-connection-execution-and-controlled-fallback) plans across independently admitted organizations under one owner. It replans only after persisted evidence that the preceding attempt never reached possible send.

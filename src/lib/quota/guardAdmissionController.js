@@ -3,6 +3,7 @@ import { assertQuotaEnforcementStorage, createQuotaEnforcementRepository } from 
 import { createAttemptRegistryRepository } from "../db/repos/attemptRegistryRepo.js";
 import { assertQuotaCredentialAvailable } from "../db/repos/quotaCredentialIdentity.js";
 import { claimGuardPilotOwner } from "./guardPilotFiles.js";
+import { isDirectOpenAiConnection } from "./openAiProtectedRequest.js";
 import { readOpenAiGuardBinding } from "./openAiGuardBinding.js";
 import { createOpenAiGuardNativePilot } from "./openAiGuardNativePilot.js";
 import { QUOTA_GUARD_RISK_VERSION } from "./quotaGuard.js";
@@ -10,6 +11,7 @@ import { GUARD_ADMISSION_KIND, GUARD_NATIVE_EPOCH, GUARD_NATIVE_LIVE_EPOCH, guar
   readGuardCoverageInventory, readGuardProtectedCoverage } from "./quotaGuardCoverage.js";
 
 const DAY = 86_400_000;
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const planningOwners = new WeakMap();
 
 // Read current admission from the owning process. Detached or stopped
@@ -20,8 +22,14 @@ export function readGuardPlanningOwner(controller, scope) {
 
 const unavailable = reason => Response.json({ error: { code: reason } }, { status: 503 });
 
-/** Only the isolated listener calls this controller. No fallback handler is accepted. */
-export function createGuardAdmissionController({ db, connectionId, model, profile, now = Date.now, timeoutMs, loopbackOrigin, singleSubmission = false }) {
+/** One owner and one epoch for the isolated listener. Each account has its own receipt. */
+export function createGuardAdmissionController({ db, connectionId, connectionIds, model, profile,
+  now = Date.now, timeoutMs, loopbackOrigin, singleSubmission = false }) {
+  const fleet = connectionIds == null ? null : [...connectionIds];
+  if (fleet && (connectionId != null || fleet.length < 2 || fleet.length > 8 ||
+      fleet.some(id => !UUID.test(id)) || new Set(fleet).size !== fleet.length)) {
+    throw new TypeError("Invalid isolated Guard inventory");
+  }
   assertQuotaEnforcementStorage(db);
   const file = db.all("PRAGMA database_list").find(row => row.name === "main")?.file;
   const releaseOwner = claimGuardPilotOwner(file);
@@ -42,6 +50,42 @@ export function createGuardAdmissionController({ db, connectionId, model, profil
     admission = undefined; // close the inlet before awaiting the drain
   }
 
+  function validateCandidate(connectionId, window, epochId, at, organizations) {
+    const identity = readOpenAiGuardBinding(db, { connectionId, model, at, requireIssuance: true });
+    if (identity.status !== "confirmed") throw new Error("admission_binding_unverified");
+    const scope = { organizationId: identity.binding.organizationId, groupId: identity.groupId, unit: "tokens" };
+    if (organizations.has(scope.organizationId)) throw new Error("admission_shared_organization_unsupported");
+    organizations.add(scope.organizationId);
+    const policy = db.get("SELECT * FROM quotaGuardPolicies WHERE organizationId=? AND groupId=?",
+      [scope.organizationId, scope.groupId]);
+    const consent = policy?.acceptance && JSON.parse(policy.acceptance);
+    const settings = policy && JSON.parse(policy.settings);
+    const acceptedScope = consent?.scope;
+    if (consent?.accepted !== true || consent.externalUnknownAccepted !== true || consent.version !== QUOTA_GUARD_RISK_VERSION ||
+        !Number.isSafeInteger(consent.acceptedAt) || consent.acceptedAt > at || consent.source !== "local_only" ||
+        settings?.source !== "local_only" || settings.zeroAdditionalChargesRequired !== false ||
+        acceptedScope?.policyRevision !== policy.revision || acceptedScope.organizationId !== scope.organizationId ||
+        acceptedScope.groupId !== scope.groupId || acceptedScope.unit !== scope.unit ||
+        policy.basePolicyDigest !== policyRepository.getPolicyRevision(scope)) throw new Error("admission_policy_unavailable");
+    if (settings.estimator && Object.keys(settings.estimator).some(key => settings.estimator[key] !== profile[key])) {
+      throw new Error("admission_estimator_changed");
+    }
+    scope.policyRevision = policy.revision;
+    assertQuotaCredentialAvailable(db, connectionId, at);
+    if (fleet && !isDirectOpenAiConnection(JSON.parse(db.get("SELECT data FROM providerConnections WHERE id=?", [connectionId])?.data ?? "null"))) {
+      throw new Error("admission_inventory_incompatible");
+    }
+    if (identity.validUntil !== null && identity.validUntil <= window.start) {
+      throw new Error("admission_binding_expires_before_window");
+    }
+    if (guardAdmissionHasUnresolved(db, { scope, window, at, epochId }) ||
+        db.get(`SELECT 1 FROM quotaEnforcementDecisions WHERE organizationId=?
+          AND state NOT IN ('released','denied','measured') LIMIT 1`, [scope.organizationId])) {
+      throw new Error("admission_previous_commitments_unresolved");
+    }
+    return { id: connectionId, scope };
+  }
+
   async function stage(windowStart) {
     if (closing || switching) throw new Error("admission_transition_in_progress");
     switching = true;
@@ -58,50 +102,31 @@ export function createGuardAdmissionController({ db, connectionId, model, profil
       assertQuotaEnforcementStorage(db);
       db.exec("BEGIN IMMEDIATE");
       try {
-        const identity = readOpenAiGuardBinding(db, { connectionId, model, at, requireIssuance: true });
-        if (identity.status !== "confirmed") throw new Error("admission_binding_unverified");
-        const scope = { organizationId: identity.binding.organizationId, groupId: identity.groupId, unit: "tokens" };
-        const policy = db.get("SELECT * FROM quotaGuardPolicies WHERE organizationId=? AND groupId=?",
-          [scope.organizationId, scope.groupId]);
-        const consent = policy?.acceptance && JSON.parse(policy.acceptance);
-        const settings = policy && JSON.parse(policy.settings);
-        const acceptedScope = consent?.scope;
-        if (consent?.accepted !== true || consent.externalUnknownAccepted !== true || consent.version !== QUOTA_GUARD_RISK_VERSION ||
-            !Number.isSafeInteger(consent.acceptedAt) || consent.acceptedAt > at || consent.source !== "local_only" ||
-            settings?.source !== "local_only" || settings.zeroAdditionalChargesRequired !== false ||
-            acceptedScope?.policyRevision !== policy.revision || acceptedScope.organizationId !== scope.organizationId ||
-            acceptedScope.groupId !== scope.groupId || acceptedScope.unit !== scope.unit ||
-            policy.basePolicyDigest !== policyRepository.getPolicyRevision(scope)) throw new Error("admission_policy_unavailable");
-        if (settings.estimator && Object.keys(settings.estimator).some(key => settings.estimator[key] !== profile[key])) {
-          throw new Error("admission_estimator_changed");
-        }
-        scope.policyRevision = policy.revision;
-        const currentInventory = readGuardCoverageInventory(db, scope.organizationId, at);
-        const inventory = readGuardCoverageInventory(db, scope.organizationId, windowStart);
-        if (inventory?.rows.length !== 1 || inventory.rows[0].id !== connectionId ||
-            currentInventory?.revision !== inventory.revision) throw new Error("admission_inventory_incompatible");
-        assertQuotaCredentialAvailable(db, connectionId, at);
         const window = { start: windowStart, end: windowStart + DAY };
         const epochId = randomUUID();
-        if (identity.validUntil !== null && identity.validUntil <= windowStart) {
-          throw new Error("admission_binding_expires_before_window");
-        }
-        if (guardAdmissionHasUnresolved(db, { scope, window, at, epochId }) ||
-            db.get(`SELECT 1 FROM quotaEnforcementDecisions WHERE organizationId=?
-              AND state NOT IN ('released','denied','measured') LIMIT 1`, [scope.organizationId])) {
-          throw new Error("admission_previous_commitments_unresolved");
-        }
+        const organizations = new Set();
+        const candidates = (fleet ?? [connectionId]).map(id => validateCandidate(id, window, epochId, at, organizations));
         registry.openEpoch({ id: epochId, instanceId: ownerId, route: "chat_completions", operation: "chat", transport: "http",
           instrumentationVersion: loopbackOrigin === undefined ? GUARD_NATIVE_LIVE_EPOCH : GUARD_NATIVE_EPOCH,
           barrierCertified: true, openedAt: at });
-        db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmission',?,?)",
-          [guardCoverageKey(scope, window.start), JSON.stringify({ kind: GUARD_ADMISSION_KIND, evidenceId: randomUUID(),
-            epochId, ownerId, sealedAt: at, inventoryRevision: inventory.revision, policyRevision: policy.revision })]);
-        const handle = createOpenAiGuardNativePilot({ db, connectionId, model, profile, now, timeoutMs, loopbackOrigin,
-          instanceId: ownerId, epochId, requireIssuance: true });
+        const members = new Map();
+        for (const candidate of candidates) {
+          const { id, scope } = candidate;
+          const currentInventory = readGuardCoverageInventory(db, scope.organizationId, at, fleet);
+          const inventory = readGuardCoverageInventory(db, scope.organizationId, window.start, fleet);
+          if (inventory?.rows.length !== 1 || inventory.rows[0].id !== id ||
+              currentInventory?.revision !== inventory.revision) throw new Error("admission_inventory_incompatible");
+          db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmission',?,?)",
+            [guardCoverageKey(scope, window.start), JSON.stringify({ kind: GUARD_ADMISSION_KIND, evidenceId: randomUUID(),
+              epochId, ownerId, sealedAt: at, inventoryRevision: inventory.revision, policyRevision: scope.policyRevision,
+              ...(fleet ? { connectionIds: fleet } : {}) })]);
+          const handle = createOpenAiGuardNativePilot({ db, connectionId: id, model, profile, now, timeoutMs, loopbackOrigin,
+            instanceId: ownerId, epochId, requireIssuance: true });
+          members.set(id, { scope, handle });
+        }
         if (now() >= windowStart) throw new Error("admission_requires_next_utc_window");
         db.exec("COMMIT");
-        admission = { scope, window, epochId, handle };
+        admission = { window, epochId, members };
         return window;
       } catch (error) {
         db.exec("ROLLBACK");
@@ -120,28 +145,30 @@ export function createGuardAdmissionController({ db, connectionId, model, profil
     if (singleSubmission && pending.size) return unavailable("guard_pilot_submission_in_progress");
     const at = now();
     if (!current || at < current.window.start) return unavailable("guard_admission_unavailable");
-    if (selection && selection.epochId !== current.epochId) return unavailable("guard_admission_invalidated");
+    const selectedId = fleet ? selection?.connectionId : connectionId;
+    const selected = current.members.get(selectedId);
+    if (!selected || (selection && selection.epochId !== current.epochId)) return unavailable("guard_admission_invalidated");
     try {
       const valid = db.transaction(() => {
-        assertQuotaCredentialAvailable(db, connectionId, at);
-        const identity = readOpenAiGuardBinding(db, { connectionId, model, at, requireIssuance: true });
+        assertQuotaCredentialAvailable(db, selectedId, at);
+        const identity = readOpenAiGuardBinding(db, { connectionId: selectedId, model, at, requireIssuance: true });
         const livePolicy = db.get("SELECT revision,acceptance,basePolicyDigest FROM quotaGuardPolicies WHERE organizationId=? AND groupId=?",
-          [current.scope.organizationId, current.scope.groupId]);
-        const coverage = readGuardProtectedCoverage(db, { ...current, at, ownerId });
+          [selected.scope.organizationId, selected.scope.groupId]);
+        const coverage = readGuardProtectedCoverage(db, { ...current, scope: selected.scope, at, ownerId });
         return identity.status === "confirmed" && coverage.complete && livePolicy?.acceptance &&
-          livePolicy.revision === current.scope.policyRevision &&
-          livePolicy.basePolicyDigest === policyRepository.getPolicyRevision(current.scope);
+          livePolicy.revision === selected.scope.policyRevision &&
+          livePolicy.basePolicyDigest === policyRepository.getPolicyRevision(selected.scope);
       });
       if (!valid) {
-        pause();
+        if (!fleet) pause();
         return unavailable("guard_admission_invalidated");
       }
     } catch {
-      pause();
+      if (!fleet) pause();
       return unavailable("guard_admission_unavailable");
     }
-    const operation = current.handle(request, selection && (body =>
-      admission === current && !switching && !closing && selection.isCurrent(body)));
+    const operation = selected.handle(request, selection && (body =>
+      admission === current && !switching && !closing && selection.isCurrent(body)), selection?.requestContext);
     pending.add(operation);
     try {
       return await operation;
@@ -170,8 +197,8 @@ export function createGuardAdmissionController({ db, connectionId, model, profil
 
   const controller = { stage, handle, close };
   planningOwners.set(controller, selection => {
-    if (selection.db !== db || selection.connectionId !== connectionId || selection.model !== model ||
-        !admission || (singleSubmission && pending.size) ||
+    if (selection.db !== db || selection.model !== model ||
+        !admission?.members.has(selection.connectionId) || (singleSubmission && pending.size) ||
         selection.at < admission.window.start || selection.at >= admission.window.end) return null;
     return { ownerId, epochId: admission.epochId };
   });

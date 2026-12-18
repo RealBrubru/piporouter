@@ -10,7 +10,7 @@ function parse(value) {
 }
 
 /** A narrow inventory for a deployment with one enforced OpenAI population. */
-export function readGuardCoverageInventory(db, organizationId, at) {
+export function readGuardCoverageInventory(db, organizationId, at, connectionIds) {
   const rows = db.all(`SELECT c.id, c.provider, c.authType, c.updatedAt, p.mode,
       b.organizationId, b.apiKeyId, b.projectId, b.validFrom, b.validTo
     FROM providerConnections c
@@ -19,8 +19,18 @@ export function readGuardCoverageInventory(db, organizationId, at) {
       AND (b.validTo IS NULL OR b.validTo>?)
     WHERE c.isActive=1 AND (c.provider='openai' OR c.provider GLOB 'openai-compatible-*')
     ORDER BY c.id`, [at, at]);
-  if (!rows.length || rows.some(row => row.provider !== "openai" || row.authType !== "apikey" ||
-      row.mode !== "quota_guard" || row.organizationId !== organizationId)) return null;
+  if (!rows.length || rows.some(row => row.provider !== "openai" || row.authType !== "apikey" || row.mode !== "quota_guard")) return null;
+  if (connectionIds) {
+    const members = new Set(connectionIds);
+    if (rows.length !== members.size || rows.some(row => !members.has(row.id) || !row.organizationId) ||
+        new Set(rows.map(row => row.organizationId)).size !== rows.length) return null;
+    const own = rows.filter(row => row.organizationId === organizationId);
+    if (own.length !== 1) return null;
+    // Seal membership for the sole owner and seal each account's revision separately.
+    const fleet = rows.map(row => [row.id, row.organizationId]);
+    return { rows: own, revision: createHash("sha256").update(JSON.stringify([fleet, own])).digest("hex") };
+  }
+  if (rows.some(row => row.organizationId !== organizationId)) return null;
   return { rows, revision: createHash("sha256").update(JSON.stringify(rows)).digest("hex") };
 }
 
@@ -47,7 +57,10 @@ export function readGuardProtectedCoverage(db, { scope, window, at, epochId, own
       epoch.route !== "chat_completions" || epoch.operation !== "chat" || epoch.transport !== "http" ||
       epoch.barrierCertified !== 1 || epoch.openedAt > receipt.sealedAt || epoch.closedAt !== null ||
       epoch.gapAt !== null || epoch.ownerExitKnownAt !== null) return denied("admission_epoch_unavailable");
-  const inventory = readGuardCoverageInventory(db, scope.organizationId, at);
+  const fleet = receipt.connectionIds;
+  if (fleet !== undefined && (!Array.isArray(fleet) || fleet.length < 2 || fleet.length > 8 ||
+      fleet.some(id => !UUID.test(id)) || new Set(fleet).size !== fleet.length)) return denied("admission_inventory_changed");
+  const inventory = readGuardCoverageInventory(db, scope.organizationId, at, fleet);
   if (!inventory || inventory.revision !== receipt.inventoryRevision) return denied("admission_inventory_changed");
 
   if (guardAdmissionHasUnresolved(db, { scope, window, at, epochId })) return denied("admission_submissions_unreconciled");

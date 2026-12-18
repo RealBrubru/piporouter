@@ -63,8 +63,8 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       FROM providerConnections c JOIN quotaEnforcementConnections p ON p.connectionId=c.id WHERE c.id=? AND p.mode=?`, [connectionId, mode]);
   const isShadowed = () => isOpenAiModelShadowed(db, model);
 
-  return async function handle(request, revalidateSelection) {
-    const receivedAt = now();
+  return async function handle(request, revalidateSelection, requestContext) {
+    const receivedAt = requestContext?.receivedAt ?? now();
     if (coverageEpochId && failedCoverageEpochs.has(epochId)) return failure(503, "quota_only_coverage_unavailable");
     if (!isProtectedChatRoute(request)) return failure(403, "quota_only_unsupported_route");
     if (!hasProtectedOpenAiAuth(request)) {
@@ -146,7 +146,9 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       // Nothing can substitute a different request after this point. The
       // callback preparing the dispatcher receives none of the outbound data.
       const isSubmissionCurrent = () => sameConnection(connection, readConnection()) && !isShadowed() &&
-        now() < (proof.validUntil ?? Infinity) && (!revalidateSelection || revalidateSelection(submission.body) === true);
+        now() < (proof.validUntil ?? Infinity) && (!revalidateSelection || revalidateSelection(submission.body) === true) &&
+        (!requestContext || !db.get("SELECT 1 FROM inferenceAttempts WHERE requestId=? AND dispatchAt IS NOT NULL LIMIT 1",
+          [requestContext.requestId]));
       if (revalidateSelection && !isSubmissionCurrent()) return failure(403, "quota_only_selection_changed");
       enforcement = isBudget ? budgetSimulation({ proof, isSubmissionCurrent, registry }) : createQuotaEnforcementRepository(db, {
         now, mode, readGuardInputs, coverageOwnerId: coverageEpochId ? instanceId : undefined, isSubmissionCurrent,
@@ -157,8 +159,11 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         registry.openEpoch({ id: epochId, instanceId, instrumentationVersion: isBudget ? "budget-simulated-json-v1" : mode === "quota_guard" ? "quota-guard-json-v1" : "quota-only-json-v1", route: ROUTE,
           operation: "chat", transport: "http", barrierCertified: true, openedAt: at });
       }
-      version = persist(() => registry.prepare({ request: { id: randomUUID(), route: ROUTE, requestedModel: canonical, receivedAt },
-        attempt: { id: attemptId, epochId, provider: "openai", connectionId, purpose: "primary" },
+      const previousAttemptId = requestContext?.previousAttemptId;
+      version = persist(() => registry.prepare({ request: { id: requestContext?.requestId ?? randomUUID(),
+        route: ROUTE, requestedModel: canonical, receivedAt },
+        attempt: { id: attemptId, epochId, provider: "openai", connectionId,
+          ...(previousAttemptId ? { purpose: "fallback", previousAttemptId } : { purpose: "primary" }) },
         eventId: randomUUID(), occurredAt: at, knownAt: at })).version;
       stage = "prepared";
       const decision = persist(() => enforcement.reserve({ attemptId, model, eligibility: "allowed", binding: proof.binding,
