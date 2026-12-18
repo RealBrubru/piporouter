@@ -146,7 +146,7 @@ it("applies key scope, model access, activity and account and model cooldowns be
   expect(view.decision.order).toEqual([a]);
   expect(view.decision.considered.map(row => row.reasons)).toEqual([
     ["eligible_for_planning"], ["connection_inactive"], ["connection_in_cooldown"],
-    ["connection_in_cooldown"], ["availability_unknown"],
+    ["connection_in_cooldown"], ["availability_evidence_incompatible"],
   ]);
   expect(JSON.stringify(view)).not.toContain(hidden);
   db.run("UPDATE apiKeys SET accessAllow='[]'");
@@ -201,6 +201,56 @@ it("uses recorded direct responses with model, cutoff and connection revision, e
   expect(expired.considered[0].reasons).toContain("availability_stale");
   expect(expired.considered.map(row => row.evidence.availability)).toEqual(["stale", "unknown", "unknown", "stale", "unknown"]);
   expect(expired.considered[0].evidence.availabilityObservedAt).toBe(observedAt);
+});
+
+it("distinguishes genuine absence, stale, conflicting, incompatible and unreadable evidence across candidates", async () => {
+  const [fresh, never, stale, negative, conflict, incompatible, unreadable, cooled] =
+    [1, 2, 3, 4, 5, 6, 7, 8].map(identity);
+  addConnection(stale);
+  observe(stale);
+  clock += 5 * 60_000;
+  for (const id of [fresh, never, negative, conflict, incompatible, unreadable]) addConnection(id);
+  addConnection(cooled, { rateLimitedUntil: new Date(clock + 1000).toISOString() });
+  observe(fresh);
+  observe(negative, { status: 503 });
+  // Multiple successes with the same timestamp must not hide the conflict.
+  for (const status of [503, 201, 200]) observe(conflict, { status });
+  observe(incompatible, { sentModel: "another-model" });
+  client([fresh, never, stale, negative, conflict, incompatible, unreadable, cooled]);
+  const all = db.all.bind(db);
+  vi.spyOn(db, "all").mockImplementation((sql, args) => {
+    if (args?.[0] === unreadable && sql.includes("GROUP BY response.occurredAt")) throw new Error("fixture read failure");
+    return all(sql, args);
+  });
+  expect((await plan()).decision.order).toEqual([fresh]);
+  const { decision } = await plan({ allowColdStart: true, priorityOrder: [never, conflict, fresh] });
+  expect(decision.order).toEqual([never, fresh]);
+  expect(decision.considered.map(c => c.evidence.availability))
+    .toEqual(["available", "unknown", "stale", "unavailable", "unknown", "unknown", "unknown", "unknown"]);
+  expect(decision.considered.slice(1).map(c => c.reasons.at(-1))).toEqual([
+    "availability_cold_start", "availability_stale", "connection_unavailable", "availability_evidence_conflict",
+    "availability_evidence_incompatible", "availability_read_failed", "connection_in_cooldown",
+  ]);
+  const denied = await plan({ allowColdStart: true, allowMonetarySpend: false });
+  expect(denied.decision.order).toEqual([]);
+  expect(denied.decision.considered[1].reasons).toContain("monetary_spend_not_allowed");
+  expect(denied.decision.dispatch).toBe("not_authorized");
+});
+
+it("keeps legacy usage and an acknowledgment without a status out of Cold Start", async () => {
+  const [legacy, incomplete] = [1, 2].map(identity);
+  addConnection(legacy);
+  addConnection(incomplete);
+  observe(incomplete, { status: null });
+  db.run("INSERT INTO usageHistory(timestamp,provider,model,connectionId) VALUES (?,'openai',?,?)",
+    [new Date(clock - 50).toISOString(), model, legacy]);
+  client([legacy, incomplete]);
+  const { decision } = await plan({ allowColdStart: true });
+  expect(decision.order).toEqual([]);
+  for (const item of decision.considered) {
+    expect(item.reasons).toEqual(["availability_evidence_incompatible"]);
+    expect(item.evidence.coldStart).toBe("not_applicable");
+  }
 });
 
 it("reuses the monetary evaluator and the explicit active tariffs to rank exact quotes", async () => {
@@ -427,10 +477,12 @@ it("persists only validated preferences and rejects stale revisions and financia
   const index = await handle(adminRequest());
   expect(index.headers.get("cache-control")).toBe("private, no-store");
   const initial = (await index.json()).preferences;
-  expect(initial).toMatchObject({ revision: null, strategy: "priority_order", allowMonetarySpend: false, allowedModes: ["quota_only"] });
+  expect(initial).toMatchObject({ revision: null, strategy: "priority_order", allowMonetarySpend: false,
+    allowColdStart: false, allowedModes: ["quota_only"] });
   expect(db.get("SELECT count(*) AS count FROM kv WHERE scope='smartRouter'").count).toBe(0);
   const edit = { action: "save_preferences", ...initial, ...routing, priorityOrder: [identity(2), identity(1)] };
   expect((await handle(adminRequest({ ...edit, authorized: true }))).status).toBe(400);
+  expect((await handle(adminRequest({ ...edit, allowColdStart: "true" }))).status).toBe(400);
   expect((await handle(adminRequest({ ...edit, priorityOrder: [identity(1), identity(1)] }))).status).toBe(400);
   const { preferences } = await (await handle(adminRequest(edit))).json();
   expect(preferences).toMatchObject({ priorityOrder: edit.priorityOrder, revision: expect.any(String) });
@@ -440,6 +492,28 @@ it("persists only validated preferences and rejects stale revisions and financia
   expect(db.get("SELECT count(*) AS count FROM kv WHERE scope='smartRouter'").count).toBe(1);
   expect(db.get("SELECT count(*) AS count FROM budgetCommitments").count).toBe(0);
   expect(db.get("SELECT count(*) AS count FROM inferenceAttempts").count).toBe(0);
+});
+
+it("keeps legacy preferences strict and applies an explicit administrative opt-in only to simulation", async () => {
+  const [id, keyId] = [1, 2].map(identity);
+  addConnection(id);
+  client([id]);
+  db.run("UPDATE apiKeys SET id=?", [keyId]);
+  const revision = randomUUID();
+  db.run("INSERT INTO kv(scope,key,value) VALUES ('smartRouter','preferences',?)",
+    [JSON.stringify({ ...routing, revision, priorityOrder: [] })]);
+  const handle = adminApi();
+  const { preferences } = await (await handle(adminRequest())).json();
+  expect(preferences).toMatchObject({ revision, allowColdStart: false });
+  const simulate = { action: "simulate", keyId, model: canonical, text: fixtureText, maxCompletionTokens: 4 };
+  expect((await (await handle(adminRequest(simulate))).json()).plan.order).toEqual([]);
+  expect((await handle(adminRequest({ ...simulate, allowColdStart: true }))).status).toBe(400);
+  const edit = { action: "save_preferences", ...preferences, allowColdStart: true };
+  expect((await handle(adminRequest(edit))).status).toBe(200);
+  const { plan: result } = await (await handle(adminRequest(simulate))).json();
+  expect(result).toMatchObject({ order: [id], dispatch: "not_authorized" });
+  expect(result.considered[0].evidence).toMatchObject({ availability: "unknown", coldStart: "allowed" });
+  expect(db.get("SELECT count(*) AS n FROM inferenceAttempts").n).toBe(0);
 });
 
 it("resolves the selected local key, scrubs labels and simulates all strategies on saved preferences", async () => {

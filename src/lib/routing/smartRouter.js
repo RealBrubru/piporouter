@@ -2,6 +2,11 @@ const STRATEGIES = new Set(["priority_order", "quota_first", "lowest_estimated_c
 const MODES = new Set(["observation", "quota_only", "quota_guard", "budget_manager"]);
 const AVAILABILITY = new Set(["available", "unavailable", "stale", "unknown"]);
 const AVAILABILITY_SOURCES = new Set(["direct_response", "connection_status"]);
+const UNKNOWN_AVAILABILITY_REASONS = {
+  read_failed: "availability_read_failed",
+  incompatible: "availability_evidence_incompatible",
+  conflicting: "availability_evidence_conflict",
+};
 const PATHS = new Set(["ready_for_revalidation", "simulated_only", "unsupported"]);
 const COST_BASES = new Set(["theoretical", "estimated", "measured_at_rate", "reported"]);
 const CAPACITY = new Set(["fits", "exhausted", "unknown"]);
@@ -18,6 +23,22 @@ const model = value => typeof value === "string" && value.startsWith("openai/") 
 const costUnits = value => typeof value === "string" && NANO_USD.test(value);
 const validAt = (fact, at) => time(fact?.observedAt) && time(fact?.validUntil) && fact.observedAt <= at && at < fact.validUntil;
 const matches = (fact, candidate) => fact?.connectionId === candidate.connectionId && fact.model === candidate.model;
+
+/** The same availability gate is used at planning and at the protected barrier. */
+export function assessSmartRouterAvailability(observation, allowColdStart, at) {
+  let availability = member(AVAILABILITY, observation?.status);
+  if (availability === "available" && !validAt(observation, at)) availability = "stale";
+  const noObservation = availability === "unknown" && observation?.reason === "no_observation" &&
+    observation.source === "unknown" && observation.observedAt == null && observation.validUntil == null;
+  const coldStart = noObservation ? (allowColdStart === true ? "allowed" : "disabled") : "not_applicable";
+  const reason = {
+    available: null, unavailable: "connection_unavailable", stale: "availability_stale",
+    unknown: noObservation ? (coldStart === "allowed" ? null : "availability_unknown")
+      : (Object.hasOwn(UNKNOWN_AVAILABILITY_REASONS, observation?.reason)
+        ? UNKNOWN_AVAILABILITY_REASONS[observation.reason] : "availability_unknown"),
+  }[availability];
+  return { availability, reason, coldStart };
+}
 
 function costEvidence(candidate, comparisonKey, at) {
   const cost = candidate.cost;
@@ -79,11 +100,9 @@ function assess(candidate, request, at, strategy) {
   if (candidate.model !== request.model || !request.access.models.includes(candidate.model)) reasons.push("model_not_authorized");
   if (candidate.active !== true) reasons.push("connection_inactive");
   const observation = candidate.availability;
-  let availability = member(AVAILABILITY, observation?.status);
-  if (availability === "available" && !validAt(observation, at)) availability = "stale";
-  if (availability === "unavailable") reasons.push("connection_unavailable");
-  if (availability === "stale") reasons.push("availability_stale");
-  if (availability === "unknown") reasons.push("availability_unknown");
+  const { availability, reason: availabilityReason, coldStart } =
+    assessSmartRouterAvailability(observation, request.policy.allowColdStart, at);
+  if (availabilityReason) reasons.push(availabilityReason);
   if (candidate.cooldownUntil !== null) {
     if (!time(candidate.cooldownUntil)) reasons.push("cooldown_unknown");
     else if (candidate.cooldownUntil > at) reasons.push("connection_in_cooldown");
@@ -96,6 +115,7 @@ function assess(candidate, request, at, strategy) {
   if (eligible) {
     if (included) {
       reasons.push("eligible_for_planning");
+      if (coldStart === "allowed") reasons.push("availability_cold_start");
       if (quotaRank) reasons.push("applicable_quota_capacity");
     }
     if (costRequired && !included) reasons.push("estimated_cost_" + cost.state);
@@ -111,7 +131,7 @@ function assess(candidate, request, at, strategy) {
       connectionId: candidate.connectionId, mode: member(MODES, candidate.mode), eligible, included,
       reasons: [...new Set(reasons)],
       evidence: {
-        availability, availabilitySource: member(AVAILABILITY_SOURCES, observation?.source),
+        availability, coldStart, availabilitySource: member(AVAILABILITY_SOURCES, observation?.source),
         availabilityObservedAt: time(observation?.observedAt) && observation.observedAt <= at ? observation.observedAt : null,
         financialStatus: member(CAPACITY, financial?.status),
         financialQuality: member(QUALITY, financial?.quality), financialSource: member(SOURCES, financial?.source),
@@ -134,6 +154,7 @@ export function planSmartRoute({ strategy, evaluatedAt, request, candidates, pri
       !Array.isArray(policy?.allowedModes) || !Array.from(policy.allowedModes).every(mode => MODES.has(mode)) ||
       (request.comparisonKey != null && (typeof request.comparisonKey !== "string" || !request.comparisonKey)) ||
       typeof policy.allowMonetarySpend !== "boolean" || typeof policy.zeroAdditionalChargesRequired !== "boolean" ||
+      (policy.allowColdStart !== undefined && typeof policy.allowColdStart !== "boolean") ||
       !Array.isArray(priorityOrder) || !Array.from(priorityOrder).every(id) || new Set(priorityOrder).size !== priorityOrder.length ||
       !Array.isArray(candidates) || !Array.from(candidates).every(candidate => id(candidate?.connectionId)) ||
       new Set(candidates.map(candidate => candidate.connectionId)).size !== candidates.length) {

@@ -10,7 +10,7 @@
 | --- | --- |
 | `strategy` | `priority_order`, `quota_first` or `lowest_estimated_cost`. |
 | `evaluatedAt` | Explicit evaluation time in Unix milliseconds. Observations must satisfy `observedAt <= evaluatedAt < validUntil`. |
-| `request` | Canonical `openai/…` model, effective connection and model allowlists in `access`, and `policy` containing `allowedModes`, `allowMonetarySpend` and `zeroAdditionalChargesRequired`. A trusted `comparisonKey` binds quotes and protected capacity assessments to the evaluated request. Access and policy must come from the trusted caller. An empty allowlist permits no matching candidates. |
+| `request` | Canonical `openai/…` model, effective connection and model allowlists in `access`, and `policy` containing `allowedModes`, `allowMonetarySpend`, `zeroAdditionalChargesRequired` and optional `allowColdStart`. A trusted `comparisonKey` binds quotes and protected capacity assessments to the evaluated request. Access and policy must come from the trusted caller. An empty allowlist permits no matching candidates. |
 | `priorityOrder` | Optional ordered UUID list. Unlisted candidates follow listed candidates when the strategy score ties. A final ascending UUID comparison breaks remaining ties. |
 | `candidates` | One row per stable connection UUID at the requested model. Each row carries provider, path, mode, active state, availability with validity interval, explicit cooldown end or `null`, and operational path status. Duplicate connection IDs invalidate the snapshot. |
 | `candidate.financial` | A normalized assessment tied to connection, canonical model, protection mode and the same `comparisonKey`, with status, validity interval, evidence quality, source and applicable consent status. A protected candidate requires current evidence of capacity for the request. |
@@ -20,7 +20,7 @@ The caller supplies normalized facts for the same request and effective revision
 
 ### Eligibility and ordering
 
-All strategies require a connection authorized for the canonical model, active and available with current evidence, with no active or unknown cooldown. The policy must explicitly allow the mode. Observation, Quota Guard and Budget Manager require explicit permission to incur costs. Quota Guard and Budget Manager additionally require current estimated capacity and valid applicable risk acceptance. Strict zero-additional-charge policies can consider only Quota Only with verified capacity and a defensible bound. A failed financial gate excludes the candidate from every strategy.
+All strategies require a connection authorized for the canonical model, active, with no active or unknown cooldown. The default requires current positive availability evidence. The [Cold Start policy](#cold-start-and-availability) can admit genuine absence through the availability gate. The policy must explicitly allow the mode. Observation, Quota Guard and Budget Manager require explicit permission to incur costs. Quota Guard and Budget Manager additionally require current estimated capacity and valid applicable risk acceptance. Strict zero-additional-charge policies can consider only Quota Only with verified capacity and a defensible bound. A failed financial gate excludes the candidate from every strategy.
 
 | Strategy | Ordering of eligible candidates |
 | --- | --- |
@@ -37,7 +37,7 @@ Quota First and Lowest Estimated Cost use Priority Order to break score ties. An
 | Area | Codes |
 | --- | --- |
 | Result | `planned`, `invalid_input` (`invalid_planning_snapshot`), `no_eligible_candidate`, `no_comparable_estimates` |
-| Access and operation | `unsupported_candidate`, `connection_not_authorized`, `model_not_authorized`, `connection_inactive`, `connection_unavailable`, `availability_unknown`, `availability_stale`, `cooldown_unknown`, `connection_in_cooldown` |
+| Access and operation | `unsupported_candidate`, `connection_not_authorized`, `model_not_authorized`, `connection_inactive`, `connection_unavailable`, `availability_unknown`, `availability_stale`, `availability_read_failed`, `availability_evidence_incompatible`, `availability_evidence_conflict`, `availability_cold_start`, `cooldown_unknown`, `connection_in_cooldown` |
 | Financial policy and evidence | `protection_mode_not_allowed`, `zero_additional_charges_required`, `monetary_spend_not_allowed`, `financial_evidence_unavailable`, `financial_evidence_stale`, `financial_evidence_insufficient`, `risk_acceptance_required`, `quota_unavailable`, `budget_exhausted`, `financial_capacity_unknown` |
 | Ranking | `eligible_for_planning`, `applicable_quota_capacity`, `estimated_cost_unknown`, `estimated_cost_incompatible`, `estimated_cost_stale` |
 | Dispatch limitations | `real_dispatch_unavailable`, `dispatch_revalidation_required` |
@@ -89,6 +89,20 @@ Use the local key named **Smart Router demo**, the model `openai/fixture-smart-m
 | No connections example or zero additional charges enabled with monetary consideration | No eligible connections. |
 
 The [Chromium walkthrough](../../tests/fixtures/smart-router-browser.mjs) refreshes fixtures before each simulation. It compares read-only SQLite fingerprints after each simulation and preference save, excluding only the preferences row. The fixture tool lives in the test suite and is never called by the application.
+
+## Cold Start and availability
+
+The administrative **Allow Cold Start for connections without observations** preference defaults to off, including for existing preference records. It uses the same authenticated, revision-checked preferences row. A client request cannot turn it on.
+
+| Local evidence | Effect of Cold Start |
+| --- | --- |
+| A trusted successful response for the current credential, connection and model within five minutes | Already passes the availability gate. |
+| No prior dispatch evidence, recorded usage, or connection activity indicating earlier use or a test | An explicit opt-in can pass the availability gate. Availability remains unknown and the result shows Cold Start separately. |
+| An observed failure or a connection marked unavailable | Excluded. |
+| Expired evidence | Excluded. |
+| Conflicting outcomes at the same observation time, incompatible history, or a read failure | Excluded, with distinct reason codes. |
+
+History for another model, a superseded credential, a simulated path, or a dispatch without a usable acknowledgment does not establish availability and does not count as empty history. Connection metadata and legacy usage can establish prior activity without establishing health. A stale observation is never a Cold Start candidate. Connection and model permissions, cooldowns, and each financial gate are evaluated independently. The opt-in creates no remote test, inference, attempt or reservation in the administrative simulation.
 
 ## Isolated execution
 

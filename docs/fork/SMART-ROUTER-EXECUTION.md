@@ -21,9 +21,18 @@ umask 077
 node scripts/quota-guard-pilot.mjs init "$pilot_dir" --smart-router < "$private_input"
 ```
 
-Admission is staged before the next UTC boundary. A new isolated connection has unknown availability until a trusted recent observation exists. The five-minute requirement still applies at planning and at the barrier. A successful response from a previous native HTTPS Guard run is usable only for the still-verified credential version and exact sent model. Loopback runs and older protected journal records without live provenance cannot supply this signal.
+Admission is staged before the next UTC boundary. A new isolated connection has unknown availability until a trusted recent observation exists. Strict mode, the default, keeps the five-minute requirement at planning and at the barrier. A successful response from a previous native HTTPS Guard run is usable only for the still-verified credential version and exact sent model. Loopback runs and older protected journal records without live provenance cannot supply this signal.
 
-If the same isolated connection has no usable evidence, obtain separate owner authorization for a native Guard baseline. Start plain `serve` on the same newly initialized directory in advance of its staging boundary. Schedule the single authorized baseline in the final minutes before a subsequent UTC boundary, with enough time to confirm complete measured usage, stop the listener, and stage the next owner before midnight. Do not stage with unsettled commitments. For the first Smart Router execution, use a fresh following window and the explicitly enabled listener:
+For a future isolated pilot the operator can opt in to Cold Start only for genuine absence of observations. The administrator uses the local CLI to change the same preferences contract on that pilot's own SQLite database:
+
+```sh
+node scripts/quota-guard-pilot.mjs availability "$pilot_dir" cold-start
+node scripts/quota-guard-pilot.mjs availability "$pilot_dir" strict
+```
+
+Use `strict` to revoke the opt-in. The gateway Dashboard edits its own administrative preferences, separate from an isolated pilot database. The execution path compares the persisted preference revision and recomputes availability before reserve and again inside the persistent dispatch barrier transaction. When the revision changes or evidence becomes unavailable before the barrier, the runtime refuses dispatch and releases only a reservation proven not sent. Cold Start does not issue a coverage receipt, renew a window, clear cooldowns or change financial authorization. An observation that has expired, conflicts, cannot be read, or is incompatible never qualifies. The first actual submission is the authorized inference itself, with no probe or automatic warm-up.
+
+In strict mode, if the same isolated connection has no usable evidence, obtain separate owner authorization for a native Guard baseline. Start plain `serve` on the same newly initialized directory in advance of its staging boundary. Schedule the single authorized baseline in the final minutes before a subsequent UTC boundary, with enough time to confirm complete measured usage, stop the listener, and stage the next owner before midnight. Do not stage with unsettled commitments. For the first Smart Router execution, use a fresh following window and the explicitly enabled listener:
 
 ```sh
 node scripts/quota-guard-pilot.mjs serve "$pilot_dir" "$pilot_port" --smart-router
