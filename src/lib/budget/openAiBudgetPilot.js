@@ -3,8 +3,9 @@ import { createBudgetReservationRepository } from "../db/repos/budgetReservation
 import { requireValue, textId } from "../db/repos/attemptRegistryState.js";
 import { estimateOpenAiBudgetUsage } from "./openAiBudgetEstimate.js";
 import { createOpenAiQuotaPilot } from "../quota/openAiQuotaPilot.js";
+import { prepareOpenAiSingleSend } from "../quota/openAiSingleSend.js";
 
-import { createBudgetSimulationBindings } from "./budgetSimulationBindings.js";
+import { createBudgetExecutionBindings, createBudgetSimulationBindings } from "./budgetSimulationBindings.js";
 
 export { createBudgetSimulationBindings } from "./budgetSimulationBindings.js";
 
@@ -13,11 +14,23 @@ const dayAt = (at, timeZone) => budgetCalendar(at, timeZone)?.day;
 
 /** Reuse the protected lifecycle with a credential-free simulated dispatcher. */
 export function createOpenAiBudgetPilot({ db, connectionId, model, proofKey, prepareSimulation, now = Date.now }) {
-  for (const id of [connectionId, model]) textId(id, LABEL);
   requireValue(typeof prepareSimulation === "function", "budget_simulator_required");
   const bindings = createBudgetSimulationBindings(db, { proofKey, now });
+  return createBudgetPilot({ db, connectionId, model, now, bindings, prepareTransport: prepareSimulation });
+}
+
+/** The isolated execution owner provides the certified epoch and sole transport. */
+export function createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs,
+  loopbackOrigin, now = Date.now }) {
+  const bindings = createBudgetExecutionBindings(db, { proofKey, now });
+  return createBudgetPilot({ db, connectionId, model, now, bindings, instanceId, coverageEpochId: epochId, budgetNative: true,
+    prepareTransport: () => prepareOpenAiSingleSend({ timeoutMs, loopbackOrigin }) });
+}
+
+function createBudgetPilot({ db, connectionId, model, now, bindings, prepareTransport, instanceId, coverageEpochId, budgetNative }) {
+  for (const id of [connectionId, model]) textId(id, LABEL);
   return createOpenAiQuotaPilot({
-    db, connectionId, model, now, mode: "budget_manager", prepareTransport: prepareSimulation,
+    db, connectionId, model, now, mode: "budget_manager", prepareTransport, instanceId, coverageEpochId, budgetNative,
     attestSubmission: ({ body, apiKey, submissionIdentity }) => {
       const at = now();
       const binding = db.transaction(() => bindings.resolve(connectionId, model, at, apiKey));
@@ -28,7 +41,7 @@ export function createOpenAiBudgetPilot({ db, connectionId, model, proofKey, pre
         day: dayAt(at, binding.timeZone), timeZone: binding.timeZone,
       }, monetary: { scopeId: binding.scopeId, tariffRevision: binding.tariff.revision, usage: estimate.usage } };
     },
-    budgetSimulation: ({ proof, isSubmissionCurrent, registry }) => {
+    budgetAccounting: ({ proof, isSubmissionCurrent, registry }) => {
       const repository = createBudgetReservationRepository(db, { now, isSubmissionCurrent: (selection, at) => {
         const { attempt, scopeId, tariffRevision, bindingRevision, model: sentModel } = selection;
         if (!isSubmissionCurrent() || bindingRevision !== proof.bindingRevision || attempt.connectionId !== connectionId || sentModel !== model ||
