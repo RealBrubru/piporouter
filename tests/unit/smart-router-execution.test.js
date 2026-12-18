@@ -78,7 +78,43 @@ async function stage({ observeChosen = true, cap, expires, priorNative, chosenSt
 
 function accept(values) {
   const revision = policy.setGuardPolicy(values);
-  policy.acceptGuardRisk({ ...resource, revision, version: QUOTA_GUARD_RISK_VERSION, accepted: true, externalUnknownAccepted: true });
+  policy.acceptGuardRisk({ organizationId: values.organizationId, groupId: values.groupId, revision,
+    version: QUOTA_GUARD_RISK_VERSION, accepted: true, externalUnknownAccepted: true });
+}
+
+async function stageFleet({ strategy = "priority_order", order = [chosen, other], cap, otherCap = "1000",
+  shared = false, observeChosen = true, observeOther = true, coldStart = false, allowMonetarySpend = true,
+  zeroAdditionalChargesRequired = false, modes = ["quota_guard"] } = {}) {
+  const quota = createQuotaRepository(db, { now });
+  const otherResource = { ...resource, organizationId: shared ? resource.organizationId : "fixture-org-other" };
+  db.run("UPDATE providerConnections SET isActive=1 WHERE id=?", [other]);
+  if (cap) accept({ ...settings, localCap: cap });
+  if (!shared) {
+    quota.putOrganization({ id: otherResource.organizationId, provider: "openai", externalId: "fixture-external-other",
+      credentialRef: "ref:fixture-other", config: { groups: [{ id: resource.groupId, limit: 2000, models: [model] }] } });
+    accept({ ...settings, ...otherResource, localCap: otherCap });
+  }
+  quota.bindConnection({ organizationId: otherResource.organizationId, connectionId: other, projectId: "fixture-project-other",
+    apiKeyId: "fixture-tracking-other", validFrom: now() });
+  policy.protectConnection(other);
+  for (const [id, projectId, key, value] of [
+    [chosen, "fixture-project", "fixture-tracking", "fixture-own-transport-credential"],
+    [other, "fixture-project-other", "fixture-tracking-other", "fixture-other-transport-credential"],
+  ]) {
+    recordOpenAiGuardIssuance(db, { connectionId: id, projectId, at: now(), apiKey: {
+      id: key, object: "organization.project.service_account.api_key", value, created_at: start / 1000 - 10,
+    } });
+  }
+  if (observeChosen) observe(chosen);
+  if (observeOther) observe(other);
+  expect(writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), allowedModes: modes, allowMonetarySpend,
+    zeroAdditionalChargesRequired, allowColdStart: coldStart, strategy, priorityOrder: order })).toBeTruthy();
+  router = createSmartRouterExecution({ db, now, connectionIds: [chosen, other], model, profile, expectedKeyId: "pilot",
+    timeoutMs: 300, loopbackOrigin: "http://127.0.0.1:" + upstream.address().port });
+  ingress = createGuardPilotListener(router, profile);
+  await listen(ingress);
+  await router.stage(start);
+  clock = start + 1;
 }
 
 function invoke({ key = localToken, body = json, path = "/v1/chat/completions" } = {}) {
@@ -96,7 +132,7 @@ function invoke({ key = localToken, body = json, path = "/v1/chat/completions" }
 
 function decisions() {
   return db.all(`SELECT a.connectionId,a.state AS attempt,a.outcome,a.dispatchAt,d.state AS commitment,d.measured
-    FROM quotaEnforcementDecisions d JOIN inferenceAttempts a ON a.id=d.attemptId ORDER BY d.decidedAt`);
+    FROM quotaEnforcementDecisions d JOIN inferenceAttempts a ON a.id=d.attemptId ORDER BY d.decidedAt,a.dispatchAt`);
 }
 
 function setColdStart(allowed) {
@@ -336,4 +372,125 @@ it.each(["timeout", "absent", "partial", "unreviewed snapshot", "provider error"
     attempt: failure === "timeout" ? "uncertain" : "closed", measured: null }]);
   expect((await invoke()).status).toBe(403);
   expect(calls).toHaveLength(1);
+});
+
+it.each(["priority_order", "quota_first"])("routes to the configured %s winner using one owner and separate receipts", async strategy => {
+  await stageFleet({ strategy, order: [other, chosen] });
+  expect((await invoke()).status).toBe(200);
+  expect(calls.map(call => call.authorization)).toEqual(["Bearer fixture-other-transport-credential"]);
+  const receipts = db.all("SELECT value FROM kv WHERE scope='quotaGuardAdmission'").map(r => JSON.parse(r.value));
+  expect(receipts).toHaveLength(2);
+  expect(new Set(receipts.map(row => row.ownerId)).size).toBe(1);
+  expect(new Set(receipts.map(row => row.epochId)).size).toBe(1);
+  expect(new Set(receipts.map(row => row.inventoryRevision)).size).toBe(2);
+  expect(decisions()).toMatchObject([{ connectionId: other, commitment: "measured", measured: "16" }]);
+});
+
+it.each(["key", "exhausted", "cooldown", "cold start disabled", "cold start enabled"])(
+  "selects an eligible independent connection with %s", async scenario => {
+    await stageFleet({ cap: scenario === "exhausted" ? "20" : undefined,
+      observeChosen: !scenario.startsWith("cold start"), coldStart: scenario === "cold start enabled" });
+    if (scenario === "key") db.run("UPDATE apiKeys SET connectionPolicy=? WHERE id='pilot'",
+      [JSON.stringify({ mode: "restricted", connectionIds: [other] })]);
+    if (scenario === "cooldown") db.run("UPDATE providerConnections SET data=json_set(data,'$.rateLimitedUntil',?) WHERE id=?",
+      [new Date(now() + 1000).toISOString(), chosen]);
+    expect((await invoke()).status).toBe(200);
+    const credential = scenario === "cold start enabled" ? "own" : "other";
+    expect(calls.map(call => call.authorization)).toEqual([`Bearer fixture-${credential}-transport-credential`]);
+    expect(decisions()).toHaveLength(1);
+  });
+
+it.each(["expired", "financial risk", "strict zero charge", "mode disabled", "no comparable estimate"])(
+  "does not dispatch any fleet candidate with %s", async scenario => {
+    await stageFleet({ allowMonetarySpend: scenario !== "financial risk", zeroAdditionalChargesRequired: scenario === "strict zero charge",
+      modes: scenario === "mode disabled" ? ["budget_manager"] : ["quota_guard"],
+      strategy: scenario === "no comparable estimate" ? "lowest_estimated_cost" : undefined, coldStart: true });
+    if (scenario === "expired") clock += 5 * 60_000;
+    expect((await invoke()).status).toBe(403);
+    expect(calls).toEqual([]);
+    expect(decisions()).toEqual([]);
+  });
+
+it.each(["policy", "credential"])("falls back only after proven no-send and a released reservation when the first %s changes", async reason => {
+  await stageFleet();
+  changeBeforeBarrier(() => {
+    if (reason === "policy") db.run("UPDATE quotaGuardPolicies SET acceptance=NULL WHERE organizationId=?", [resource.organizationId]);
+    else db.run("UPDATE providerConnections SET data=?,updatedAt=? WHERE id=?",
+      [JSON.stringify({ apiKey: "fixture-replaced-credential" }), new Date(now()).toISOString(), chosen]);
+  });
+  expect((await invoke()).status).toBe(200);
+  expect(calls.map(call => call.authorization)).toEqual(["Bearer fixture-other-transport-credential"]);
+  expect(decisions()).toMatchObject([
+    { connectionId: chosen, attempt: "not_sent", commitment: "released", dispatchAt: null },
+    { connectionId: other, attempt: "closed", commitment: "measured", dispatchAt: now() },
+  ]);
+  const attempts = db.all(`SELECT a.id,a.purpose,a.previousAttemptId,a.requestId FROM inferenceAttempts a
+    JOIN quotaEnforcementDecisions d ON d.attemptId=a.id ORDER BY a.dispatchAt`);
+  expect(attempts[0].purpose).toBe("primary");
+  expect(attempts[1]).toMatchObject({ purpose: "fallback", previousAttemptId: attempts[0].id, requestId: attempts[0].requestId });
+});
+
+it("re-evaluates local key permissions for the alternative after release", async () => {
+  await stageFleet();
+  changeBeforeBarrier(() => {
+    db.run("UPDATE apiKeys SET connectionPolicy=? WHERE id='pilot'",
+      [JSON.stringify({ mode: "restricted", connectionIds: [chosen] })]);
+    db.run("UPDATE quotaGuardPolicies SET acceptance=NULL WHERE organizationId=?", [resource.organizationId]);
+  });
+  expect((await invoke()).status).toBe(403);
+  expect(calls).toEqual([]);
+  expect(decisions()).toMatchObject([{ connectionId: chosen, attempt: "not_sent", commitment: "released" }]);
+});
+
+it("will not fall back if a proven no-send cannot be settled in the ledger", async () => {
+  await stageFleet();
+  changeBeforeBarrier(() => {
+    db.run("UPDATE quotaGuardPolicies SET acceptance=NULL WHERE organizationId=?", [resource.organizationId]);
+    const run = db.run.bind(db);
+    vi.spyOn(db, "run").mockImplementation((sql, args) => {
+      if (sql.includes("SET state = 'released'")) throw new Error("fixture settlement failure");
+      return run(sql, args);
+    });
+  });
+  expect((await invoke()).status).toBe(503);
+  expect(calls).toEqual([]);
+  expect(decisions()).toMatchObject([{ connectionId: chosen, attempt: "not_sent", commitment: "reserved", dispatchAt: null }]);
+});
+
+it.each(["timeout", "provider error", "incomplete usage"])("never falls back to an eligible alternate after %s", async scenario => {
+  await stageFleet();
+  respond = res => {
+    if (scenario === "provider error") reply(res, { status: 429, usage: null });
+    if (scenario === "incomplete usage") reply(res, { usage: null });
+  };
+  expect((await invoke()).status).toBe(scenario === "timeout" ? 502 : scenario === "provider error" ? 429 : 200);
+  expect(calls.map(call => call.authorization)).toEqual(["Bearer fixture-own-transport-credential"]);
+  expect(decisions()).toMatchObject([{ connectionId: chosen, commitment: "dispatch_possible" }]);
+});
+
+it("can serve simultaneous client requests without exceeding either financial scope", async () => {
+  await stageFleet({ cap: "250", otherCap: "250" });
+  let firstSeen;
+  const dispatched = new Promise(resolve => { firstSeen = resolve; });
+  let release;
+  respond = res => {
+    if (calls.length === 1) { release = () => reply(res); firstSeen(); }
+    else reply(res);
+  };
+  const first = invoke();
+  await dispatched;
+  expect((await invoke()).status).toBe(200);
+  release();
+  expect((await first).status).toBe(200);
+  expect(calls.map(call => call.authorization)).toEqual(["Bearer fixture-own-transport-credential", "Bearer fixture-other-transport-credential"]);
+  expect(db.all(`SELECT requestId,COUNT(*) AS submissions FROM inferenceAttempts a
+    JOIN quotaEnforcementDecisions d ON d.attemptId=a.id WHERE a.dispatchAt IS NOT NULL GROUP BY requestId`)
+    .map(row => row.submissions)).toEqual([1, 1]);
+});
+
+it("refuses a shared organization before issuing any receipt or commitment", async () => {
+  await expect(stageFleet({ shared: true })).rejects.toThrow("admission_shared_organization_unsupported");
+  expect(db.get("SELECT count(*) AS n FROM kv WHERE scope='quotaGuardAdmission'").n).toBe(0);
+  expect(decisions()).toEqual([]);
+  expect(calls).toEqual([]);
 });
