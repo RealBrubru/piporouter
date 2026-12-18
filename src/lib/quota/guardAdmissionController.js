@@ -24,16 +24,16 @@ const unavailable = reason => Response.json({ error: { code: reason } }, { statu
 
 /** One owner and one epoch for the isolated listener. Each account has its own receipt. */
 export function createGuardAdmissionController({ db, connectionId, connectionIds, model, profile,
-  now = Date.now, timeoutMs, loopbackOrigin, singleSubmission = false }) {
+  now = Date.now, timeoutMs, loopbackOrigin, singleSubmission = false, sharedOwnerId, budget }) {
   const fleet = connectionIds == null ? null : [...connectionIds];
-  if (fleet && (connectionId != null || fleet.length < 2 || fleet.length > 8 ||
+  if (fleet && (connectionId != null || fleet.length < (budget ? 1 : 2) || fleet.length > 8 ||
       fleet.some(id => !UUID.test(id)) || new Set(fleet).size !== fleet.length)) {
     throw new TypeError("Invalid isolated Guard inventory");
   }
   assertQuotaEnforcementStorage(db);
   const file = db.all("PRAGMA database_list").find(row => row.name === "main")?.file;
-  const releaseOwner = claimGuardPilotOwner(file);
-  const ownerId = randomUUID();
+  const releaseOwner = sharedOwnerId ? () => {} : claimGuardPilotOwner(file);
+  const ownerId = sharedOwnerId ?? randomUUID();
   const registry = createAttemptRegistryRepository(db, { now });
   const policyRepository = createQuotaEnforcementRepository(db, { now, mode: "quota_guard" });
   const pending = new Set();
@@ -112,14 +112,14 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
         const members = new Map();
         for (const candidate of candidates) {
           const { id, scope } = candidate;
-          const currentInventory = readGuardCoverageInventory(db, scope.organizationId, at, fleet);
-          const inventory = readGuardCoverageInventory(db, scope.organizationId, window.start, fleet);
+          const currentInventory = readGuardCoverageInventory(db, scope.organizationId, at, fleet, budget);
+          const inventory = readGuardCoverageInventory(db, scope.organizationId, window.start, fleet, budget);
           if (inventory?.rows.length !== 1 || inventory.rows[0].id !== id ||
               currentInventory?.revision !== inventory.revision) throw new Error("admission_inventory_incompatible");
           db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmission',?,?)",
             [guardCoverageKey(scope, window.start), JSON.stringify({ kind: GUARD_ADMISSION_KIND, evidenceId: randomUUID(),
               epochId, ownerId, sealedAt: at, inventoryRevision: inventory.revision, policyRevision: scope.policyRevision,
-              ...(fleet ? { connectionIds: fleet } : {}) })]);
+              ...(fleet ? { connectionIds: fleet } : {}), ...(budget ? { budget } : {}) })]);
           const handle = createOpenAiGuardNativePilot({ db, connectionId: id, model, profile, now, timeoutMs, loopbackOrigin,
             instanceId: ownerId, epochId, requireIssuance: true });
           members.set(id, { scope, handle });
@@ -195,7 +195,13 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
     return closing;
   }
 
-  const controller = { stage, handle, close };
+  function hasCurrentEpoch() {
+    if (!admission || closing || switching) return false;
+    const epoch = registry.readCoverage(admission.epochId);
+    return epoch?.closedAt === null && epoch.gapAt === null && epoch.ownerExitKnownAt === null;
+  }
+
+  const controller = { stage, handle, close, hasCurrentEpoch };
   planningOwners.set(controller, selection => {
     if (selection.db !== db || selection.model !== model ||
         !admission?.members.has(selection.connectionId) || (singleSubmission && pending.size) ||
