@@ -15,6 +15,7 @@ import { GUARD_NATIVE_EPOCH, GUARD_NATIVE_LIVE_EPOCH } from "@/lib/quota/quotaGu
 import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
 import { QUOTA_GUARD_RISK_VERSION } from "@/lib/quota/quotaGuard.js";
 import { createSmartRouterExecution } from "@/lib/routing/smartRouterExecution.js";
+import { readSmartRouterPreferences, writeSmartRouterPreferences } from "@/lib/routing/smartRouterPreferences.js";
 
 const start = Date.UTC(2026, 4, 1);
 const day = 86_400_000;
@@ -37,7 +38,7 @@ function reply(res, { status = 200, returned = snapshot, usage = { prompt_tokens
   res.end(JSON.stringify({ model: returned, choices: [{ finish_reason: "stop" }], usage }));
 }
 
-function observe(connectionId, { instrumentation = "openai-direct-v3", binding = { status: "unknown" } } = {}) {
+function observe(connectionId, { instrumentation = "openai-direct-v3", binding = { status: "unknown" }, status = 200 } = {}) {
   const registry = createAttemptRegistryRepository(db, { now });
   const at = clock - 20, epochId = randomUUID(), attemptId = randomUUID();
   registry.openEpoch({ id: epochId, instanceId: randomUUID(), route: "chat_completions", operation: "chat", transport: "http",
@@ -47,18 +48,18 @@ function observe(connectionId, { instrumentation = "openai-direct-v3", binding =
     eventId: randomUUID(), occurredAt: at, knownAt: at }).version;
   const event = () => ({ attemptId, expectedVersion: version, eventId: randomUUID(), occurredAt: at, knownAt: at });
   version = registry.markDispatchPossible({ ...event(), sentModel: model, binding }).version;
-  version = registry.acknowledge({ ...event(), source: "transport", providerAccepted: "unknown", httpStatus: 200 }).version;
+  version = registry.acknowledge({ ...event(), source: "transport", providerAccepted: "unknown", httpStatus: status }).version;
   version = registry.recordUsage({ ...event(), usage: { inputTokens: "2", outputTokens: "1",
     quality: "measured", source: "provider", completeness: "complete" } }).version;
   registry.finish({ ...event(), state: "closed", outcome: "completed" });
 }
 
-async function stage({ observeChosen = true, cap, expires, priorNative, ...options } = {}) {
+async function stage({ observeChosen = true, cap, expires, priorNative, chosenStatus, ...options } = {}) {
   if (cap) accept({ ...settings, localCap: cap });
   const apiKey = { id: "fixture-tracking", object: "organization.project.service_account.api_key",
     created_at: (start - 10_000) / 1000, value: "fixture-own-transport-credential", expires_at: expires };
   recordOpenAiGuardIssuance(db, { connectionId: chosen, projectId: "fixture-project", apiKey, at: now() });
-  if (observeChosen) observe(chosen);
+  if (observeChosen) observe(chosen, { status: chosenStatus });
   if (priorNative) {
     const proof = readOpenAiGuardBinding(db, { connectionId: chosen, model, at: now(), requireIssuance: true }).binding;
     clock += 50;
@@ -96,6 +97,10 @@ function invoke({ key = localToken, body = json, path = "/v1/chat/completions" }
 function decisions() {
   return db.all(`SELECT a.connectionId,a.state AS attempt,a.outcome,a.dispatchAt,d.state AS commitment,d.measured
     FROM quotaEnforcementDecisions d JOIN inferenceAttempts a ON a.id=d.attemptId ORDER BY d.decidedAt`);
+}
+
+function setColdStart(allowed) {
+  expect(writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), allowColdStart: allowed })).toBeTruthy();
 }
 
 // Inject a configuration change after the real reserve, immediately before arm starts its transaction.
@@ -180,6 +185,67 @@ it("does not turn reference prices into comparable execution estimates", async (
   expect(await invoke()).toMatchObject({ status: 403, body: { error: { code: "no_comparable_estimates" } } });
   expect(decisions()).toEqual([]);
   expect(calls).toEqual([]);
+});
+
+it("permits only an explicitly enabled cold connection and performs no discovery, retries or fallback", async () => {
+  await stage({ observeChosen: false });
+  expect((await invoke()).status).toBe(403);
+  expect(calls).toEqual([]);
+  expect(decisions()).toEqual([]);
+  setColdStart(true);
+  expect((await invoke()).status).toBe(200);
+  expect((await invoke()).status).toBe(403);
+  expect(calls).toEqual([{ path: "/v1/chat/completions", authorization: "Bearer fixture-own-transport-credential",
+    body: { ...json, model, n: 1, stream: false } }]);
+  expect(decisions()).toMatchObject([{ connectionId: chosen, commitment: "measured", measured: "16" }]);
+});
+
+it.each(["unavailable", "expired", "read failure", "exhausted", "no financial consent"])(
+  "does not dispatch with Cold Start when evidence or protection is %s", async condition => {
+    await stage({ observeChosen: ["unavailable", "expired"].includes(condition),
+      chosenStatus: condition === "unavailable" ? 503 : undefined, cap: condition === "exhausted" ? "20" : undefined });
+    setColdStart(true);
+    if (condition === "expired") clock += 5 * 60_000;
+    if (condition === "no financial consent") {
+      db.run("UPDATE quotaGuardPolicies SET acceptance=NULL WHERE organizationId=?", [resource.organizationId]);
+    }
+    if (condition === "read failure") {
+      const all = db.all.bind(db);
+      vi.spyOn(db, "all").mockImplementation((sql, args) => {
+        if (sql.includes("GROUP BY response.occurredAt")) throw new Error("fixture read failure");
+        return all(sql, args);
+      });
+    }
+    expect((await invoke()).status).toBe(403);
+    expect(calls).toEqual([]);
+    expect(decisions()).toEqual([]);
+  });
+
+it.each(["disabled", "unreadable", "new revision"])("revokes the planned cold start at the barrier if policy becomes %s", async condition => {
+  await stage({ observeChosen: false });
+  setColdStart(true);
+  changeBeforeBarrier(() => {
+    if (condition === "unreadable") db.run("UPDATE kv SET value='{}' WHERE scope='smartRouter' AND key='preferences'");
+    else setColdStart(condition === "new revision");
+  });
+  expect((await invoke()).status).toBe(403);
+  expect(calls).toEqual([]);
+  expect(decisions()).toMatchObject([{ attempt: "not_sent", dispatchAt: null, commitment: "released" }]);
+});
+
+it("rechecks evidence at the barrier even when the availability preference is unchanged", async () => {
+  await stage({ observeChosen: false });
+  setColdStart(true);
+  const all = db.all.bind(db);
+  changeBeforeBarrier(() => {
+    vi.spyOn(db, "all").mockImplementation((sql, args) => {
+      if (sql.includes("GROUP BY response.occurredAt")) throw new Error("fixture read failure before arm");
+      return all(sql, args);
+    });
+  });
+  expect((await invoke()).status).toBe(403);
+  expect(calls).toEqual([]);
+  expect(decisions()).toMatchObject([{ attempt: "not_sent", dispatchAt: null, commitment: "released" }]);
 });
 
 it.each(["same version", "other version", "loopback"])("uses prior native HTTPS availability only for the same credential (%s)", async priorNative => {

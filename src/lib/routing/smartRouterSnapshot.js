@@ -16,6 +16,7 @@ import { readGuardPlanningOwner } from "../quota/guardAdmissionController.js";
 import { GUARD_NATIVE_LIVE_EPOCH } from "../quota/quotaGuardCoverage.js";
 import { isProtectedChatRoute } from "@/sse/services/connectionEligibility.js";
 import { extractClientApiKey } from "@/shared/utils/clientApiKey.js";
+import { assessSmartRouterAvailability } from "./smartRouter.js";
 
 const MODEL = /^openai\/(?!sk-|gh[pousr]_|github_pat_)[a-z0-9][a-z0-9_.:-]{0,100}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -46,44 +47,72 @@ async function readBody(request) {
   }
 }
 
+const unknownAvailability = reason => ({ status: "unknown", source: "unknown", reason });
+
 function connectionAvailability(db, row, data, model, at, includeNative = false) {
   const markedUnavailable = ["error", "unavailable", "expired"].includes(data.testStatus);
-  const recordedStatus = { status: markedUnavailable ? "unavailable" : "unknown",
-    source: markedUnavailable ? "connection_status" : "unknown" };
+  const negativeStatus = { status: "unavailable", source: "connection_status" };
   const updated = Date.parse(row.updatedAt);
-  if (!Number.isSafeInteger(updated) || updated > at) return recordedStatus;
-  // A native HTTPS observation belongs to the verified credential version.
-  // Loopback responses and administrator-editable health labels cannot establish health.
-  const credentialVersion = includeNative
-    ? readOpenAiGuardBinding(db, { connectionId: row.id, model, at, requireIssuance: true }).binding?.credentialVersionId
-    : null;
-  const readLatest = earliestDispatch => db.get(`SELECT response.occurredAt AS observedAt, a.dispatchAt,
-      json_extract(response.details,'$.httpStatus') AS status
-    FROM inferenceAttempts a JOIN inferenceCoverageEpochs e ON e.id=a.epochId
-    JOIN inferenceAttemptEvents dispatch ON dispatch.attemptId=a.id AND dispatch.kind='dispatch'
-    JOIN inferenceAttemptEvents response ON response.attemptId=a.id AND response.kind='acknowledge'
-    WHERE a.connectionId=? AND a.provider='openai' AND a.dispatchAt>=? AND a.dispatchAt<=?
-      AND (e.instrumentationVersion='openai-direct-v3' OR
-        (e.instrumentationVersion=? AND e.barrierCertified=1 AND json_extract(dispatch.details,'$.binding.credentialVersionId')=?))
-      AND e.route='chat_completions' AND e.operation='chat' AND e.transport='http'
-      AND json_extract(dispatch.details,'$.sentModel')=? AND dispatch.recordedAt<=?
-      AND response.occurredAt<=? AND response.recordedAt<=?
-    ORDER BY response.occurredAt DESC, response.sequence DESC LIMIT 1`,
-  [row.id, earliestDispatch, at, GUARD_NATIVE_LIVE_EPOCH, credentialVersion ?? null, model, at, at, at]);
-  const observation = readLatest(updated);
-  if (!observation || observation.status == null) return recordedStatus;
-  const { observedAt } = observation;
-  if (markedUnavailable) return { ...recordedStatus, observedAt };
-
-  // A slow response from an older submission can arrive after a recent one.
-  // Retain the latest timestamp while applying the original dispatch cutoff.
-  const cutoff = at - AVAILABILITY_MAX_AGE;
-  const fresh = observation.dispatchAt < cutoff && observedAt > cutoff ? readLatest(Math.max(updated, cutoff)) : observation;
-  if (!fresh || fresh.status == null || fresh.dispatchAt < cutoff || fresh.observedAt <= cutoff) {
-    return { status: "stale", source: "direct_response", observedAt };
+  if (!Number.isSafeInteger(updated) || updated > at) {
+    return markedUnavailable ? negativeStatus : unknownAvailability("incompatible");
   }
-  const status = fresh.status >= 200 && fresh.status < 300 ? "available" : "unavailable";
-  return { status, source: "direct_response", observedAt, validUntil: fresh.observedAt + AVAILABILITY_MAX_AGE };
+  // Native HTTPS evidence belongs to the verified credential version. Loopback
+  // and editable connection metadata cannot establish availability.
+  try {
+    const credentialVersion = includeNative
+      ? readOpenAiGuardBinding(db, { connectionId: row.id, model, at, requireIssuance: true }).binding?.credentialVersionId
+      : null;
+    const readLatest = earliestDispatch => db.all(`SELECT response.occurredAt AS observedAt, MAX(a.dispatchAt) AS dispatchAt,
+        CASE WHEN json_type(response.details,'$.httpStatus')='integer'
+          AND json_extract(response.details,'$.httpStatus') BETWEEN 100 AND 599
+        THEN json_extract(response.details,'$.httpStatus') BETWEEN 200 AND 299 END AS succeeded
+      FROM inferenceAttempts a JOIN inferenceCoverageEpochs e ON e.id=a.epochId
+      JOIN inferenceAttemptEvents dispatch ON dispatch.attemptId=a.id AND dispatch.kind='dispatch'
+      JOIN inferenceAttemptEvents response ON response.attemptId=a.id AND response.kind='acknowledge'
+      WHERE a.connectionId=? AND a.provider='openai' AND a.dispatchAt>=? AND a.dispatchAt<=?
+        AND (e.instrumentationVersion='openai-direct-v3' OR
+          (e.instrumentationVersion=? AND e.barrierCertified=1 AND json_extract(dispatch.details,'$.binding.credentialVersionId')=?))
+        AND e.route='chat_completions' AND e.operation='chat' AND e.transport='http'
+        AND json_extract(dispatch.details,'$.sentModel')=? AND dispatch.recordedAt<=?
+        AND response.occurredAt<=? AND response.recordedAt<=?
+      GROUP BY response.occurredAt, succeeded
+      ORDER BY response.occurredAt DESC, succeeded LIMIT 2`,
+    [row.id, earliestDispatch, at, GUARD_NATIVE_LIVE_EPOCH, credentialVersion ?? null, model, at, at, at]);
+    const observations = readLatest(updated);
+    const observation = observations[0];
+    if (!observation) {
+      if (markedUnavailable) return negativeStatus;
+      // History outside the trusted query is different from an empty history.
+      const prior = db.get(`SELECT 1 FROM inferenceAttempts a WHERE a.connectionId=? AND
+        (a.dispatchAt IS NOT NULL OR EXISTS (SELECT 1 FROM inferenceAttemptEvents e
+          WHERE e.attemptId=a.id AND e.kind IN ('dispatch','acknowledge'))) LIMIT 1`, [row.id]) ||
+        db.get("SELECT 1 FROM usageHistory WHERE connectionId=? LIMIT 1", [row.id]) ||
+        data.lastUsedAt || data.lastError || data.lastErrorAt || (data.testStatus && data.testStatus !== "unknown");
+      return unknownAvailability(prior ? "incompatible" : "no_observation");
+    }
+    const { observedAt } = observation;
+    if (markedUnavailable) return { ...negativeStatus, observedAt };
+
+    // A slow response from an older submission can arrive after a recent one.
+    const cutoff = at - AVAILABILITY_MAX_AGE;
+    const current = observation.dispatchAt < cutoff && observedAt > cutoff
+      ? readLatest(Math.max(updated, cutoff)) : observations;
+    const [fresh, peer] = current;
+    const valid = fact => (fact.succeeded === 0 || fact.succeeded === 1) &&
+      Number.isSafeInteger(fact.dispatchAt) && Number.isSafeInteger(fact.observedAt) && fact.dispatchAt <= fact.observedAt;
+    if ((fresh && !valid(fresh)) || !valid(observation)) return unknownAvailability("incompatible");
+    if (fresh && peer?.observedAt === fresh.observedAt) {
+      if (!valid(peer)) return unknownAvailability("incompatible");
+      if (peer.succeeded !== fresh.succeeded) return { ...unknownAvailability("conflicting"), observedAt: fresh.observedAt };
+    }
+    if (!fresh || fresh.dispatchAt < cutoff || fresh.observedAt <= cutoff) {
+      return { status: "stale", source: "direct_response", observedAt };
+    }
+    return { status: fresh.succeeded ? "available" : "unavailable", source: "direct_response",
+      observedAt: fresh.observedAt, validUntil: fresh.observedAt + AVAILABILITY_MAX_AGE };
+  } catch {
+    return markedUnavailable ? negativeStatus : unknownAvailability("read_failed");
+  }
 }
 
 function cooldown(data, model) {
@@ -93,7 +122,7 @@ function cooldown(data, model) {
   return times.every(value => Number.isSafeInteger(value) && value >= 0) ? Math.max(...times) : undefined;
 }
 
-function guardSelectionCurrent(db, { key, keyId, connectionId, model, at }) {
+function guardSelectionCurrent(db, { key, keyId, connectionId, model, at, allowColdStart }) {
   const record = readApiKeyByKey(db, key);
   if (!record?.isActive || record.id !== keyId || !record.access?.restricted || record.access.allow.length !== 1 ||
       !allowsDirectOpenAiModel(record, "openai/" + model) ||
@@ -108,7 +137,7 @@ function guardSelectionCurrent(db, { key, keyId, connectionId, model, at }) {
   if (!row || !isDirectOpenAiConnection(data)) return false;
   const lockedUntil = cooldown(data, model);
   return (lockedUntil === null || lockedUntil <= at) &&
-    connectionAvailability(db, row, data, model, at, true).status === "available";
+    assessSmartRouterAvailability(connectionAvailability(db, row, data, model, at, true), allowColdStart, at).reason === null;
 }
 
 function readGuard(db, controller, row, model, body, at) {
@@ -153,9 +182,9 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
   const bindings = budgetProofKey == null ? null : createBudgetSimulationBindings(db, { proofKey: budgetProofKey, now });
 
   // routing is a server-owned policy for this simulation, never inference JSON.
-  async function read(request, { strategy, priorityOrder = [], allowedModes, allowMonetarySpend, zeroAdditionalChargesRequired } = {}, expectedKeyId) {
+  async function read(request, { strategy, priorityOrder = [], allowedModes, allowMonetarySpend, zeroAdditionalChargesRequired, allowColdStart = false } = {}, expectedKeyId) {
     if (!STRATEGIES.includes(strategy) || typeof allowMonetarySpend !== "boolean" ||
-        typeof zeroAdditionalChargesRequired !== "boolean" || !Array.isArray(allowedModes) ||
+        typeof zeroAdditionalChargesRequired !== "boolean" || typeof allowColdStart !== "boolean" || !Array.isArray(allowedModes) ||
         ![...allowedModes].every(mode => MODES.includes(mode)) || !Array.isArray(priorityOrder) ||
         ![...priorityOrder].every(id => typeof id === "string" && UUID.test(id)) ||
         new Set(priorityOrder).size !== priorityOrder.length) return unavailable("invalid_routing_policy");
@@ -233,6 +262,7 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
           if (facts.epochId && !facts.issue) {
             guardSelections.set(row.id, { epochId: facts.epochId, isCurrent: body => body === serialized && guardSelectionCurrent(db, {
               key, keyId: record.id, connectionId: row.id, model, at: now(),
+              allowColdStart: assessSmartRouterAvailability(item.availability, allowColdStart, at).coldStart === "allowed",
             }) });
           }
           diagnostics.push({ connectionId: row.id, issue: facts.issue ?? null,
@@ -246,7 +276,7 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
             comparisonKey, estimateGroup: quote.padding, amount: quote.amount, observedAt: at, validUntil: at + 1 };
         }
 
-        const policy = { allowedModes: [...allowedModes], allowMonetarySpend, zeroAdditionalChargesRequired };
+        const policy = { allowedModes: [...allowedModes], allowMonetarySpend, zeroAdditionalChargesRequired, allowColdStart };
         const snapshot = { strategy, evaluatedAt: at, priorityOrder: priorityOrder.filter(id => access.connectionIds.includes(id)),
           request: { model: canonical, access, comparisonKey, policy }, candidates };
         const result = { status: "available", reason: modelAllowed ? null : "model_not_authorized", diagnostics, snapshot };

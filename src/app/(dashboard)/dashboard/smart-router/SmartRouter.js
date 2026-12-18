@@ -29,6 +29,9 @@ const labels = {
   connection_unavailable: "Connection marked unavailable.",
   availability_unknown: "No recent direct response is recorded.",
   availability_stale: "Availability evidence has expired.",
+  availability_read_failed: "Availability evidence could not be read.",
+  availability_evidence_incompatible: "Prior activity could not establish availability for this connection and model.",
+  availability_evidence_conflict: "Direct availability observations conflict.",
   cooldown_unknown: "Cooldown information is invalid.",
   connection_in_cooldown: "Connection is in cooldown.",
   protection_mode_not_allowed: "Protection mode excluded by preferences.",
@@ -73,6 +76,8 @@ const availability = { available: "Recently observed", unavailable: "Unavailable
 
 function availabilityLabel(evidence) {
   if (evidence.availability === "unavailable" && evidence.availabilitySource === "direct_response") return "Observed unavailable";
+  if (evidence.coldStart === "allowed") return "Unknown availability · Cold Start allowed";
+  if (evidence.coldStart === "disabled") return "No observations · Cold Start disabled";
   return availability[evidence.availability];
 }
 
@@ -139,6 +144,9 @@ function Preferences({ value, connections, name, onChange, save, busy, dirty }) 
     <form className={formClass} onSubmit={event => { event.preventDefault(); save(); }}>
       <Choice id="router-strategy" label="Strategy" value={value.strategy} options={selectOptions(strategies)}
         onChange={event => change({ strategy: event.target.value })} />
+      <Check label="Allow Cold Start for connections without observations" checked={value.allowColdStart}
+        onChange={event => change({ allowColdStart: event.target.checked })} />
+      <p className="text-xs text-text-muted">{t("Cold Start applies only to availability. Key permissions and financial protections still apply.")}</p>
       <fieldset className="space-y-2">
         <legend className="mb-1 text-sm font-medium">{t("Connection priority")}</legend>
         <p className="text-xs text-text-muted">{t("Priorities order eligible connections. Key permissions still control access.")}</p>
@@ -314,7 +322,8 @@ function Decision({ result, name, locale }) {
         {plan.considered.map(item => {
           const e = item.evidence;
           const issue = issues.get(item.connectionId)?.issue;
-          const reasons = [...new Set([...item.reasons.filter(code => code !== "eligible_for_planning"), ...(issue ? [issue] : [])].map(explained))];
+          const reasons = [...new Set([...item.reasons.filter(code => !["eligible_for_planning", "availability_cold_start"].includes(code)),
+            ...(issue ? [issue] : [])].map(explained))];
           return <article key={item.connectionId} className="min-w-0 space-y-2 rounded-lg border border-border-subtle bg-surface-2 p-3 text-sm">
             <h3 className="break-words font-semibold">{name(item.connectionId)}</h3>
             <p>{t(modes[item.mode])} · {t(item.eligible ? "Eligible for planning" : "Excluded from planning")}</p>

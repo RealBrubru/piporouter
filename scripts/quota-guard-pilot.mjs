@@ -24,8 +24,10 @@ async function main() {
   const [command, dir, ...args] = process.argv.slice(2);
   const portArg = command === "serve" ? args.shift() : undefined;
   const smartRouter = args.length === 1 && args[0] === "--smart-router";
+  const availability = command === "availability" && args.length === 1 && ["strict", "cold-start"].includes(args[0]);
   const port = Number(portArg);
-  if (!dir || !["init", "serve"].includes(command) || (args.length && !smartRouter) ||
+  if (!dir || (!["init", "serve"].includes(command) && !availability) ||
+      (!availability && args.length && !smartRouter) ||
       (command === "serve" && (!Number.isInteger(port) || port < 1024 || port > 65535))) throw new Error();
   process.umask(0o077);
   const directory = resolve(dir);
@@ -93,6 +95,15 @@ async function main() {
   const db = await openQuotaPilotWriter(file, { manageSignals: false });
   let controller, server;
   try {
+    if (availability) {
+      if (!db.get("SELECT 1 FROM providerConnections WHERE id=?", [routerConnectionId])) throw new Error();
+      const { readSmartRouterPreferences, writeSmartRouterPreferences } = await import("../src/lib/routing/smartRouterPreferences.js");
+      const current = readSmartRouterPreferences(db);
+      if (!writeSmartRouterPreferences(db, { ...current, allowColdStart: args[0] === "cold-start" })) throw new Error();
+      db.close();
+      console.log("Isolated Smart Router availability policy set to " + args[0] + ".");
+      return;
+    }
     const settings = db.get("SELECT settings FROM quotaGuardPolicies WHERE organizationId=? AND groupId=?", [organizationId, groupId]);
     const profile = JSON.parse(settings.settings).estimator ??
       JSON.parse(db.get("SELECT value FROM kv WHERE scope='quotaGuardPilot' AND key='profile'")?.value ?? "null");
