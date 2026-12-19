@@ -1,0 +1,90 @@
+import { decimalBudgetRate } from "../budget/budget.js";
+
+const PART = "[a-z0-9][a-z0-9._-]{0,78}";
+const MODEL = new RegExp(`^(?!openrouter/)${PART}/${PART}(?::free)?$`);
+const CATALOG_ID = new RegExp(`^${PART}/${PART}(?::${PART})?$`);
+const ENDPOINT = new RegExp(`^${PART}(?:/${PART}){0,3}$`);
+export const exactOpenRouterModel = value => typeof value === "string" && value.length <= 149 && MODEL.test(value) && !/-latest(?::free)?$/.test(value);
+export const exactOpenRouterEndpoint = value => typeof value === "string" && value.length <= 100 && ENDPOINT.test(value);
+export const OPENROUTER_ORIGIN = "https://openrouter.ai";
+export const OPENROUTER_CHAT = OPENROUTER_ORIGIN + "/api/v1/chat/completions";
+
+const numeric = /^(?:(?:0|[1-9]\d*)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+/** Shift an exact nonnegative decimal or JSON number lexeme, without using binary floating point. */
+export function decimalShift(value, shift = 0) {
+  if (typeof value !== "string" || value.length > 80 || !numeric.test(value)) return null;
+  const [base, exponent = "0"] = value.toLowerCase().split("e");
+  const e = Number(exponent) + shift;
+  if (!Number.isSafeInteger(e) || Math.abs(e) > 50) return null;
+  const [whole, fraction = ""] = base.split(".");
+  const digits = whole + fraction;
+  const pivot = whole.length + e;
+  const left = (pivot > 0 ? digits.slice(0, pivot).padEnd(pivot, "0") : "").replace(/^0+/, "") || "0";
+  const right = ((pivot < 0 ? "0".repeat(-pivot) : "") + digits.slice(Math.max(0, pivot))).replace(/0+$/, "");
+  return left + (right ? "." + right : "");
+}
+
+export function nanoUsd(value) {
+  const shifted = decimalShift(value, 9);
+  if (shifted === null) return null;
+  const [whole, fraction] = shifted.split(".");
+  return whole.length <= 27 ? (BigInt(whole) + (fraction ? 1n : 0n)).toString() : null;
+}
+
+export const parseOpenRouterJson = text => JSON.parse(text, (key, value, context) =>
+  (["cost", "total_cost", "total_credits", "total_usage", "limit", "limit_remaining", "usage", "usage_daily",
+    "usage_weekly", "usage_monthly"].includes(key) && typeof value === "number") ? context?.source ?? null : value);
+
+const pricing = value => Object.fromEntries(Object.entries(value ?? {}).filter(([key]) =>
+  /^[a-zA-Z0-9_-]{1,48}$/.test(key)).map(([key, amount]) => [key, decimalShift(amount)]));
+const pricingUnits = { prompt: "usd_per_token", completion: "usd_per_token", input_cache_read: "usd_per_token",
+  input_cache_write: "usd_per_token", internal_reasoning: "usd_per_token", request: "usd_per_request", image: "usd_per_image" };
+const tokens = v => Number.isSafeInteger(v) && v > 0 ? v : null;
+export const openRouterProvenance = (path, observedAt, scope) => ({ provider: "openrouter", source: path, scope, observedAt, validUntil: observedAt + 60_000 });
+
+export function normalizeOpenRouterModels(payload, observedAt, authenticated = false) {
+  if (!Array.isArray(payload?.data)) throw new Error("Invalid OpenRouter model catalog");
+  return payload.data.filter(item => typeof item?.id === "string" && item.id.length <= 160 && CATALOG_ID.test(item.id)).map(item => ({
+    id: item.id, identity: "openrouter/" + item.id, freeVariant: item.id.endsWith(":free"),
+    exactSelection: exactOpenRouterModel(item.id),
+    textOnly: Array.isArray(item.architecture?.input_modalities) && item.architecture.input_modalities.join(",") === "text" &&
+      Array.isArray(item.architecture?.output_modalities) && item.architecture.output_modalities.join(",") === "text",
+    pricing: pricing(item.pricing), pricingUnits, contextLength: tokens(item.context_length),
+    provenance: openRouterProvenance(authenticated ? "/api/v1/models/user" : "/api/v1/models", observedAt,
+      authenticated ? "credential_catalog" : "catalog_reference"),
+  }));
+}
+
+export function normalizeOpenRouterEndpoints(payload, model, observedAt) {
+  if (!exactOpenRouterModel(model) || payload?.data?.id !== model || !Array.isArray(payload.data.endpoints)) {
+    throw new Error("Invalid OpenRouter endpoint scope");
+  }
+  return payload.data.endpoints.map(item => ({
+    tag: exactOpenRouterEndpoint(item?.tag) && (item.model_id == null || item.model_id === model) ? item.tag : null,
+    providerName: typeof item?.provider_name === "string" && /^[a-z0-9][a-z0-9 .&()_/-]{0,99}$/i.test(item.provider_name)
+      ? item.provider_name : null,
+    status: Number.isSafeInteger(item?.status) ? item.status : null,
+    parameters: Array.isArray(item?.supported_parameters) ? item.supported_parameters.filter(p => /^[a-z_]{1,48}$/.test(p)) : [],
+    contextLength: tokens(item?.context_length), maxInput: tokens(item?.max_prompt_tokens),
+    maxOutput: tokens(item?.max_completion_tokens), pricing: pricing(item?.pricing), pricingUnits,
+    tiered: Boolean((item?.variable_pricings != null &&
+      (!Array.isArray(item.variable_pricings) || item.variable_pricings.length)) || item?.pricing?.tiers || item?.service_tier),
+    provenance: openRouterProvenance("/api/v1/models/{author}/{slug}/endpoints", observedAt, model),
+  }));
+}
+
+export function openRouterTokenRates(endpoint) {
+  const p = endpoint.pricing;
+  // The first path prices only text Standard requests. Unknown or positive
+  // auxiliary prices and known tiering require a different billing contract.
+  const auxiliary = Object.keys(p).filter(k => !["prompt", "completion", "input_cache_read", "input_cache_write", "request", "image"].includes(k));
+  if (endpoint.tiered || p.request !== "0" || p.image !== "0" ||
+      auxiliary.some(k => p[k] !== "0") ||
+      (Object.hasOwn(p, "input_cache_write") && p.input_cache_write !== "0")) return null;
+  const input = decimalShift(p.prompt, 6), output = decimalShift(p.completion, 6);
+  const cachedInput = Object.hasOwn(p, "input_cache_read") ? decimalShift(p.input_cache_read, 6) : input;
+  if ([input, output, cachedInput].some(rate => decimalBudgetRate(rate) === null) ||
+      decimalBudgetRate(cachedInput) > decimalBudgetRate(input)) return null;
+  return { input, cachedInput, cacheWrite: input, output, reasoning: output };
+}

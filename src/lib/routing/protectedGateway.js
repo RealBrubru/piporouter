@@ -1,3 +1,4 @@
+import { createOpenRouterBudgetProvider } from "../openrouter/budgetProvider.js";
 import { timingSafeEqual } from "node:crypto";
 import { hasProtectedOpenAiAuth } from "../quota/openAiProtectedRequest.js";
 import { createBudgetManagerExecution } from "./budgetManagerExecution.js";
@@ -35,8 +36,10 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
   if (!allowed()) throw new Error("Protected and conventional inventories overlap");
 
   const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs, isGatewayCurrent: allowed };
+  const providerAdapter = budgetMode && config.provider === "openrouter"
+    ? createOpenRouterBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now }) : undefined;
   const executor = budgetMode ? createBudgetManagerExecution({ ...options, model: config.model, proofKey: budgetProofKey,
-    connectionIds: config.connectionIds }) : mode === "unified"
+    connectionIds: config.connectionIds, providerAdapter }) : mode === "unified"
     ? createUnifiedResourceRouting({ ...options, model: config.profile.model, profile: config.profile, budgetProofKey, resealBeforeWindow: true,
       guardConnectionIds: config.connectionIds, budgetConnectionIds: config.budgetConnectionIds, allowBudgetTransition: config.allowBudgetTransition })
     : createSmartRouterExecution({ ...options, model: config.profile.model, profile: config.profile,

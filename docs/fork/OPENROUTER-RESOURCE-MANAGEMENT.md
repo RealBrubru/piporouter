@@ -1,0 +1,43 @@
+# OpenRouter Resource Management v1
+
+The OpenRouter adapter keeps model and endpoint identities separate from price and credit evidence. The existing Smart Router planner, local key eligibility, Budget Manager ledger, Attempt Registry, and single-send transport serve the new provider. OpenAI direct retains its policy and does not use these OpenRouter observations.
+
+## Discovery and evidence
+
+- [Model catalog](https://openrouter.ai/docs/api/reference/models) presents provider model IDs and reference rates. Protected discovery uses the authenticated `/api/v1/models/user` view to identify models accessible to the credential. Exact variants retain their suffixes, including `:free`. The adapter does not substitute router aliases or pricing variants. A free variant is a catalog classification, with no guarantee of eligibility, availability or a zero invoice.
+- [Model endpoints](https://openrouter.ai/docs/api/api-reference/endpoints/list-all-endpoints-for-a-model) supply endpoint tags, advertised status, supported parameters, context and token bounds, and endpoint prices. Token prices are USD per token on discovery and are converted exactly to USD per million tokens for the budget tariff. Per-request and per-image rates remain separate. Evidence has its source, scope and a 60-second freshness window.
+- [Current API key](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key) provides observed key limits and usage. [Remaining credits](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits) is an optional separate account observation with its own authorization. Neither observation is a local budget or proves a promotion, entitlement, prepaid funding source, or final invoice. Absence of credit or limit metadata is unknown. No background discovery or inference probe is enabled.
+
+## Protected execution
+
+The first path supports standard, text-only Chat Completions JSON. The administrator must approve the exact model, connection, endpoint slug, tariff revision and live spend consent. The dedicated workspace must have no BYOK, private endpoints, preset injection or implicit plugins. The protected key is restricted to one exact canonical model and its budget connections. Strict zero-additional-charge profiles remain ineligible.
+
+The adapter rejects stale, ambiguous or incomplete endpoint evidence, pricing changes, variable prices and unsupported surcharges. It requires the endpoint to advertise `max_tokens`, limits the estimated input and requested output against its catalog limits, and sends `provider.only`, `provider.order`, `allow_fallbacks: false`, `require_parameters: true` and a `max_price` backed by the approved tariff. OpenRouter defines the token caps in USD per million tokens. Regional or variant prefixes can match multiple endpoints, so the adapter refuses ambiguous matches. The request contains one model and no alternate model list. These controls depend on the provider honoring the documented routing contract. The local reservation is an estimate. See [provider selection](https://openrouter.ai/docs/guides/routing/provider-selection) and [model fallbacks](https://openrouter.ai/docs/guides/routing/model-fallbacks).
+
+The shared budget ledger commits daily and monthly capacity atomically and records the route revision and price evidence used on the attempt. Admission revalidates the credential, eligibility, tariff, endpoint evidence, exact wire body and policy. After the durable barrier the transport makes at most one submission, with no redirect, retry, alternate provider or conventional fallback. The experimental Protected Gateway can consume an explicitly provisioned OpenRouter budget store. Its routing mode remains disabled when no store is configured.
+
+## Accounting
+
+[Usage accounting](https://openrouter.ai/docs/cookbook/administration/usage-accounting) distinguishes `usage.cost` from upstream cost details. The ledger estimates and reserves before sending, calculates usage at the pinned tariff, and preserves the exact reported decimal and generation ID as separate Attempt Registry evidence. For capacity, it uses the larger of calculated and reported values once per settled generation. It does not add upstream or breakdown costs to `usage.cost`. A separate [generation lookup](https://openrouter.ai/docs/api/api-reference/generations/get-request-&-usage-metadata-for-a-generation) can normalize `total_cost` for offline reconciliation; it is not polled or added to the ledger automatically.
+
+Missing model, returned provider, generation ID, complete usage, explicit non-BYOK evidence, or reported cost leaves the reservation exposed. A duplicate reported generation cannot settle a second attempt. Reported usage follows the provider's response, with any invoice, fees, taxes or later corrections remaining separate. Workspace credit and key limits do not guarantee a maximum charge.
+
+## Future real pilot
+
+Use a fresh private store and a dedicated personal OpenRouter credential with a small spend limit. Verify the workspace has no BYOK, private routing, account-level preset, or automatic plugin configuration. Confirm the exact model and endpoint and approve their applicable Standard tariff. Use the read-only source command to inspect them before provisioning. Its stdin JSON has `apiKey` and optionally a separate `creditsKey` when the account grants access to account balances. Preserve its output privately.
+
+```sh
+umask 077
+node scripts/openrouter-resources.mjs inspect "$model_slug" < "$private_credentials" > "$evidence_file"
+```
+
+Use the [Budget Manager](BUDGET-MANAGER-EXECUTION.md) private input with `provider: "openrouter"`, the exact model slug (without the outer PipoRouter prefix), and a `route` in each connection with `endpoint`, `revision`, `noByok: true` and `noPrivateRouting: true`. Record the normal `estimated-spend-live-v1` consent. Keep credential material outside Git.
+
+```sh
+umask 077
+node scripts/budget-manager-pilot.mjs init "$pilot_dir" < "$private_input"
+node scripts/budget-manager-pilot.mjs refresh "$pilot_dir" "$connection_id"
+node scripts/budget-manager-pilot.mjs serve "$pilot_dir" "$pilot_port"
+```
+
+Refresh performs read-only discovery with the selected credential. Keep the runtime isolated and allow only verified HTTPS to the official OpenRouter host for this pilot. Once separately authorized, submit exactly one short JSON request with model `openrouter/<author>/<slug>` and an explicit `max_completion_tokens` through the isolated listener, or through a separately provisioned experimental gateway budget store. Shut down ingress and review the attempt, barrier, cost fields and reservation before considering any later submission. Preserve uncertain commitments. No real inference was executed for this increment.

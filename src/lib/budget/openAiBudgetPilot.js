@@ -3,7 +3,7 @@ import { createBudgetReservationRepository } from "../db/repos/budgetReservation
 import { requireValue, textId } from "../db/repos/attemptRegistryState.js";
 import { estimateOpenAiBudgetUsage } from "./openAiBudgetEstimate.js";
 import { createOpenAiQuotaPilot } from "../quota/openAiQuotaPilot.js";
-import { prepareOpenAiSingleSend } from "../quota/openAiSingleSend.js";
+import { prepareOpenAiSingleSend, prepareProtectedSingleSend } from "../quota/openAiSingleSend.js";
 
 import { createBudgetExecutionBindings, createBudgetSimulationBindings } from "./budgetSimulationBindings.js";
 
@@ -21,25 +21,29 @@ export function createOpenAiBudgetPilot({ db, connectionId, model, proofKey, pre
 
 /** The isolated execution owner provides the certified epoch and sole transport. */
 export function createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs,
-  loopbackOrigin, now = Date.now }) {
-  const bindings = createBudgetExecutionBindings(db, { proofKey, now });
-  return createBudgetPilot({ db, connectionId, model, now, bindings, instanceId, coverageEpochId: epochId, budgetNative: true,
-    prepareTransport: () => prepareOpenAiSingleSend({ timeoutMs, loopbackOrigin }) });
+  loopbackOrigin, now = Date.now, providerAdapter }) {
+  const bindings = createBudgetExecutionBindings(db, { proofKey, now, provider: providerAdapter?.id });
+  return createBudgetPilot({ db, connectionId, model, now, bindings, instanceId, coverageEpochId: epochId, budgetNative: true, providerAdapter,
+    prepareTransport: () => providerAdapter ? prepareProtectedSingleSend(providerAdapter.url, { timeoutMs, loopbackOrigin })
+      : prepareOpenAiSingleSend({ timeoutMs, loopbackOrigin }) });
 }
 
-function createBudgetPilot({ db, connectionId, model, now, bindings, prepareTransport, instanceId, coverageEpochId, budgetNative }) {
-  for (const id of [connectionId, model]) textId(id, LABEL);
+function createBudgetPilot({ db, connectionId, model, now, bindings, prepareTransport, instanceId, coverageEpochId, budgetNative, providerAdapter }) {
+  textId(connectionId, LABEL);
+  textId(model, providerAdapter ? /^[a-z0-9_.:/-]{1,149}$/ : LABEL);
   return createOpenAiQuotaPilot({
-    db, connectionId, model, now, mode: "budget_manager", prepareTransport, instanceId, coverageEpochId, budgetNative,
+    db, connectionId, model, now, mode: "budget_manager", prepareTransport, instanceId, coverageEpochId, budgetNative, providerAdapter,
     attestSubmission: ({ body, apiKey, submissionIdentity }) => {
       const at = now();
       const binding = db.transaction(() => bindings.resolve(connectionId, model, at, apiKey));
       if (binding.reason) return binding;
-      const estimate = estimateOpenAiBudgetUsage(body, binding.profile, binding.tariff, at);
+      const estimate = providerAdapter ? providerAdapter.estimate(body, binding, connectionId, at)
+        : estimateOpenAiBudgetUsage(body, binding.profile, binding.tariff, at);
       if (estimate.reason) return estimate;
-      return { submissionIdentity, bindingRevision: binding.revision, window: {
+      return { submissionIdentity, bindingRevision: binding.revision, ...(estimate.endpoint ? { endpoint: estimate.endpoint, validUntil: estimate.validUntil } : {}), window: {
         day: dayAt(at, binding.timeZone), timeZone: binding.timeZone,
-      }, monetary: { scopeId: binding.scopeId, tariffRevision: binding.tariff.revision, usage: estimate.usage } };
+      }, monetary: { scopeId: binding.scopeId, tariffRevision: binding.tariff.revision, usage: estimate.usage, ...(estimate.endpoint ? { priceEvidence: { endpoint: estimate.endpoint.tag,
+        routeRevision: binding.route.revision, observedAt: estimate.observedAt, validUntil: estimate.validUntil } } : {}) } };
     },
     budgetAccounting: ({ proof, isSubmissionCurrent, registry }) => {
       const repository = createBudgetReservationRepository(db, { now, isSubmissionCurrent: (selection, at) => {
