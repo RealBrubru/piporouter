@@ -25,12 +25,12 @@ Copy and run this command as a normal user. It verifies the complete versioned i
   install_dir=$(mktemp -d)
   cd "$install_dir"
   curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.4/install-native.sh -o install-native.sh
-  printf '%s\n' '37de336a7dbb30b4152840c362c5d99c1e17dc0b5f72ad84fc61224861b17c22  install-native.sh' | sha256sum -c -
+  printf '%s\n' 'e0d93325ff21e4928796657ffb3add24417b6fdd2f649aea3830fa52be36bccf  install-native.sh' | sha256sum -c -
   sudo sh ./install-native.sh
 )
 ```
 
-To inspect before installation, insert `less ./install-native.sh` between the checksum check and sudo. Keep the expected checksum from the reviewed documentation. The [versioned checksum file](https://piporouter.com/releases/0.1.0-preview.4/install-native.sh.sha256) is also available for automation. The installer contains the secret generator and pins application commit `773d798da90c518c1d8c37b17dc3cad047246049`. Users need Git on the host for this internal fetch, with no manual checkout or application SHA.
+To inspect before installation, insert `less ./install-native.sh` between the checksum check and sudo. Keep the expected checksum from the reviewed documentation. The [versioned checksum file](https://piporouter.com/releases/0.1.0-preview.4/install-native.sh.sha256) is also available for automation. The installer contains the secret generator and pins application commit `1be21bc31fbf6511404b44283e24310e45dcc7e2`. Users need Git on the host for this internal fetch, with no manual checkout or application SHA.
 
 The root step creates one system account, one private state directory and one systemd unit. The dedicated account fetches and builds the exact commit without administrative privileges. The installer verifies the pinned Node.js 22.23.5 archive with the published architecture-specific SHA-256, checks npm 10.9.9, uses lockfile-based installation with lifecycle scripts disabled, and builds and loads better-sqlite3 with the bundled Node headers. Build inputs require access to GitHub, nodejs.org and the npm registry. [Protected Gateway](docs/fork/PROTECTED-GATEWAY.md) remains disabled by default. Its experimental provision and recovery commands ship under `/opt/piporouter-native/app/scripts`. The host supplies the compiler and system libraries.
 
