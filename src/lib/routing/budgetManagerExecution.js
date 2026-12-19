@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BUDGET_EXECUTION_BINDINGS_SCOPE, BUDGET_NATIVE_LIVE_EPOCH,
-  BUDGET_NATIVE_LOOPBACK_EPOCH } from "../budget/budgetExecutionConstants.js";
+  BUDGET_NATIVE_LOOPBACK_EPOCH, OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH } from "../budget/budgetExecutionConstants.js";
 import { createOpenAiNativeBudgetPilot } from "../budget/openAiBudgetPilot.js";
 import { createAttemptRegistryRepository } from "../db/repos/attemptRegistryRepo.js";
 import { assertQuotaEnforcementStorage } from "../db/repos/reservationTransaction.js";
@@ -12,18 +12,20 @@ import { createSmartRouterSnapshotAdapter } from "./smartRouterSnapshot.js";
 const refuse = (status, code) => Response.json({ error: { code } }, { status });
 
 /** Native Budget engine inside an already claimed isolated owner. */
-export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId, now, timeoutMs, loopbackOrigin }) {
+export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId, now, timeoutMs, loopbackOrigin, providerAdapter }) {
   const registry = createAttemptRegistryRepository(db, { now });
   const epochId = randomUUID();
   const live = loopbackOrigin === undefined;
-  if (db.get("SELECT 1 FROM inferenceCoverageEpochs WHERE instrumentationVersion=? LIMIT 1",
-    [live ? BUDGET_NATIVE_LOOPBACK_EPOCH : BUDGET_NATIVE_LIVE_EPOCH])) {
+  const [liveVersion, loopbackVersion] = providerAdapter
+    ? [OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH] : [BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH];
+  if (db.get("SELECT 1 FROM inferenceCoverageEpochs WHERE instrumentationVersion IN (?,?) LIMIT 1",
+    live ? [BUDGET_NATIVE_LOOPBACK_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH] : [BUDGET_NATIVE_LIVE_EPOCH, OPENROUTER_BUDGET_LIVE_EPOCH])) {
     throw new Error("Dedicated budget database cannot mix live and loopback owners");
   }
   const handlers = new Map(connectionIds.map(connectionId => [connectionId,
-    createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs, loopbackOrigin, now })]));
+    createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs, loopbackOrigin, now, providerAdapter })]));
   registry.openEpoch({ id: epochId, instanceId,
-    instrumentationVersion: live ? BUDGET_NATIVE_LIVE_EPOCH : BUDGET_NATIVE_LOOPBACK_EPOCH,
+    instrumentationVersion: live ? liveVersion : loopbackVersion,
     openedAt: now(), route: "chat_completions", transport: "http", operation: "chat", barrierCertified: true });
   return {
     handle: (connectionId, ...args) => handlers.get(connectionId)(...args),
@@ -39,14 +41,14 @@ export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, i
 
 /** Isolated USD Budget Manager. Both quota routing and alternate sends are outside this listener. */
 export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, connectionIds, model, now = Date.now,
-  timeoutMs, loopbackOrigin, isGatewayCurrent = () => true }) {
+  timeoutMs, loopbackOrigin, isGatewayCurrent = () => true, providerAdapter }) {
   const ids = new Set(connectionIds);
   if (!expectedKeyId || !ids.size || ids.size > 8 || ids.size !== connectionIds.length ||
       connectionIds.some(id => !validId(id))) throw new TypeError("Invalid Budget Manager execution inventory");
   assertQuotaEnforcementStorage(db);
   const inventory = () => {
     const rows = db.all(`SELECT c.id FROM providerConnections c WHERE c.isActive=1 AND
-      (c.provider='openai' OR c.provider GLOB 'openai-compatible-*')`);
+      (c.provider=? OR c.provider GLOB ?)`, providerAdapter ? [providerAdapter.id, providerAdapter.id + '-compatible-*'] : ['openai', 'openai-compatible-*']);
     return rows.length === ids.size && rows.every(({ id }) => ids.has(id) &&
       db.get("SELECT 1 FROM kv WHERE scope=? AND key=?", [BUDGET_EXECUTION_BINDINGS_SCOPE, id + "/" + model]));
   };
@@ -57,8 +59,8 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
   let closing;
   let engine, adapter;
   try {
-    adapter = createSmartRouterSnapshotAdapter(db, { now, budgetExecutionProofKey: proofKey });
-    engine = openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId: randomUUID(), now, timeoutMs, loopbackOrigin });
+    adapter = providerAdapter ?? createSmartRouterSnapshotAdapter(db, { now, budgetExecutionProofKey: proofKey });
+    engine = openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId: randomUUID(), now, timeoutMs, loopbackOrigin, providerAdapter });
   } catch (error) {
     release();
     throw error;
@@ -80,7 +82,7 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     if (plan.state !== "planned") return refuse(403, plan.state);
     const id = plan.order[0];
     const selection = result.budgetSelections.get(id);
-    if (!selection || result.snapshot.request.model !== "openai/" + model) return refuse(403, "budget_manager_selection_required");
+    if (!selection || result.snapshot.request.model !== (providerAdapter?.id ?? "openai") + "/" + model) return refuse(403, "budget_manager_selection_required");
     return engine.handle(id, request, body => {
       try {
         const current = readSmartRouterPreferences(db);

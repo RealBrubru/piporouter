@@ -1,0 +1,195 @@
+import { getModelLockKey, MODEL_LOCK_ALL } from "../../../open-sse/services/accountFallback.js";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { decimalBudgetRate } from "../budget/budget.js";
+import { createBudgetExecutionBindings } from "../budget/budgetSimulationBindings.js";
+import { createBudgetReservationRepository } from "../db/repos/budgetReservationRepo.js";
+import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
+import { isDirectOpenAiConnection, hasProtectedOpenAiAuth, validTextRequest } from "../quota/openAiProtectedRequest.js";
+import { OPENROUTER_CHAT, decimalShift, exactOpenRouterModel, nanoUsd, openRouterTokenRates, parseOpenRouterJson } from "../modelCatalog/openRouterCatalog.js";
+
+const scope = "openRouterResourceEvidence";
+const receiptId = /^gen-[A-Za-z0-9_-]{1,150}$/;
+const validAt = (e, at) => Number.isSafeInteger(e?.observedAt) && Number.isSafeInteger(e?.validUntil) &&
+  e.observedAt <= at && at < e.validUntil && e.validUntil - e.observedAt <= 60_000;
+const categoryOrder = ["input", "cachedInput", "cacheWrite", "output", "reasoning"];
+const unavailable = reason => ({ snapshot: null, reason });
+
+export function createOpenRouterEvidenceStore(db, { proofKey }) {
+  const credential = id => {
+    const row = db.get("SELECT data FROM providerConnections WHERE id=? AND provider='openrouter' AND authType='apikey' AND isActive=1", [id]);
+    return row ? JSON.parse(row.data).apiKey : null;
+  };
+  const digest = (key, id, model, payload) => createHmac("sha256", proofKey)
+    .update(JSON.stringify([key, id, model, payload])).digest();
+  const recordKey = (id, model) => id + "/" + model;
+  return {
+    async refresh(id, model, client, apiKey) {
+      if (!apiKey || apiKey !== credential(id) || !exactOpenRouterModel(model)) throw new Error("OpenRouter credential scope changed");
+      const payload = await client.inspect({ model, apiKey });
+      db.transaction(() => {
+        if (apiKey !== credential(id)) throw new Error("OpenRouter credential scope changed");
+        db.run(`INSERT INTO kv(scope,key,value) VALUES (?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`,
+          [scope, recordKey(id, model), JSON.stringify({ payload, mac: digest(apiKey, id, model, payload).toString("hex") })]);
+      });
+      return payload;
+    },
+    read(id, model) {
+      const key = credential(id);
+      const row = db.get("SELECT value FROM kv WHERE scope=? AND key=?", [scope, recordKey(id, model)]);
+      if (!key || !row) return null;
+      const { payload, mac } = JSON.parse(row.value);
+      const signature = Buffer.from(mac ?? "", "hex");
+      return signature.length === 32 && timingSafeEqual(signature, digest(key, id, model, payload)) ? payload : null;
+    },
+  };
+}
+
+export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date.now,
+  readEvidence = createOpenRouterEvidenceStore(db, { proofKey }).read }) {
+  if (!exactOpenRouterModel(model)) throw new Error("OpenRouter budget requires an exact model variant");
+  const canonical = "openrouter/" + model;
+  const bindings = createBudgetExecutionBindings(db, { proofKey, now, provider: "openrouter" });
+  function observe(connectionId, binding, at) {
+    const evidence = readEvidence(connectionId, model);
+    const { model: row, endpoints, key } = evidence ?? {};
+    if (row?.id !== model || !row.exactSelection || !row.textOnly || row.provenance?.scope !== "credential_catalog" || !validAt(row.provenance, at) || !validAt(key?.evidence, at)) return null;
+    const matched = endpoints.filter(endpoint => endpoint.tag === binding.route.endpoint ||
+      endpoint.tag?.startsWith(binding.route.endpoint + "/"));
+    const [endpoint] = matched;
+    if (matched.length !== 1 || endpoints.some(endpoint => endpoint.tag === null) || endpoint.tag !== binding.route.endpoint ||
+        !validAt(endpoint.provenance, at) || endpoint.provenance.scope !== model ||
+        endpoint.status !== 0 || !endpoint.providerName || !endpoint.contextLength ||
+        !endpoint.maxOutput || !endpoint.parameters.includes("max_tokens")) return null;
+    const rates = openRouterTokenRates(endpoint);
+    if (!rates || categoryOrder.some(category => decimalBudgetRate(rates[category]) !== decimalBudgetRate(binding.tariff.rates[category])) ||
+        binding.tariff.priceKind !== "standard" || (model.endsWith(":free") && Object.values(rates).some(rate => rate !== "0"))) return null;
+    return { endpoint, rates, key };
+  }
+
+  function prepare(body, connectionId) {
+    const at = now();
+    const binding = bindings.resolve(connectionId, model, at);
+    if (binding.reason || !validTextRequest(body, canonical)) return null;
+    const observation = observe(connectionId, binding, at);
+    if (!observation || body.max_completion_tokens > binding.profile.maxCompletionTokens ||
+        body.max_completion_tokens > observation.endpoint.maxOutput) return null;
+    const { rates } = observation;
+    return { model, messages: body.messages, max_tokens: body.max_completion_tokens, stream: false,
+      provider: { only: [binding.route.endpoint], order: [binding.route.endpoint], allow_fallbacks: false,
+        require_parameters: true, max_price: { prompt: JSON.rawJSON(rates.input), completion: JSON.rawJSON(rates.output), request: 0, image: 0 } } };
+  }
+
+  function estimate(body, binding, connectionId, at) {
+    const observation = observe(connectionId, binding, at);
+    const inputBytes = Buffer.byteLength(body);
+    if (!observation || inputBytes > binding.profile.maxBodyBytes) return { reason: "openrouter_route_or_pricing_unavailable" };
+    const output = JSON.parse(body).max_tokens;
+    const input = (BigInt(inputBytes) * BigInt(binding.profile.inputPaddingPercent) + 99n) / 100n;
+    const endpoint = observation.endpoint;
+    if (input + BigInt(output) > BigInt(endpoint.contextLength) || (endpoint.maxInput !== null && input > BigInt(endpoint.maxInput))) {
+      return { reason: "openrouter_context_unavailable" };
+    }
+    return { usage: { input: String(input), output: String(output), cachedInput: "0", cacheWrite: "0", reasoning: "0" },
+      endpoint: { tag: endpoint.tag, providerName: endpoint.providerName }, keyRemaining: observation.key.remaining,
+      observedAt: endpoint.provenance.observedAt, validUntil: endpoint.provenance.validUntil };
+  }
+
+  function receipt(json, proof) {
+    if (!receiptId.test(json?.id ?? "")) return null;
+    const usage = json?.usage;
+    const byok = typeof usage?.is_byok === "boolean" ? usage.is_byok : null;
+    const reportedCostUsd = decimalShift(usage?.cost);
+    const validCounts = [usage?.prompt_tokens, usage?.completion_tokens, usage?.total_tokens].every(n => Number.isSafeInteger(n) && n >= 0) &&
+      usage.prompt_tokens + usage.completion_tokens === usage.total_tokens;
+    const attributable = !json.error && json.model === model && json.provider === proof.endpoint?.providerName && byok === false &&
+      Array.isArray(json.choices) && json.choices.length === 1 && ["stop", "length"].includes(json.choices[0]?.finish_reason) &&
+      reportedCostUsd !== null && reportedCostUsd.length <= 80 && nanoUsd(reportedCostUsd) !== null && validCounts &&
+      !usage.deferred_tools_details && !usage.server_tool_use && !usage.prompt_tokens_details?.cache_write_tokens &&
+      !usage.prompt_tokens_details?.audio_tokens && !usage.completion_tokens_details?.audio_tokens;
+    return { generationId: json.id, reportedCostUsd: reportedCostUsd?.length <= 80 ? reportedCostUsd : null, byok, attributable };
+  }
+
+  function authorizedKey(key, expectedKeyId, connectionId) {
+    const record = readApiKeyByKey(db, key);
+    if (!record?.isActive || record.id !== expectedKeyId || record.access?.restricted !== true ||
+        record.access.allow.length !== 1 || record.access.allow[0] !== canonical || record.connectionPolicy.mode !== "restricted" ||
+        (connectionId && !record.connectionPolicy.connectionIds.includes(connectionId))) return null;
+    return record.connectionPolicy.connectionIds;
+  }
+
+  async function read(request, routing, expectedKeyId) {
+    if (!hasProtectedOpenAiAuth(request)) return unavailable("direct_local_key_required");
+    if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "") ||
+        Number(request.headers.get("content-length")) > 65536) return unavailable("unsupported_direct_request");
+    const parts = [];
+    let bytes = 0;
+    if (!request.body) return unavailable("unsupported_direct_request");
+    for await (const part of request.body) {
+      bytes += part.byteLength;
+      if (bytes > 65536) return unavailable("unsupported_direct_request");
+      parts.push(part);
+    }
+    let input;
+    try { input = JSON.parse(Buffer.concat(parts)); }
+    catch { return unavailable("unsupported_direct_request"); }
+    if (!validTextRequest(input, canonical)) return unavailable("unsupported_direct_request");
+    const key = request.headers.get("authorization").split(/[ \t]+/)[1];
+    const comparisonKey = randomUUID(), at = now();
+    const connectionIds = authorizedKey(key, expectedKeyId);
+    if (!connectionIds) return unavailable("local_key_policy_unavailable");
+    const budgetSelections = new Map(), diagnostics = [];
+    function quote(connectionId) {
+      const binding = bindings.resolve(connectionId, model, now());
+      const wire = !binding.reason && prepare(input, connectionId);
+      if (!wire) return null;
+      const serialized = JSON.stringify(wire);
+      const estimateResult = estimate(serialized, binding, connectionId, now());
+      if (!estimateResult.usage) return null;
+      const view = createBudgetReservationRepository(db, { now }).inspectSubmission({ scopeId: binding.scopeId,
+        provider: "openrouter", model, tariffRevision: binding.tariff.revision, usage: estimateResult.usage, previewOpening: true });
+      const shifted = decimalShift(estimateResult.keyRemaining, 9);
+      const remaining = shifted?.split(".")[0] ?? null;
+      const fitsKey = remaining === null || (view.estimatedAmount != null && BigInt(remaining) >= BigInt(view.estimatedAmount));
+      return { serialized, estimateResult, view, binding, fitsKey };
+    }
+
+    const candidates = connectionIds.flatMap(connectionId => {
+      const row = db.get("SELECT data,isActive FROM providerConnections WHERE provider='openrouter' AND id=?", [connectionId]);
+      if (!row || !isDirectOpenAiConnection(JSON.parse(row.data))) return [];
+      const data = JSON.parse(row.data);
+      const cooldowns = [data[getModelLockKey(model)], data[MODEL_LOCK_ALL], data.rateLimitedUntil].filter(value => value != null && value !== "");
+      const lockedUntil = cooldowns.length ? Math.max(...cooldowns.map(value => typeof value === "string" ? Date.parse(value) : NaN)) : null;
+      const item = { connectionId, model: canonical, provider: "openrouter", path: "direct", active: row.isActive === 1,
+        cooldownUntil: lockedUntil, mode: "budget_manager", operationalPath: "unsupported",
+        availability: { status: ["error","unavailable","expired"].includes(data.testStatus) ? "unavailable" : "unknown", reason: "incompatible" } };
+      const current = quote(connectionId);
+      if (!current) {
+        diagnostics.push({ connectionId, issue: "openrouter_route_or_pricing_unavailable" });
+        return [item];
+      }
+      const { serialized, estimateResult, view, binding, fitsKey } = current;
+      const time = { observedAt: estimateResult.observedAt, validUntil: estimateResult.validUntil };
+      if (item.availability.status !== "unavailable") item.availability = { status: "available", source: "provider_catalog", ...time };
+      item.financial = { connectionId, mode: "budget_manager", model: canonical, comparisonKey, ...time,
+        quality: "estimated", source: "local_budget", riskAcceptance: "valid",
+        status: view.fits === true && view.state === "available" && fitsKey ? "fits" : view.state === "limited" || !fitsKey ? "exhausted" : "unknown" };
+      item.operationalPath = "ready_for_revalidation";
+      if (view.estimatedAmount != null) item.cost = { connectionId, model: canonical, comparisonKey, ...time,
+        currency: "USD", basis: "estimated", estimateGroup: binding.profile.inputPaddingPercent, amount: view.estimatedAmount };
+      if (item.financial.status === "fits") budgetSelections.set(connectionId, { isCurrent: final => {
+        if (final !== serialized || !authorizedKey(key, expectedKeyId, connectionId)) return false;
+        const updated = db.get("SELECT data FROM providerConnections WHERE id=?", [connectionId]);
+        if (!updated || updated.data !== row.data) return false;
+        const next = quote(connectionId);
+        return next?.serialized === final && next.binding.revision === binding.revision && next.fitsKey &&
+          next.estimateResult.endpoint.providerName === estimateResult.endpoint.providerName;
+      } });
+      return [item];
+    });
+    return { diagnostics, budgetSelections, snapshot: { strategy: routing.strategy, evaluatedAt: at,
+      priorityOrder: routing.priorityOrder.filter(id => connectionIds.includes(id)), candidates,
+      request: { model: canonical, access: { models: [canonical], connectionIds }, comparisonKey, policy: routing } } };
+  }
+
+  return { id: "openrouter", url: OPENROUTER_CHAT, prepare, estimate, receipt, parse: parseOpenRouterJson, read };
+}
