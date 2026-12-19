@@ -1,0 +1,28 @@
+name: Publish Preview 4 release notes
+
+on:
+  push:
+    tags: [v0.1.0-preview.4]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Publish notes for the approved tag
+        shell: bash
+        run: |
+          git init -q
+          git fetch --no-tags https://github.com/RealBrubru/piporouter.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+          sh tests/fixtures/preview-4-artifacts.sh
+          gh release create "$GITHUB_REF_NAME" --verify-tag --repo "$GITHUB_REPOSITORY" \
+            --title "PipoRouter 0.1.0-preview.4" --prerelease --notes-file docs/fork/RELEASE-PREVIEW-4.md

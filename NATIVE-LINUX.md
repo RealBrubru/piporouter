@@ -63,7 +63,7 @@ Automatic updates, Docker-to-native migration and distribution packages are outs
 Use the reviewed Git tree or branch checkout and compare the bytes before running the local installer:
 
 ```sh
-sh tests/fixtures/native-release-artifact.sh
+PREVIEW_RELEASE=0.1.0-preview.4 sh tests/fixtures/native-release-artifact.sh
 (cd website/public/releases/0.1.0-preview.4 &&
   sha256sum -c install-native.sh.sha256 &&
   sudo sh ./install-native.sh)

@@ -49,8 +49,8 @@ STUB
 chmod +x "$work"/bin/*
 export PATH="$work/bin:$PATH"
 
-docker='releases/0.1.0-preview.2/install.sh'
-native='releases/0.1.0-preview.3/install-native.sh'
+docker="releases/${PREVIEW_RELEASE:-0.1.0-preview.2}/install.sh"
+native="releases/${PREVIEW_RELEASE:-0.1.0-preview.3}/install-native.sh"
 docker_digest=$(sha256sum "$public/$docker" | cut -d ' ' -f 1)
 native_digest=$(sha256sum "$public/$native" | cut -d ' ' -f 1)
 for QUICK_FIXTURE_CASE in docker native_root native_sudo tampered interrupted child_error invalid extra help; do

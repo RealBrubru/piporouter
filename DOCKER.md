@@ -51,7 +51,7 @@ Keep the Compose port bound to loopback. For the default port, open a tunnel fro
 ssh -N -L 20128:127.0.0.1:20128 user@vps-address
 ```
 
-The installer builds Next.js and compiles SQLite on the VPS. The native GitHub-hosted validation sampled whole-runner memory use once per second. Peak used memory was [4,092 MiB on AMD64](https://github.com/RealBrubru/piporouter/actions/runs/49920827096/job/153858694029) and [4,124 MiB on ARM64](https://github.com/RealBrubru/piporouter/actions/runs/49920827096/job/153858693610). These figures include the operating system and other runner processes. The minimum RAM for smaller AWS Lightsail plans has not been established.
+The installer builds Next.js and compiles SQLite on the VPS. The earlier preview.2 native GitHub-hosted validation sampled whole-runner memory use once per second. Peak used memory was [4,092 MiB on AMD64](https://github.com/RealBrubru/piporouter/actions/runs/49920827096/job/153858694029) and [4,124 MiB on ARM64](https://github.com/RealBrubru/piporouter/actions/runs/49920827096/job/153858693610). These figures include the operating system and other runner processes. The minimum RAM for smaller AWS Lightsail plans has not been established.
 
 ### Native platform acceptance
 

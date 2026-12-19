@@ -13,6 +13,13 @@ function createBuildFixture(distDir) {
   mkdirSync(join(projectRoot, "public"), { recursive: true });
   writeFileSync(join(buildRoot, "static", "chunks", "app.js"), "static asset");
   writeFileSync(join(projectRoot, "public", "favicon.svg"), "public asset");
+  for (const folder of ["src/lib", "src/shared", "src/sse", "src/i18n", "node_modules/uuid", "scripts"]) {
+    mkdirSync(join(projectRoot, folder), { recursive: true });
+  }
+  writeFileSync(join(projectRoot, "node_modules/uuid/package.json"), '{"name":"uuid"}');
+  for (const script of ["quota-guard-pilot.mjs", "budget-manager-pilot.mjs", "protected-gateway-recovery.mjs"]) {
+    writeFileSync(join(projectRoot, "scripts", script), "fixture command");
+  }
   return projectRoot;
 }
 
@@ -26,6 +33,16 @@ describe("standalone build assets", () => {
       .toBe("static asset");
     expect(readFileSync(join(projectRoot, ".next", "standalone", "public", "favicon.svg"), "utf8"))
       .toBe("public asset");
+  });
+
+  it("copies the experimental protected commands and their locked UUID module", () => {
+    const projectRoot = createBuildFixture(".next");
+    copyStandaloneAssets({ projectRoot, distDir: ".next" });
+    const runtime = join(projectRoot, ".next", "standalone");
+    for (const script of ["quota-guard-pilot.mjs", "budget-manager-pilot.mjs", "protected-gateway-recovery.mjs"]) {
+      expect(readFileSync(join(runtime, "scripts", script), "utf8")).toBe("fixture command");
+    }
+    expect(readFileSync(join(runtime, "node_modules/uuid/package.json"), "utf8")).toBe('{"name":"uuid"}');
   });
 
   it("uses a custom Next dist directory", () => {
