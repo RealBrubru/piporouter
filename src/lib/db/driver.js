@@ -6,12 +6,14 @@ import { stripNullBytes } from "./helpers/nullBytes.js";
 if (!global._dbAdapter) global._dbAdapter = { instance: null, initPromise: null, logged: false };
 const state = global._dbAdapter;
 
+const manageSignals = () => !(process.env.PIPOROUTER_PROTECTED_GATEWAY_DIR && process.env.NEXT_MANUAL_SIG_HANDLE === "1");
+
 async function tryBunSqlite() {
   // Bun runtime only — built-in, no install needed
   if (!process.versions.bun) return null;
   try {
     const { createBunSqliteAdapter } = await import("./adapters/bunSqliteAdapter.js");
-    return await createBunSqliteAdapter(DATA_FILE);
+    return await createBunSqliteAdapter(DATA_FILE, { manageSignals: manageSignals() });
   } catch (e) {
     console.warn(`[DB] bun:sqlite unavailable: ${e.message}`);
     return null;
@@ -27,7 +29,7 @@ async function tryBetterSqlite() {
   if (nodeMajor >= 24) return null;
   try {
     const { createBetterSqliteAdapter } = await import("./adapters/betterSqliteAdapter.js");
-    return createBetterSqliteAdapter(DATA_FILE);
+    return createBetterSqliteAdapter(DATA_FILE, { manageSignals: manageSignals() });
   } catch (e) {
     console.warn(`[DB] better-sqlite3 unavailable: ${e.message}`);
     return null;
@@ -41,7 +43,7 @@ async function tryNodeSqlite() {
   if (maj < 22 || (maj === 22 && min < 5)) return null;
   try {
     const { createNodeSqliteAdapter } = await import("./adapters/nodeSqliteAdapter.js");
-    return await createNodeSqliteAdapter(DATA_FILE);
+    return await createNodeSqliteAdapter(DATA_FILE, { manageSignals: manageSignals() });
   } catch (e) {
     console.warn(`[DB] node:sqlite unavailable: ${e.message}`);
     return null;

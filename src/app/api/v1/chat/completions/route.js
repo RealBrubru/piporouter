@@ -1,3 +1,4 @@
+import { routeProtectedGatewayRequest } from "@/lib/routing/protectedGatewayRuntime.js";
 import { handleChat } from "@/sse/handlers/chat.js";
 import { initTranslators } from "open-sse/translator/index.js";
 import { beginOpenAiDirectAttempt } from "@/lib/quota/openAiDirectAttemptPilot.js";
@@ -27,7 +28,9 @@ export async function OPTIONS() {
   });
 }
 
-export async function POST(request) {  
+export async function POST(request) {
+  const protectedResponse = await routeProtectedGatewayRequest(request);
+  if (protectedResponse) return protectedResponse;
   const attemptPilot = beginOpenAiDirectAttempt();
   // Fallback to local handling
   await ensureInitialized();

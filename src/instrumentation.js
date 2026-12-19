@@ -11,6 +11,11 @@ export async function register() {
     const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync.js");
     startModelCatalogSync();
 
+    if (process.env.PIPOROUTER_PROTECTED_GATEWAY_DIR) {
+      const { startProtectedGateway } = await import("@/lib/routing/protectedGatewayRuntime.js");
+      await startProtectedGateway();
+    }
+
     if (process.env.QUOTA_COLLECTOR_ENABLED === "true") {
       const { startQuotaCollector } = await import("@/lib/quota/runtime.js");
       void startQuotaCollector();

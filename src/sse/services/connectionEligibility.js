@@ -1,3 +1,4 @@
+import { usesProtectedGatewayKey } from "@/lib/routing/protectedGatewayKey.js";
 import { getApiKeyByKey } from "@/lib/db/repos/apiKeysRepo.js";
 import { extractClientApiKey } from "@/shared/utils/clientApiKey.js";
 import { errorResponse } from "open-sse/utils/error.js";
@@ -20,6 +21,9 @@ export const unsupportedConnectionRoute = () =>
 export async function readClientConnectionPolicy(request, lookup = getApiKeyByKey) {
   const key = extractClientApiKey(request);
   if (!key) return { key: null, record: null };
+  if (lookup === getApiKeyByKey && usesProtectedGatewayKey(request)) {
+    return { denial: errorResponse(403, "This route does not support protected gateway API keys.") };
+  }
   let record;
   try {
     record = await lookup(key);

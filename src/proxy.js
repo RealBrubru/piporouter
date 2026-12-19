@@ -1,3 +1,4 @@
+import { isProtectedGatewayChat, protectedGatewayError, usesProtectedGatewayKey } from "./lib/routing/protectedGatewayKey.js";
 import { blockUnsupportedConnectionRoute } from "./sse/services/connectionEligibility.js";
 import { NextResponse } from "next/server";
 import { proxy as dashboardProxy, isAuthenticated } from "./dashboardGuard";
@@ -15,6 +16,9 @@ import {
 
 export default async function proxy(request) {
   const { pathname } = request.nextUrl;
+  if (usesProtectedGatewayKey(request)) {
+    return isProtectedGatewayChat(request) ? NextResponse.next() : protectedGatewayError(403, "protected_route_unsupported");
+  }
   const connectionDenial = await blockUnsupportedConnectionRoute(request);
   if (connectionDenial) return connectionDenial;
   // Require the signed cookie without the settings lookup, which can initialize
