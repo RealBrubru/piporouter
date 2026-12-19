@@ -42,6 +42,9 @@ export function copyStandaloneAssets({ projectRoot = process.cwd(), distDir = pr
     cpSync(resolve(projectRoot, name), resolve(standaloneDir, name), { recursive: true, force: true });
   }
 
+  // Next bundles uuid, while the raw protected CLI key repository imports it.
+  cpSync(resolve(projectRoot, "node_modules/uuid"), resolve(standaloneDir, "node_modules/uuid"), { recursive: true, force: true });
+
   // Without it beside server.js the standalone build serves requests unsanitized.
   const serverWrapperSource = resolve(projectRoot, "custom-server.js");
   const serverWrapperDestination = resolve(standaloneDir, "custom-server.js");
