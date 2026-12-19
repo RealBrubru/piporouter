@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { mkdirSync, statSync, existsSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, statSync, existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { registerHooks } from "node:module";
 
@@ -26,15 +26,17 @@ async function main() {
   const [command, dir, ...args] = process.argv.slice(2);
   const portArg = command === "serve" ? args.shift() : undefined;
   const smartRouter = args.length === 1 && args[0] === "--smart-router";
+  const unified = args.length === 1 && args[0] === "--unified";
   const multi = args.length === 1 && args[0] === "--smart-router-multi";
   const availability = command === "availability" && args.length === 1 && ["strict", "cold-start"].includes(args[0]);
   const port = Number(portArg);
   if (!dir || (!["init", "serve"].includes(command) && !availability) ||
-      (!availability && args.length && !smartRouter && !multi) ||
+      (!availability && args.length && !smartRouter && !multi && !unified) ||
       (command === "serve" && (!Number.isInteger(port) || port < 1024 || port > 65535))) throw new Error();
   process.umask(0o077);
   const directory = resolve(dir);
   const file = resolve(directory, "db/data.sqlite");
+  const proofPath = resolve(directory, "budget-proof-key");
   process.env.DATA_DIR = directory;
   registerHooks({ resolve(specifier, context, next) {
     const alias = specifier.startsWith("@/") ? "../src/" + specifier.slice(2)
@@ -47,7 +49,10 @@ async function main() {
     const input = await readPrivateInput();
     const { model, localApiKey, inputPaddingPercent, maxBodyBytes, maxCompletionTokens, strategy = "quota_first" } = input;
     const profile = { model, inputPaddingPercent, maxBodyBytes, maxCompletionTokens };
-    const entries = multi ? input.connections : [input];
+    const entries = multi || unified ? input.connections : [input];
+    const budget = unified ? input.budget : null;
+    const budgetEntries = budget?.connections;
+    const { BUDGET_EXECUTION_RISK_VERSION } = await import("../src/lib/budget/budgetExecutionConstants.js");
     const validConnection = ({ openAiOrganizationId, projectId, issuance, nominalTokens, localCap, safetyMargin,
       acceptResidualRisk, acceptUnknownExternalUse } = {}) =>
       [openAiOrganizationId, projectId].every(safeId) &&
@@ -61,7 +66,17 @@ async function main() {
         !Array.isArray(entries) || (multi && (entries.length < 2 || entries.length > 8)) ||
         !entries.every(validConnection) ||
         new Set(entries.map(entry => entry.openAiOrganizationId)).size !== entries.length ||
-        (multi && !["priority_order", "quota_first", "lowest_estimated_cost"].includes(strategy))) throw new Error();
+        ((multi || unified) && !["priority_order", "quota_first", "lowest_estimated_cost"].includes(strategy)) ||
+        (unified && (entries.length < 1 || !Array.isArray(budgetEntries) || !budgetEntries.length ||
+          entries.length + budgetEntries.length > 8 || budget.policy?.zeroAdditionalChargesRequired !== false ||
+          (budget.allowTransition !== undefined && typeof budget.allowTransition !== "boolean") ||
+          (input.allowColdStart !== undefined && typeof input.allowColdStart !== "boolean") ||
+          budgetEntries.some(entry => !entry || ![entry.openAiOrganizationId, entry.projectId].every(safeId) ||
+            entry.issuance?.object !== "organization.project.service_account" || !safeId(entry.issuance.api_key?.id) ||
+            entry.acceptLiveSpend !== true || entry.acceptanceVersion !== BUDGET_EXECUTION_RISK_VERSION) ||
+          new Set([...entries, ...budgetEntries].map(entry => entry.openAiOrganizationId)).size !== entries.length + budgetEntries.length))) {
+      throw new Error();
+    }
     mkdirSync(directory, { mode: 0o700 });
     mkdirSync(resolve(directory, "db"), { mode: 0o700 });
     markGuardPilotDirectory(file);
@@ -81,8 +96,8 @@ async function main() {
       const connectionIds = [];
       for (const [index, entry] of entries.entries()) {
         const { openAiOrganizationId, projectId, issuance, nominalTokens, localCap, safetyMargin } = entry;
-        const connectionId = multi ? randomUUID() : smartRouter ? routerConnectionId : "pilot-connection";
-        const orgId = multi ? `pilot-org-${index + 1}` : organizationId;
+        const connectionId = multi || unified ? randomUUID() : smartRouter ? routerConnectionId : "pilot-connection";
+        const orgId = multi || unified ? `pilot-org-${index + 1}` : organizationId;
         connectionIds.push(connectionId);
         quota.putOrganization({ id: orgId, provider: "openai", externalId: openAiOrganizationId,
           credentialRef: "ref:pilot-collector-disabled", config: { safetyMargin, groups: [{ id: groupId, limit: nominalTokens, models: [model] }] } });
@@ -96,15 +111,42 @@ async function main() {
         repository.protectConnection(connectionId);
         recordOpenAiGuardIssuance(db, { connectionId, projectId, apiKey: issuance.api_key });
       }
+      const budgetIds = [];
+      if (unified) {
+        const { createBudgetExecutionBindings } = await import("../src/lib/budget/budgetSimulationBindings.js");
+        const { createBudgetReservationRepository } = await import("../src/lib/db/repos/budgetReservationRepo.js");
+        const proofKey = randomBytes(32);
+        writeFileSync(proofPath, proofKey, { flag: "wx", mode: 0o600 });
+        const bindings = createBudgetExecutionBindings(db, { proofKey });
+        const ledger = createBudgetReservationRepository(db);
+        ledger.savePolicy(budget.policy, { expectedRevision: null });
+        ledger.saveTariff({ ...budget.tariff, scopeId: budget.policy.scopeId, provider: "openai", model });
+        for (const [index, entry] of budgetEntries.entries()) {
+          const { openAiOrganizationId, projectId, issuance } = entry;
+          const connectionId = randomUUID(), orgId = `pilot-budget-org-${index + 1}`;
+          budgetIds.push(connectionId);
+          quota.putOrganization({ id: orgId, provider: "openai", externalId: openAiOrganizationId,
+            credentialRef: "ref:pilot-collector-disabled", config: {} });
+          db.run(`INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt)
+            VALUES (?,'openai','apikey',1,?,?,?)`, [connectionId, JSON.stringify({ apiKey: issuance.api_key.value }), timestamp, timestamp]);
+          quota.bindConnection({ organizationId: orgId, connectionId, projectId, apiKeyId: issuance.api_key.id, validFrom: start });
+          bindings.enable({ connectionId, model, scopeId: budget.policy.scopeId, profile: entry.profile,
+            enabled: true, riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION });
+          recordOpenAiGuardIssuance(db, { connectionId, projectId, apiKey: issuance.api_key, budgetModel: model });
+        }
+      }
+      const allIds = [...connectionIds, ...budgetIds];
       db.run(`INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy)
         VALUES (?,?,1,?,1,?,?)`, [localKeyId, localApiKey, timestamp, JSON.stringify(["openai/" + model]),
-        JSON.stringify({ mode: "restricted", connectionIds })]);
-      if (multi) {
+        JSON.stringify({ mode: "restricted", connectionIds: allIds })]);
+      if (multi || unified) {
         const { readSmartRouterPreferences, writeSmartRouterPreferences } = await import("../src/lib/routing/smartRouterPreferences.js");
         const defaults = readSmartRouterPreferences(db);
-        if (!writeSmartRouterPreferences(db, { ...defaults, strategy, priorityOrder: connectionIds,
-          allowedModes: ["quota_guard"], allowMonetarySpend: true })) throw new Error();
-        db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot',?,?)", [fleetKey, JSON.stringify({ profile, connectionIds })]);
+        if (!writeSmartRouterPreferences(db, { ...defaults, strategy, priorityOrder: allIds,
+          allowedModes: unified ? ["quota_guard", "budget_manager"] : ["quota_guard"], allowMonetarySpend: true,
+          allowColdStart: unified && input.allowColdStart === true })) throw new Error();
+        db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot',?,?)", [fleetKey, JSON.stringify({ profile, connectionIds, ...(unified ? { budgetConnectionIds: budgetIds,
+          allowBudgetTransition: budget.allowTransition === true } : {}) })]);
       }
     } finally {
       db.close();
@@ -128,14 +170,21 @@ async function main() {
       console.log("Isolated Smart Router availability policy set to " + args[0] + ".");
       return;
     }
-    if (Boolean(fleet) !== multi) throw new Error("Select the matching isolated pilot mode");
+    if (Boolean(fleet) !== (multi || unified) || Boolean(fleet?.budgetConnectionIds) !== unified) throw new Error("Select the matching isolated pilot mode");
     const settings = db.get("SELECT settings FROM quotaGuardPolicies WHERE organizationId=? AND groupId=?", [organizationId, groupId]);
     const profile = fleet?.profile ?? (settings && JSON.parse(settings.settings).estimator) ??
       JSON.parse(db.get("SELECT value FROM kv WHERE scope='quotaGuardPilot' AND key='profile'")?.value ?? "null");
     if (!profile) throw new Error("Guard estimator unavailable");
     if (multi && !Array.isArray(fleet.connectionIds)) throw new Error("Guard inventory unavailable");
     const guard = { db, model: profile.model, profile };
-    if (smartRouter || multi) {
+    if (unified) {
+      const proof = lstatSync(proofPath);
+      if (!proof.isFile() || proof.uid !== process.getuid() || (proof.mode & 0o077)) throw new Error();
+      const { createUnifiedResourceRouting } = await import("../src/lib/routing/unifiedResourceRouting.js");
+      controller = createUnifiedResourceRouting({ ...guard, expectedKeyId: localKeyId,
+        guardConnectionIds: fleet.connectionIds, budgetConnectionIds: fleet.budgetConnectionIds,
+        budgetProofKey: readFileSync(proofPath), allowBudgetTransition: fleet.allowBudgetTransition });
+    } else if (smartRouter || multi) {
       const { createSmartRouterExecution } = await import("../src/lib/routing/smartRouterExecution.js");
       controller = createSmartRouterExecution({ ...guard, expectedKeyId: localKeyId,
         ...(fleet ? { connectionIds: fleet.connectionIds } : { connectionId: routerConnectionId }) });

@@ -11,6 +11,32 @@ import { createSmartRouterSnapshotAdapter } from "./smartRouterSnapshot.js";
 
 const refuse = (status, code) => Response.json({ error: { code } }, { status });
 
+/** Native Budget engine inside an already claimed isolated owner. */
+export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId, now, timeoutMs, loopbackOrigin }) {
+  const registry = createAttemptRegistryRepository(db, { now });
+  const epochId = randomUUID();
+  const live = loopbackOrigin === undefined;
+  if (db.get("SELECT 1 FROM inferenceCoverageEpochs WHERE instrumentationVersion=? LIMIT 1",
+    [live ? BUDGET_NATIVE_LOOPBACK_EPOCH : BUDGET_NATIVE_LIVE_EPOCH])) {
+    throw new Error("Dedicated budget database cannot mix live and loopback owners");
+  }
+  const handlers = new Map(connectionIds.map(connectionId => [connectionId,
+    createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs, loopbackOrigin, now })]));
+  registry.openEpoch({ id: epochId, instanceId,
+    instrumentationVersion: live ? BUDGET_NATIVE_LIVE_EPOCH : BUDGET_NATIVE_LOOPBACK_EPOCH,
+    openedAt: now(), route: "chat_completions", transport: "http", operation: "chat", barrierCertified: true });
+  return {
+    handle: (connectionId, ...args) => handlers.get(connectionId)(...args),
+    isCurrent() {
+      const epoch = registry.readCoverage(epochId);
+      return epoch?.closedAt === null && epoch.gapAt === null;
+    },
+    close() {
+      if (registry.readCoverage(epochId)?.closedAt === null) registry.closeEpoch({ id: epochId, occurredAt: now() });
+    },
+  };
+}
+
 /** Isolated USD Budget Manager. Both quota routing and alternate sends are outside this listener. */
 export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, connectionIds, model, now = Date.now,
   timeoutMs, loopbackOrigin }) {
@@ -27,23 +53,12 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
   if (!inventory()) throw new Error("Budget Manager execution inventory unavailable");
   const file = db.all("PRAGMA database_list").find(row => row.name === "main")?.file;
   const release = claimGuardPilotOwner(file);
-  const registry = createAttemptRegistryRepository(db, { now });
-  const instanceId = randomUUID(), epochId = randomUUID();
   const pending = new Set();
   let closing;
-  let handlers, adapter;
+  let engine, adapter;
   try {
-    const live = loopbackOrigin === undefined;
-    if (db.get("SELECT 1 FROM inferenceCoverageEpochs WHERE instrumentationVersion=? LIMIT 1",
-      [live ? BUDGET_NATIVE_LOOPBACK_EPOCH : BUDGET_NATIVE_LIVE_EPOCH])) {
-      throw new Error("Dedicated budget database cannot mix live and loopback owners");
-    }
     adapter = createSmartRouterSnapshotAdapter(db, { now, budgetExecutionProofKey: proofKey });
-    handlers = new Map(connectionIds.map(connectionId => [connectionId,
-      createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs, loopbackOrigin, now })]));
-    registry.openEpoch({ id: epochId, instanceId,
-      instrumentationVersion: live ? BUDGET_NATIVE_LIVE_EPOCH : BUDGET_NATIVE_LOOPBACK_EPOCH,
-      openedAt: now(), route: "chat_completions", transport: "http", operation: "chat", barrierCertified: true });
+    engine = openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId: randomUUID(), now, timeoutMs, loopbackOrigin });
   } catch (error) {
     release();
     throw error;
@@ -66,11 +81,10 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     const id = plan.order[0];
     const selection = result.budgetSelections.get(id);
     if (!selection || result.snapshot.request.model !== "openai/" + model) return refuse(403, "budget_manager_selection_required");
-    return handlers.get(id)(request, body => {
+    return engine.handle(id, request, body => {
       try {
         const current = readSmartRouterPreferences(db);
-        const epoch = registry.readCoverage(epochId);
-        return !closing && epoch?.closedAt === null && epoch.gapAt === null && inventory() &&
+        return !closing && engine.isCurrent() && inventory() &&
           current.revision === preferences.revision && selection.isCurrent(body);
       } catch {
         return false;
@@ -90,7 +104,7 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
   function close() {
     if (!closing) closing = (async () => {
       await Promise.allSettled(pending);
-      if (registry.readCoverage(epochId)?.closedAt === null) registry.closeEpoch({ id: epochId, occurredAt: now() });
+      engine.close();
       release();
     })();
     return closing;

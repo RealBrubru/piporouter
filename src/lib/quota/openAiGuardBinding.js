@@ -1,4 +1,5 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { BUDGET_EXECUTION_BINDINGS_SCOPE } from "../budget/budgetExecutionConstants.js";
 import { createQuotaRepository } from "../db/repos/quotaRepo.js";
 
 /** Local administrative declarations and prior verified observations are separate. */
@@ -46,7 +47,7 @@ export function readOpenAiGuardBinding(db, { connectionId, model, at, requireIss
 }
 
 /** Import the exact key pair from the administrator's locally verified issuance response. */
-export function recordOpenAiGuardIssuance(db, { connectionId, projectId, apiKey, at = Date.now() }) {
+export function recordOpenAiGuardIssuance(db, { connectionId, projectId, apiKey, at = Date.now(), budgetModel }) {
   const reject = () => { throw new Error("openai_issuance_evidence_invalid"); };
   if (apiKey?.object !== "organization.project.service_account.api_key" ||
       typeof apiKey.value !== "string" || !apiKey.value || !Number.isSafeInteger(apiKey.created_at) ||
@@ -56,9 +57,13 @@ export function recordOpenAiGuardIssuance(db, { connectionId, projectId, apiKey,
   db.transaction(() => {
     const row = db.get(`SELECT c.data,c.updatedAt,b.organizationId,b.apiKeyId,b.projectId,b.validFrom
       FROM providerConnections c JOIN quotaConnectionBindings b ON b.connectionId=c.id
-      JOIN quotaEnforcementConnections p ON p.connectionId=c.id AND p.mode='quota_guard'
       WHERE c.id=? AND c.provider='openai' AND c.authType='apikey' AND c.isActive=1
-        AND b.validFrom<=? AND (b.validTo IS NULL OR b.validTo>?)`, [connectionId, at, at]);
+        AND b.validFrom<=? AND (b.validTo IS NULL OR b.validTo>?)
+        AND (CASE WHEN ? IS NULL THEN EXISTS (SELECT 1 FROM quotaEnforcementConnections p
+          WHERE p.connectionId=c.id AND p.mode='quota_guard')
+        ELSE EXISTS (SELECT 1 FROM kv WHERE scope=? AND key=c.id||'/'||?) AND
+          NOT EXISTS (SELECT 1 FROM quotaEnforcementConnections p WHERE p.connectionId=c.id) END)`,
+    [connectionId, at, at, budgetModel ?? null, BUDGET_EXECUTION_BINDINGS_SCOPE, budgetModel ?? null]);
     if (!row || row.apiKeyId !== apiKey.id || !projectId || row.projectId !== projectId) reject();
     const stored = Buffer.from(JSON.parse(row.data).apiKey ?? "");
     const issued = Buffer.from(apiKey.value);
@@ -68,6 +73,31 @@ export function recordOpenAiGuardIssuance(db, { connectionId, projectId, apiKey,
     const { organizationId, apiKeyId, validFrom, updatedAt } = row;
     db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardOpenAiIssuance',?,?)",
       [connectionId, JSON.stringify({ organizationId, apiKeyId, projectId, validFrom, updatedAt, expiresAt,
-        confirmedAt: at, credentialVersionId: randomUUID(), evidenceId: randomUUID() })]);
+        confirmedAt: at, ...(budgetModel === undefined ? {} : { credentialDigest: credentialDigest(apiKey.value) }),
+        credentialVersionId: randomUUID(), evidenceId: randomUUID() })]);
   });
+}
+
+const credentialDigest = key => createHash("sha256").update(key).digest("hex");
+
+/** Used by the mixed owner to establish the Budget credential's distinct OpenAI organization. */
+export function readOpenAiBudgetIssuance(db, { connectionId, model, at }) {
+  const row = db.get(`SELECT c.data,c.updatedAt,b.organizationId,b.apiKeyId,b.projectId,b.validFrom,o.externalId,k.value
+    FROM providerConnections c JOIN quotaConnectionBindings b ON b.connectionId=c.id
+    JOIN quotaOrganizations o ON o.id=b.organizationId AND o.provider='openai'
+    JOIN kv k ON k.scope='quotaGuardOpenAiIssuance' AND k.key=c.id
+    WHERE c.id=? AND c.provider='openai' AND c.authType='apikey' AND c.isActive=1
+    AND b.validFrom<=? AND (b.validTo IS NULL OR b.validTo>?)
+    AND EXISTS (SELECT 1 FROM kv WHERE scope=? AND key=c.id||'/'||?)
+    AND NOT EXISTS (SELECT 1 FROM quotaEnforcementConnections WHERE connectionId=c.id)`,
+  [connectionId, at, at, BUDGET_EXECUTION_BINDINGS_SCOPE, model]);
+  if (!row) return null;
+  const proof = JSON.parse(row.value), apiKey = JSON.parse(row.data).apiKey;
+  return typeof apiKey === "string" && proof.credentialDigest === credentialDigest(apiKey) &&
+    proof.updatedAt === row.updatedAt && proof.organizationId === row.organizationId &&
+    proof.projectId === row.projectId && proof.apiKeyId === row.apiKeyId && proof.validFrom === row.validFrom &&
+    Number.isSafeInteger(Date.parse(row.updatedAt)) && Date.parse(row.updatedAt) <= at &&
+    Number.isSafeInteger(proof.confirmedAt) && proof.confirmedAt <= at &&
+    (proof.expiresAt === null || (Number.isSafeInteger(proof.expiresAt) && at < proof.expiresAt))
+    ? { externalId: row.externalId, organizationId: row.organizationId, revision: proof.credentialVersionId } : null;
 }

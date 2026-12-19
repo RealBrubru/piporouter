@@ -6,7 +6,7 @@ import { readSmartRouterPreferences } from "./smartRouterPreferences.js";
 
 const refuse = (status, code) => Response.json({ error: { code } }, { status });
 
-function readFallbackPredecessor(db, requestId, connectionId, epochId) {
+export function readFallbackPredecessor(db, requestId, connectionId, epochId) {
   return db.get(`SELECT a.id FROM inferenceAttempts a
     JOIN quotaEnforcementDecisions d ON d.attemptId=a.id AND d.mode='quota_guard'
     JOIN inferenceAttemptEvents e ON e.attemptId=a.id AND e.kind='finish'

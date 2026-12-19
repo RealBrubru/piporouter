@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readOpenAiBudgetIssuance } from "./openAiGuardBinding.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const GUARD_NATIVE_EPOCH = "quota-guard-native-v1";
@@ -10,8 +11,8 @@ function parse(value) {
 }
 
 /** A narrow inventory for a deployment with one enforced OpenAI population. */
-export function readGuardCoverageInventory(db, organizationId, at, connectionIds) {
-  const rows = db.all(`SELECT c.id, c.provider, c.authType, c.updatedAt, p.mode,
+export function readGuardCoverageInventory(db, organizationId, at, connectionIds, budget = null) {
+  let rows = db.all(`SELECT c.id, c.provider, c.authType, c.updatedAt, p.mode,
       b.organizationId, b.apiKeyId, b.projectId, b.validFrom, b.validTo
     FROM providerConnections c
     LEFT JOIN quotaEnforcementConnections p ON p.connectionId=c.id
@@ -19,6 +20,19 @@ export function readGuardCoverageInventory(db, organizationId, at, connectionIds
       AND (b.validTo IS NULL OR b.validTo>?)
     WHERE c.isActive=1 AND (c.provider='openai' OR c.provider GLOB 'openai-compatible-*')
     ORDER BY c.id`, [at, at]);
+
+  let budgetIdentities;
+  if (budget) {
+    const members = new Set(budget.connectionIds);
+    const permitted = rows.filter(row => members.has(row.id));
+    if (permitted.length !== members.size) return null;
+    budgetIdentities = permitted.map(row => [row.id, readOpenAiBudgetIssuance(db, { connectionId: row.id, model: budget.model, at })]);
+    if (budgetIdentities.some(([, identity]) => !identity)) return null;
+    rows = rows.filter(row => !members.has(row.id));
+    const organizations = rows.map(row => db.get("SELECT externalId FROM quotaOrganizations WHERE provider='openai' AND id=?", [row.organizationId])?.externalId);
+    const all = [...organizations, ...budgetIdentities.map(([, identity]) => identity.externalId)];
+    if (all.some(id => !id) || new Set(all).size !== all.length) return null;
+  }
   if (!rows.length || rows.some(row => row.provider !== "openai" || row.authType !== "apikey" || row.mode !== "quota_guard")) return null;
   if (connectionIds) {
     const members = new Set(connectionIds);
@@ -28,7 +42,7 @@ export function readGuardCoverageInventory(db, organizationId, at, connectionIds
     if (own.length !== 1) return null;
     // Seal membership for the sole owner and seal each account's revision separately.
     const fleet = rows.map(row => [row.id, row.organizationId]);
-    return { rows: own, revision: createHash("sha256").update(JSON.stringify([fleet, own])).digest("hex") };
+    return { rows: own, revision: createHash("sha256").update(JSON.stringify(budget ? [fleet, own, budgetIdentities] : [fleet, own])).digest("hex") };
   }
   if (rows.some(row => row.organizationId !== organizationId)) return null;
   return { rows, revision: createHash("sha256").update(JSON.stringify(rows)).digest("hex") };
@@ -58,9 +72,14 @@ export function readGuardProtectedCoverage(db, { scope, window, at, epochId, own
       epoch.barrierCertified !== 1 || epoch.openedAt > receipt.sealedAt || epoch.closedAt !== null ||
       epoch.gapAt !== null || epoch.ownerExitKnownAt !== null) return denied("admission_epoch_unavailable");
   const fleet = receipt.connectionIds;
-  if (fleet !== undefined && (!Array.isArray(fleet) || fleet.length < 2 || fleet.length > 8 ||
+  const budget = receipt.budget;
+  if (budget !== undefined && (!Array.isArray(fleet) || !Array.isArray(budget?.connectionIds) ||
+      !budget.connectionIds.length || budget.connectionIds.length + fleet.length > 8 ||
+      typeof budget.model !== "string" || budget.connectionIds.some(id => !UUID.test(id) || fleet.includes(id)) ||
+      new Set(budget.connectionIds).size !== budget.connectionIds.length)) return denied("admission_inventory_changed");
+  if (fleet !== undefined && (!Array.isArray(fleet) || fleet.length < (budget ? 1 : 2) || fleet.length > 8 ||
       fleet.some(id => !UUID.test(id)) || new Set(fleet).size !== fleet.length)) return denied("admission_inventory_changed");
-  const inventory = readGuardCoverageInventory(db, scope.organizationId, at, fleet);
+  const inventory = readGuardCoverageInventory(db, scope.organizationId, at, fleet, budget);
   if (!inventory || inventory.revision !== receipt.inventoryRevision) return denied("admission_inventory_changed");
 
   if (guardAdmissionHasUnresolved(db, { scope, window, at, epochId })) return denied("admission_submissions_unreconciled");

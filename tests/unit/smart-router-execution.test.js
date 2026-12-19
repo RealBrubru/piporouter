@@ -4,6 +4,10 @@ import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createBudgetExecutionBindings } from "@/lib/budget/budgetSimulationBindings.js";
+import { BUDGET_EXECUTION_RISK_VERSION } from "@/lib/budget/budgetExecutionConstants.js";
+import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
+import { createUnifiedResourceRouting } from "@/lib/routing/unifiedResourceRouting.js";
 import { MIGRATIONS } from "@/lib/db/migrations/index.js";
 import { createAttemptRegistryRepository } from "@/lib/db/repos/attemptRegistryRepo.js";
 import { createQuotaEnforcementRepository } from "@/lib/db/repos/quotaEnforcementRepo.js";
@@ -493,4 +497,162 @@ it("refuses a shared organization before issuing any receipt or commitment", asy
   expect(db.get("SELECT count(*) AS n FROM kv WHERE scope='quotaGuardAdmission'").n).toBe(0);
   expect(decisions()).toEqual([]);
   expect(calls).toEqual([]);
+});
+
+const monthlyBudget = "mixed-budget";
+const budgetProofKey = Buffer.alloc(32, 11);
+function mixedBindings() { return createBudgetExecutionBindings(db, { proofKey: budgetProofKey, now }); }
+
+async function stageMixed({ allowBudgetTransition, cap = "1000", monthlyLimit = "1000000", strict = false,
+  shared = false, strategy = "quota_first", allowMonetarySpend = true, coldStart = true, missingIssuance = false } = {}) {
+  if (cap !== "1000") accept({ ...settings, localCap: cap });
+  const quota = createQuotaRepository(db, { now });
+  const ledger = createBudgetReservationRepository(db, { now });
+  if (!shared) quota.putOrganization({ id: "fixture-budget-org", provider: "openai", externalId: "fixture-budget-external",
+    credentialRef: "ref:fixture-budget", config: {} });
+  db.run("UPDATE providerConnections SET isActive=1 WHERE id=?", [other]);
+  quota.bindConnection({ organizationId: shared ? resource.organizationId : "fixture-budget-org", connectionId: other, projectId: "fixture-project-other",
+    apiKeyId: "fixture-key-other", validFrom: now() });
+  ledger.savePolicy({ scopeId: monthlyBudget, mode: "monthly_only", revision: "p1", currency: "USD",
+    monthlyLimit, timeZone: "UTC", eligibleWeekdays: [0,1,2,3,4,5,6], zeroAdditionalChargesRequired: false });
+  ledger.saveTariff({ scopeId: monthlyBudget, provider: "openai", model, revision: "t1", currency: "USD",
+    priceKind: "standard", rates: { input: "1", cachedInput: "1", cacheWrite: "1", output: "1", reasoning: "1" } });
+  const { model: _, ...budgetProfile } = profile;
+  mixedBindings().enable({ connectionId: other, model, scopeId: monthlyBudget, profile: budgetProfile,
+    enabled: true, riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION });
+  for (const [id, projectId, key, value] of [
+    [chosen, "fixture-project", "fixture-tracking", "fixture-own-transport-credential"],
+    [other, "fixture-project-other", "fixture-key-other", "fixture-other-transport-credential"],
+  ]) {
+    if (missingIssuance && id === other) continue;
+    recordOpenAiGuardIssuance(db, { connectionId: id, projectId, at: now(), ...(id === other ? { budgetModel: model } : {}),
+      apiKey: { id: key, object: "organization.project.service_account.api_key", value, created_at: start / 1000 - 10 } });
+  }
+  writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), allowedModes: ["quota_guard", "budget_manager"],
+    priorityOrder: [other, chosen], strategy, allowMonetarySpend, allowColdStart: coldStart, zeroAdditionalChargesRequired: strict });
+  router = createUnifiedResourceRouting({ db, expectedKeyId: "pilot", guardConnectionIds: [chosen], budgetConnectionIds: [other],
+    model, profile, budgetProofKey, allowBudgetTransition, now, timeoutMs: 300, loopbackOrigin: "http://127.0.0.1:" + upstream.address().port });
+  ingress = createGuardPilotListener(router, profile);
+  await listen(ingress);
+  await router.stage(start);
+  clock = start + 1;
+}
+
+const budgetRows = () => db.all("SELECT state,attemptId FROM budgetCommitments ORDER BY rowid");
+const wireKeys = () => calls.map(call => call.authorization);
+const guardKey = "Bearer fixture-own-transport-credential";
+const budgetKey = "Bearer fixture-other-transport-credential";
+
+it.each(["quota_first", "priority_order"])("prefers admitted Guard with both modes eligible under %s", async strategy => {
+  await stageMixed({ allowBudgetTransition: true, strategy });
+  expect((await invoke()).status).toBe(200);
+  expect(wireKeys()).toEqual([guardKey]);
+  expect(decisions()).toMatchObject([{ commitment: "measured" }]);
+  expect(budgetRows()).toEqual([]);
+  expect(db.get("SELECT count(DISTINCT instanceId) AS owners FROM inferenceCoverageEpochs").owners).toBe(1);
+});
+
+it.each([
+  [{}, 403], [{ allowBudgetTransition: true }, 200], [{ allowBudgetTransition: true, monthlyLimit: "1" }, 403],
+  [{ allowBudgetTransition: true, strict: true }, 403], [{ allowBudgetTransition: true, allowMonetarySpend: false }, 403],
+  [{ allowBudgetTransition: true, coldStart: false }, 403],
+])("gates the monetary transition after quota exhaustion with %j", async (options, status) => {
+  await stageMixed({ cap: "1", ...options });
+  expect((await invoke()).status).toBe(status);
+  expect(wireKeys()).toEqual(status === 200 ? [budgetKey] : []);
+  expect(decisions()).toEqual([]);
+  expect(budgetRows()).toMatchObject(status === 200 ? [{ state: "measured" }] : []);
+});
+
+it("refuses an unavailable Guard quote without treating it as zero or switching to money", async () => {
+  await stageMixed({ allowBudgetTransition: true, strategy: "lowest_estimated_cost" });
+  expect(await invoke()).toMatchObject({ status: 403, body: { error: { code: "no_comparable_estimates" } } });
+  expect(wireKeys()).toEqual([]);
+});
+
+it("uses the approved estimate when Guard is excluded and the budget quote is comparable", async () => {
+  await stageMixed({ allowBudgetTransition: true, strategy: "lowest_estimated_cost", cap: "1" });
+  expect((await invoke()).status).toBe(200);
+  expect(wireKeys()).toEqual([budgetKey]);
+});
+
+it.each(["shared", "missingIssuance"])("rejects mixed coverage when organization separation is %s", async condition => {
+  await expect(stageMixed({ [condition]: true, allowBudgetTransition: true })).rejects.toThrow("unified_inventory_unverified_or_shared");
+  expect(wireKeys()).toEqual([]);
+});
+
+it("does not allow budget dispatch before or after the admitted UTC window", async () => {
+  await stageMixed({ allowBudgetTransition: true, cap: "1" });
+  clock = start - 1;
+  expect((await invoke()).status).toBe(503);
+  clock = start + day;
+  expect((await invoke()).status).toBe(503);
+  expect(wireKeys()).toEqual([]);
+});
+
+it("links a budget fallback to the released Guard attempt and accounts each ledger separately", async () => {
+  await stageMixed({ allowBudgetTransition: true });
+  changeBeforeBarrier(() => db.run("UPDATE quotaGuardPolicies SET acceptance=NULL WHERE organizationId=?", [resource.organizationId]));
+  expect((await invoke()).status).toBe(200);
+  expect(wireKeys()).toEqual([budgetKey]);
+  expect(decisions()).toMatchObject([{ connectionId: chosen, attempt: "not_sent", commitment: "released", dispatchAt: null }]);
+  const [budget] = budgetRows();
+  expect(budget.state).toBe("measured");
+  const attempts = db.all("SELECT id,requestId,previousAttemptId,dispatchAt FROM inferenceAttempts ORDER BY rowid");
+  expect(attempts[1]).toMatchObject({ id: budget.attemptId, requestId: attempts[0].requestId, previousAttemptId: attempts[0].id, dispatchAt: now() });
+});
+
+it("rejects budget revocation after reserve before any submission", async () => {
+  await stageMixed({ allowBudgetTransition: true, cap: "1" });
+  const exec = db.exec.bind(db);
+  let changed = false;
+  vi.spyOn(db, "exec").mockImplementation(sql => {
+    if (!changed && sql === "BEGIN IMMEDIATE" && budgetRows().some(row => row.state === "reserved")) {
+      changed = true;
+      mixedBindings().revoke(other, model);
+    }
+    return exec(sql);
+  });
+  expect((await invoke()).status).toBe(403);
+  expect(wireKeys()).toEqual([]);
+  expect(budgetRows()).toMatchObject([{ state: "released" }]);
+  expect(decisions()).toEqual([]);
+});
+
+it.each(["timeout", "provider error"])("retains Guard exposure after %s with no budget fallback", async failure => {
+  await stageMixed({ allowBudgetTransition: true });
+  respond = failure === "timeout" ? () => {} : res => reply(res, { status: 502 });
+  expect((await invoke()).status).toBe(502);
+  expect(wireKeys()).toEqual([guardKey]);
+  expect(decisions()).toMatchObject([{ commitment: "dispatch_possible" }]);
+  expect(budgetRows()).toEqual([]);
+});
+
+it("serializes concurrent monetary commitments and keeps a single upstream barrier per request", async () => {
+  await stageMixed({ allowBudgetTransition: true, cap: "1", monthlyLimit: "250000" });
+  const results = await Promise.all([invoke(), invoke(), invoke(), invoke()]);
+  expect(results.filter(r => r.status === 200)).toHaveLength(1);
+  expect(wireKeys()).toEqual([budgetKey]);
+  expect(budgetRows()).toMatchObject([{ state: "measured" }]);
+  expect(db.get("SELECT max(total) AS perRequest FROM (SELECT count(*) AS total FROM inferenceAttempts WHERE dispatchAt IS NOT NULL GROUP BY requestId)").perRequest).toBe(1);
+});
+
+it("records independent measured exposure when separate requests use different tiers", async () => {
+  await stageMixed({ allowBudgetTransition: true });
+  expect((await invoke()).status).toBe(200);
+  db.run("UPDATE quotaGuardPolicies SET acceptance=NULL WHERE organizationId=?", [resource.organizationId]);
+  expect((await invoke()).status).toBe(200);
+  expect(wireKeys()).toEqual([guardKey, budgetKey]);
+  expect(decisions()).toMatchObject([{ connectionId: chosen, commitment: "measured" }]);
+  expect(budgetRows()).toMatchObject([{ state: "measured" }]);
+  expect(db.get("SELECT count(DISTINCT requestId) AS requests FROM inferenceAttempts WHERE dispatchAt IS NOT NULL").requests).toBe(2);
+});
+
+it("blocks both tiers if the shared owner loses certified Guard coverage", async () => {
+  await stageMixed({ allowBudgetTransition: true, cap: "1" });
+  const epochId = db.get("SELECT id FROM inferenceCoverageEpochs WHERE instrumentationVersion=?", [GUARD_NATIVE_EPOCH]).id;
+  createAttemptRegistryRepository(db, { now }).markCoverageGap({ id: epochId, occurredAt: now(), reason: "storage_failure" });
+  expect((await invoke()).status).toBe(503);
+  expect(wireKeys()).toEqual([]);
+  expect(budgetRows()).toEqual([]);
 });
