@@ -57,7 +57,7 @@ memory_pid=$!
 export PIPOROUTER_CHECKOUT="$repo" PIPOROUTER_INSTALL_DIR="$install_dir" PIPOROUTER_PORT="$port"
 export PIPOROUTER_OFFLINE_RUNTIME=1
 (cd "$repo/website/public" && sha256sum -c ../PUBLIC-ASSETS.sha256)
-cmp "$repo/install.sh" "$repo/website/public/releases/0.1.0-preview.2/install.sh"
+cmp "$repo/install.sh" "$repo/website/public/releases/${PREVIEW_RELEASE:-0.1.0-preview.2}/install.sh"
 if ! sh "$repo/install.sh" > "$work/install.log" 2>&1; then
     # Build output before Compose starts the container comes from public inputs.
     awk '/^#[0-9]+ .* (RUN|ERROR|CANCELED)|failed to solve|Setup incomplete/' "$work/install.log" | tail -20 >&2
@@ -112,6 +112,10 @@ check_runtime() {
     '
 }
 
+if [[ ${PREVIEW_RELEASE:-} == 0.1.0-preview.4 ]]; then
+    test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$PREVIEW_RELEASE"
+    docker exec -i "$cid" sh -s < "$repo/tests/fixtures/protected-gateway-package.sh"
+fi
 check_runtime initial
 "$manage" restart
 "$manage" up -d --wait --wait-timeout 180 --no-build

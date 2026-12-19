@@ -1,14 +1,14 @@
 # Install the PipoRouter Developer Preview with Docker
 
-Docker Compose is the default. The [Native Linux 0.1.0-preview.3 installer](NATIVE-LINUX.md) runs the standalone service under systemd on a compatible Debian or Ubuntu host.
+Docker Compose is the default. The [Native Linux 0.1.0-preview.4 installer](NATIVE-LINUX.md) runs the standalone service under systemd on a compatible Debian or Ubuntu host.
 
-The preview.2 installer builds locally on Linux AMD64 or ARM64 from a verified Git commit. Use Docker Engine with Buildx and the Compose v2 plugin. The host needs Git, a POSIX shell, and standard file utilities. Node.js, npm and the compiler run inside the build image.
+The preview.4 installer builds locally on Linux AMD64 or ARM64 from a verified Git commit. Use Docker Engine with Buildx and the Compose v2 plugin. The host needs Git, a POSIX shell, and standard file utilities. Node.js, npm and the compiler run inside the build image.
 
 ## Install
 
-The public Quick Install serves the Docker Compose installer for `0.1.0-preview.2`. The Docker build and install passed on native Linux AMD64 and ARM64 runners.
+The public Quick Install serves the Docker Compose installer for `0.1.0-preview.4`. The Docker build and install passed on native Linux AMD64 and ARM64 runners.
 
-The [installer](install.sh) builds the candidate application commit `33cd0deaee57ddce38d4dd6cb4200dedf20c0bb7`. The script was pinned separately in `60dd56d86026f59825e6d1d64201021c2ac72c79`. A later documentation commit records its byte checksum. This lets readers verify the script before execution without embedding its own commit hash.
+The versioned installer builds the same application checkpoint as Native Linux, `773d798da90c518c1d8c37b17dc3cad047246049`. The installer and its SHA-256 are published separately from the application checkpoint.
 
 ### Quick Install
 
@@ -23,7 +23,7 @@ Quick Install runs the dispatcher received from the project domain. The dispatch
 The command below downloads the immutable installer revision and runs it only after the SHA-256 check succeeds.
 
 ```sh
-(d=$(mktemp -d) && cd "$d" && curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/RealBrubru/piporouter/60dd56d86026f59825e6d1d64201021c2ac72c79/install.sh -o install.sh && echo '6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502  install.sh' | sha256sum -c - && sh install.sh)
+(d=$(mktemp -d) && cd "$d" && curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.4/install.sh -o install.sh && echo 'db98f51f6da76929eb0e65aeae5d61f7ea291dc17298a59e7b03137e13a6662c  install.sh' | sha256sum -c - && sh install.sh)
 ```
 
 ### Manual installation
@@ -31,8 +31,8 @@ The command below downloads the immutable installer revision and runs it only af
 Use a fresh directory to download, verify and inspect the same immutable installer before execution. The commands are intended to be run in order.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/RealBrubru/piporouter/60dd56d86026f59825e6d1d64201021c2ac72c79/install.sh -o install.sh
-echo '6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502  install.sh' | sha256sum -c - || exit 1
+curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.4/install.sh -o install.sh
+echo 'db98f51f6da76929eb0e65aeae5d61f7ea291dc17298a59e7b03137e13a6662c  install.sh' | sha256sum -c - || exit 1
 less install.sh
 sh install.sh
 ```
@@ -92,7 +92,7 @@ The build pulls pinned public Docker images and integrity-locked packages from t
 
 The [Dockerfile](Dockerfile.preview) pins the Node.js 22 builder and runtime image indexes. BuildKit selects the corresponding immutable platform manifests. Debian package hashes are pinned separately in the [AMD64 manifest](scripts/developer-preview/bookworm-amd64.sha256) and [ARM64 manifest](scripts/developer-preview/bookworm-arm64.sha256). The npm lockfile pins native optional packages for both glibc platforms, including Next.js SWC, Sharp, libvips, and wreq-js. The build compiles and loads better-sqlite3 inside the selected platform image.
 
-The supported inference path is OpenAI direct text Chat Completions. The preview image omits the inherited CLI, FFmpeg and downloaded browser binaries. Workflows that require those components are outside this preview. Upstream updates and Cloudflare Tunnel stay unavailable. The existing `Dockerfile` is retained for legacy workflows. The Compose guide uses `Dockerfile.preview` only.
+The supported inference path is OpenAI direct text Chat Completions. [Protected Gateway](docs/fork/PROTECTED-GATEWAY.md) is experimental and disabled by default. Its provision and recovery commands ship with the image under `/app/scripts`. Keep the dedicated protected SQLite store separate from the ordinary Compose volume. The preview image omits the inherited CLI, FFmpeg and downloaded browser binaries. Workflows that require those components are outside this preview. Upstream updates and Cloudflare Tunnel stay unavailable. The existing `Dockerfile` is retained for legacy workflows. The Compose guide uses `Dockerfile.preview` only.
 
 See [scope and readiness](docs/fork/DEVELOPER-PREVIEW.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
 

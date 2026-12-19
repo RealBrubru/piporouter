@@ -129,3 +129,5 @@ Propostas futuras para o [PipoRouter](PROJECT.md#direção-para-um-projeto-indep
 - Set rollback retention before retiring stopped containers. Check every reference to the development volume and keep the current rollback and private backups.
 - Move active preview dependencies out of temporary directories during a separately planned maintenance window. Confirm relay and mount dependencies before replacing either path.
 - Remove obsolete project networks, relays and build artifacts only after verifying ownership and consumer references. Keep the private inventory and evidence for review.
+
+- **Model lifecycle management.** Track source and effective date for model deprecation, provider shutdown dates and recommended successors. Keep model identity, pricing and quota evidence historical; require explicit policy review before substituting a retired model.

@@ -2,7 +2,7 @@
 set -eu
 repo=$(git rev-parse --show-toplevel)
 cd "$repo"
-artifact=website/public/releases/0.1.0-preview.3/install-native.sh
+artifact=website/public/releases/${PREVIEW_RELEASE:-0.1.0-preview.3}/install-native.sh
 revision=$(sed -n 's/^release_revision=//p' "$artifact")
 work=$(mktemp -d)
 trap 'unlink "$work/regenerated"; unlink "$work/copy"; rmdir "$work"' 0

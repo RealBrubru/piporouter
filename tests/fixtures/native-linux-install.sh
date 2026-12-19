@@ -5,7 +5,7 @@ service=piporouter-native.service
 config=/etc/piporouter-native
 data=/var/lib/piporouter-native-ci
 port=24284
-installer=website/public/releases/0.1.0-preview.3/install-native.sh
+installer=website/public/releases/${PREVIEW_RELEASE:-0.1.0-preview.3}/install-native.sh
 revision=$(sed -n 's/^release_revision=//p' "$installer")
 
 trap 'sudo systemctl stop "$service" >/dev/null 2>&1 || true' EXIT
@@ -21,8 +21,11 @@ test "$(sudo stat -c '%a:%U' "$config/runtime.env")" = 600:root
 test "$(sudo stat -c '%a:%U' "$data")" = 700:piporouter-native
 test "$(ss -H -ltn "sport = :$port" | awk '{print $4}')" = "127.0.0.1:$port"
 
+if [ "${PREVIEW_RELEASE:-}" = 0.1.0-preview.4 ]; then
+    (cd /opt/piporouter-native/app && sudo -u piporouter-native env PATH=/opt/piporouter-native/bin:/usr/bin:/bin sh -s)         < tests/fixtures/protected-gateway-package.sh
+fi
 fixture=tests/fixtures/developer-preview-native.py
-sudo python3 "$fixture" "$config" "$port" initial
+sudo env PREVIEW_RELEASE="${PREVIEW_RELEASE:-}" python3 "$fixture" "$config" "$port" initial
 if sudo env PIPOROUTER_NATIVE_PORT=24285 sh "$installer"; then
     echo 'An existing native installation was overwritten.' >&2
     exit 1
@@ -32,7 +35,7 @@ for check in $(seq 1 40); do
     if curl --noproxy '*' -fsS --max-time 1 "http://127.0.0.1:$port/api/health" >/dev/null 2>&1; then break; fi
     sleep 1
 done
-sudo python3 "$fixture" "$config" "$port" restarted
+sudo env PREVIEW_RELEASE="${PREVIEW_RELEASE:-}" python3 "$fixture" "$config" "$port" restarted
 sudo -u piporouter-native /opt/piporouter-native/bin/node - "$data/db/data.sqlite" <<'NODE'
 const assert = require("node:assert/strict");
 const Database = require("/opt/piporouter-native/app/node_modules/better-sqlite3");

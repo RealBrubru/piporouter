@@ -2,23 +2,21 @@
 
 The official domain, [piporouter.com](https://piporouter.com), went live on December 7, 2026.
 
-Serve only the contents of `public/`. The English page is at `/` and Brazilian Portuguese is at `/pt-br/`. The site uses local HTML, CSS and the project mark. It needs a static file server with no application upstream.
+Serve only the contents of `public/`. The English page is at `/` and Brazilian Portuguese is at `/pt-br/`. The site uses static HTML, CSS and the project mark with no application upstream. The public routes `/docs` and `/github` redirect to the official documentation and repository.
 
-The public routes `/docs` and `/github` redirect to the official documentation and repository. Serve the Quick Install dispatcher at the exact `/install.sh` route from `public/install.sh`. It selects Docker preview.2 by default and Native Linux preview.3 with `--native`. Serve the installer and checksum as plain text. Keep all versioned installer bytes stable.
+Serve the Quick Install dispatcher at `/install.sh`. The default selects Docker Compose; `--native` selects Native Linux. Both preview.4 installers pin application checkpoint `773d798da90c518c1d8c37b17dc3cad047246049`. The dispatcher verifies the complete installer bytes before execution. Verified Install uses the separately documented SHA-256 and permits inspection before execution.
 
-The preview.1 and preview.2 versioned Docker installers and checksums remain available.
+| Preview.4 asset | SHA-256 |
+| --- | --- |
+| `/releases/0.1.0-preview.4/install.sh` | `db98f51f6da76929eb0e65aeae5d61f7ea291dc17298a59e7b03137e13a6662c` |
+| `/releases/0.1.0-preview.4/install-native.sh` | `37de336a7dbb30b4152840c362c5d99c1e17dc0b5f72ad84fc61224861b17c22` |
 
-## Provenance
+Serve installers and the adjacent `.sha256` files as plain text, without transformations or an HTML fallback. Keep all older versioned paths and bytes stable. The Docker installer copies the tracked root installer; the Native Linux installer is generated with `scripts/developer-preview/render-native-installer.sh` from the pinned application checkpoint.
 
-- The English and Portuguese HTML and the CSS were prepared for the project site.
-- The mark comes from the project's tracked `public/favicon.svg`.
-- The installer is an exact copy of [install.sh at 60dd56d](https://github.com/RealBrubru/piporouter/blob/60dd56d86026f59825e6d1d64201021c2ac72c79/install.sh). It pins application checkpoint `33cd0deaee57ddce38d4dd6cb4200dedf20c0bb7`.
-- The installer SHA-256 is `6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502`. The versioned checksum file states the same value. Verified Install checks this pinned checksum before invoking the shell. Quick Install runs the dispatcher from the project domain and verifies the full versioned script against its embedded SHA-256 before execution.
-
-From this directory, check every public asset before staging:
+From this directory, verify the public tree before publication:
 
 ```sh
 (cd public && sha256sum -c ../PUBLIC-ASSETS.sha256)
 ```
 
-Native preview.3 uses `/releases/0.1.0-preview.3/install-native.sh` and its `.sha256` file. At publication, expose the two exact routes as plain text with no transformation or HTML fallback. Verify both downloads anonymously against the manifest. Preserve existing versioned files and the default Docker payload. The application pin, static verification and public commands are documented in [Native Linux](../NATIVE-LINUX.md).
+See [Docker](../DOCKER.md) and [Native Linux](../NATIVE-LINUX.md) for the public install commands.

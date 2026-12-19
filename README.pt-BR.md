@@ -34,11 +34,11 @@ Os recursos de IA se espalham por provedores, assinaturas, créditos e franquias
 
 ## Instalação rápida em Linux AMD64 ou ARM64
 
-Docker Compose é o padrão. O [instalador opcional Native Linux 0.1.0-preview.3](NATIVE-LINUX.md) roda diretamente sob systemd.
+Docker Compose é o padrão. O [instalador opcional Native Linux 0.1.0-preview.4](NATIVE-LINUX.md) roda diretamente sob systemd.
 
 Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell POSIX, curl e utilitários Linux incluindo `ss`.
 
-> O Quick Install seleciona Docker Compose `0.1.0-preview.2` por padrão. O build e a instalação Docker passaram em runners Linux AMD64 e ARM64 nativos.
+> O Quick Install seleciona Docker Compose `0.1.0-preview.4` por padrão. O build e a instalação Docker passaram em runners Linux AMD64 e ARM64 nativos.
 
 ### Quick Install · Instalação rápida
 
@@ -46,7 +46,7 @@ Instale Git, Docker Engine com acesso ao socket local, Buildx, Compose v2, shell
 curl -fsSL https://piporouter.com/install.sh | sh
 ```
 
-**Native Linux · 0.1.0-preview.3**
+**Native Linux · 0.1.0-preview.4**
 
 ```sh
 curl -fsSL https://piporouter.com/install.sh | sh -s -- --native
@@ -56,17 +56,21 @@ O Quick Install executa o dispatcher recebido do domínio do projeto. O dispatch
 
 ### Verified Install · Instalação verificada
 
-Siga as [instruções de download verificado e instalação manual](DOCKER.md#verified-install). Para instalar de um checkout com o instalador revisado em `60dd56d`, execute:
+Siga as [instruções de download verificado e instalação manual](DOCKER.md#verified-install). Para instalar de um checkout com o instalador revisado da preview.4, execute:
 
 ```sh
-echo '6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
+echo 'db98f51f6da76929eb0e65aeae5d61f7ea291dc17298a59e7b03137e13a6662c  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
 ```
 
 Abra `http://127.0.0.1:20128`. Consulte `INITIAL_PASSWORD` em privado no arquivo `~/.local/share/piporouter-preview/runtime.env`. O instalador gera segredos independentes para login e sessão. O SQLite persiste no volume do projeto. O registro de conteúdo começa desativado. Use o script `manage` da instalação com `ps`, `stop`, `start` ou `restart`. Consulte o [guia Docker](DOCKER.md) para download verificado, porta personalizada, backup, atualização manual e rollback.
 
+## Prévia integrada
+
+Docker e Native Linux usam o mesmo checkpoint. Esta versão inclui as imagens comunitárias de provedores, Model Catalog & Pricing, Resource Economics, Smart Router, Quota Guard e Budget Manager. Os pilotos isolados de Quota Guard, Smart Router e Budget Manager registraram chamadas reais limitadas à OpenAI. O Protected Gateway é experimental, desabilitado por padrão e homologado no gateway com loopback. Os ledgers controlam compromissos locais segundo a configuração. A cobrança final do provedor pode divergir. Consulte o [escopo operacional](docs/fork/PROTECTED-GATEWAY.md) e as [evidências dos pilotos](docs/fork/PROTECTED-EXECUTION-PILOTS.md).
+
 ## Segurança e contribuições
 
-A versão do preview é **0.1.0-preview.2**. As telas administrativas exigem login. O Attempt Registry registra metadados operacionais e tem cobertura parcial. Os dados do provedor podem chegar com atraso. Atualizações automáticas e o Cloudflare Tunnel herdado estão desativados. Consulte o [roadmap](docs/fork/ROADMAP.md).
+A versão do preview é **0.1.0-preview.4**. As telas administrativas exigem login. O Attempt Registry registra metadados operacionais e tem cobertura parcial. Os dados do provedor podem chegar com atraso. Atualizações automáticas e o Cloudflare Tunnel herdado estão desativados. Consulte o [roadmap](docs/fork/ROADMAP.md).
 
 Para reportar problemas, informe o commit, a plataforma e uma reprodução sintética. Para vulnerabilidades, use **Report a vulnerability** em privado no GitHub quando disponível, ou solicite ao mantenedor um contato privado sem divulgar detalhes. Preserve segredos, dados privados e logs operacionais fora das issues e contribuições. Consulte o [guia de contribuição](docs/fork/README.md).
 

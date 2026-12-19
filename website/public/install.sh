@@ -6,19 +6,19 @@ die() { printf 'PipoRouter: %s\n' "$*" >&2; exit 1; }
 
 usage() {
     printf '%s\n' 'Usage: sh -s -- [--native | --help]' \
-        'No arguments: install Docker Compose 0.1.0-preview.2.' \
-        '--native: install Native Linux 0.1.0-preview.3.'
+        'No arguments: install Docker Compose 0.1.0-preview.4.' \
+        '--native: install Native Linux 0.1.0-preview.4.'
 }
 
 main() {
     case "$#:${1:-}" in
         0:)
-            release=releases/0.1.0-preview.2/install.sh
-            digest=6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502
+            release=releases/0.1.0-preview.4/install.sh
+            digest=db98f51f6da76929eb0e65aeae5d61f7ea291dc17298a59e7b03137e13a6662c
             ;;
         1:--native)
-            release=releases/0.1.0-preview.3/install-native.sh
-            digest=1d711b60e2e1c70d6cd83b036375b56af053a4ec4f893bc4f19bdc52782c34d7
+            release=releases/0.1.0-preview.4/install-native.sh
+            digest=37de336a7dbb30b4152840c362c5d99c1e17dc0b5f72ad84fc61224861b17c22
             ;;
         1:--help) usage; return ;;
         *) usage >&2; printf '%s\n' 'PipoRouter: invalid arguments.' >&2; exit 2 ;;

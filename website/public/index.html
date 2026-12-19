@@ -25,7 +25,7 @@
   <main class="shell" id="main">
     <section class="hero">
       <div>
-        <p class="edition">Developer Preview <span>Native Linux 0.1.0-preview.3</span> <span>Docker 0.1.0-preview.2</span></p>
+        <p class="edition">Developer Preview <span>0.1.0-preview.4 · Docker + Native Linux</span></p>
         <h1>Open Source AI<br>Infrastructure<span>.</span></h1>
         <p class="slogan">Your AI. Your resources. Your rules.</p>
         <p class="lead">Run an AI gateway on your own infrastructure. Start with direct OpenAI access, inspect usage and quotas, and explore budget and routing policies locally.</p>
@@ -56,36 +56,37 @@
       <h2>Install on Linux AMD64 or ARM64</h2>
       <p class="lead">Both options listen on loopback by default.</p>
       <div class="install-panel" id="install-docker">
-        <h3>Docker Compose · 0.1.0-preview.2</h3>
+        <p>Docker and Native Linux use the same application checkpoint. Protected Gateway remains experimental and disabled by default. Quota Guard and Budget Manager control local commitments. Final billing may differ.</p>
+        <h3>Docker Compose · 0.1.0-preview.4</h3>
         <p>Requires Git, Docker Engine, Buildx and Compose v2.</p>
         <pre tabindex="0"><code>curl -fsSL https://piporouter.com/install.sh | sh</code></pre>
         <p>Quick Install runs the dispatcher received from the project domain. The dispatcher downloads the complete versioned installer and checks its pinned SHA-256 before execution. Verified Install uses a checksum obtained independently from the reviewed documentation and lets you inspect the installer before running it.</p>
         <details>
           <summary>Verified Install</summary>
           <pre tabindex="0"><code>(d=$(mktemp -d) &amp;&amp; cd &quot;$d&quot; &amp;&amp;
-  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.2/install.sh -o install.sh &amp;&amp;
-  printf &#x27;%s  install.sh\n&#x27; &#x27;6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502&#x27; | sha256sum -c - &amp;&amp;
+  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.4/install.sh -o install.sh &amp;&amp;
+  printf &#x27;%s  install.sh\n&#x27; &#x27;db98f51f6da76929eb0e65aeae5d61f7ea291dc17298a59e7b03137e13a6662c&#x27; | sha256sum -c - &amp;&amp;
   sh install.sh)</code></pre>
         </details>
         <details>
           <summary>Manual installation</summary>
           <pre tabindex="0"><code>mkdir piporouter-install-review &amp;&amp;
 cd piporouter-install-review &amp;&amp;
-curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.2/install.sh &amp;&amp;
-curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.2/install.sh.sha256 &amp;&amp;
+curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.4/install.sh &amp;&amp;
+curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.4/install.sh.sha256 &amp;&amp;
 sha256sum -c install.sh.sha256</code></pre>
           <p>After verifying the checksum, inspect the script, then run it when ready.</p>
           <pre tabindex="0"><code>less install.sh
 sh install.sh</code></pre>
         </details>
         <div class="downloads">
-          <a href="/releases/0.1.0-preview.2/install.sh">Versioned installer</a>
-          <a href="/releases/0.1.0-preview.2/install.sh.sha256">SHA-256 file</a>
+          <a href="/releases/0.1.0-preview.4/install.sh">Versioned installer</a>
+          <a href="/releases/0.1.0-preview.4/install.sh.sha256">SHA-256 file</a>
           <a href="https://github.com/RealBrubru/piporouter/blob/master/DOCKER.md">Docker installation guide</a>
         </div>
       </div>
       <div class="install-panel" id="install-native">
-        <h3>Native Linux · 0.1.0-preview.3</h3>
+        <h3>Native Linux · 0.1.0-preview.4</h3>
         <p>Native Linux requires systemd, Git and a build toolchain. Tested on Ubuntu 24.04. See the guide for prerequisites and Debian 12 compatibility.</p>
         <pre tabindex="0"><code>curl -fsSL https://piporouter.com/install.sh | sh -s -- --native</code></pre>
         <p>If sudo needs a password, run from a terminal.</p>
@@ -96,14 +97,14 @@ sh install.sh</code></pre>
   umask 077
   install_dir=$(mktemp -d)
   cd &quot;$install_dir&quot;
-  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.3/install-native.sh -o install-native.sh
-  printf &#x27;%s\n&#x27; &#x27;1d711b60e2e1c70d6cd83b036375b56af053a4ec4f893bc4f19bdc52782c34d7  install-native.sh&#x27; | sha256sum -c -
+  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.4/install-native.sh -o install-native.sh
+  printf &#x27;%s\n&#x27; &#x27;37de336a7dbb30b4152840c362c5d99c1e17dc0b5f72ad84fc61224861b17c22  install-native.sh&#x27; | sha256sum -c -
   sudo sh ./install-native.sh
 )</code></pre>
         </details>
         <div class="downloads">
-          <a href="/releases/0.1.0-preview.3/install-native.sh">Versioned installer</a>
-          <a href="/releases/0.1.0-preview.3/install-native.sh.sha256">SHA-256 file</a>
+          <a href="/releases/0.1.0-preview.4/install-native.sh">Versioned installer</a>
+          <a href="/releases/0.1.0-preview.4/install-native.sh.sha256">SHA-256 file</a>
           <a href="https://github.com/RealBrubru/piporouter/blob/master/NATIVE-LINUX.md">Native Linux installation guide</a>
         </div>
       </div>
