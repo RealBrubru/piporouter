@@ -18,7 +18,7 @@ export function readFallbackPredecessor(db, requestId, connectionId, epochId) {
 }
 
 /** Explicitly constructed by the isolated CLI. Only native Quota Guard can execute here. */
-export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOrder, ...guard }) {
+export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOrder, isGatewayCurrent = () => true, ...guard }) {
   if (typeof expectedKeyId !== "string" || !expectedKeyId) throw new TypeError("Pilot key identity is required");
   const fleet = guard.connectionIds != null ? new Set(guard.connectionIds) : null;
   const fixedOrder = priorityOrder == null ? null : [...priorityOrder];
@@ -72,7 +72,7 @@ export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOr
           try {
             // The barrier calls this inside the transaction that marks dispatch possible.
             const current = readSmartRouterPreferences(guard.db);
-            return current.revision === preferences.revision && current.allowColdStart === preferences.allowColdStart &&
+            return isGatewayCurrent() && current.revision === preferences.revision && current.allowColdStart === preferences.allowColdStart &&
               selection.isCurrent(body);
           } catch {
             return false;

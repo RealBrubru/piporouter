@@ -4,7 +4,7 @@ import { PRAGMA_SQL } from "../schema.js";
 // Periodic checkpoint to keep WAL file small (avoid huge -wal/-shm growth)
 const CHECKPOINT_INTERVAL_MS = 60 * 1000;
 
-export function createBetterSqliteAdapter(filePath) {
+export function createBetterSqliteAdapter(filePath, { manageSignals = true } = {}) {
   const db = new Database(filePath);
   db.exec(PRAGMA_SQL);
   // Schema is created/synced by migrate.js after adapter init
@@ -39,8 +39,10 @@ export function createBetterSqliteAdapter(filePath) {
   // Ensure WAL is flushed and -wal/-shm files removed on shutdown
   function onSignal() { gracefulClose(); process.exit(0); }
   process.once("beforeExit", gracefulClose);
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  if (manageSignals) {
+    process.once("SIGINT", onSignal);
+    process.once("SIGTERM", onSignal);
+  }
 
   return {
     driver: "better-sqlite3",

@@ -77,7 +77,7 @@ export function readGuardProtectedCoverage(db, { scope, window, at, epochId, own
       !budget.connectionIds.length || budget.connectionIds.length + fleet.length > 8 ||
       typeof budget.model !== "string" || budget.connectionIds.some(id => !UUID.test(id) || fleet.includes(id)) ||
       new Set(budget.connectionIds).size !== budget.connectionIds.length)) return denied("admission_inventory_changed");
-  if (fleet !== undefined && (!Array.isArray(fleet) || fleet.length < (budget ? 1 : 2) || fleet.length > 8 ||
+  if (fleet !== undefined && (!Array.isArray(fleet) || fleet.length < 1 || fleet.length > 8 ||
       fleet.some(id => !UUID.test(id)) || new Set(fleet).size !== fleet.length)) return denied("admission_inventory_changed");
   const inventory = readGuardCoverageInventory(db, scope.organizationId, at, fleet, budget);
   if (!inventory || inventory.revision !== receipt.inventoryRevision) return denied("admission_inventory_changed");

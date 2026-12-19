@@ -1,0 +1,30 @@
+# Protected Gateway Integration v1
+
+An opt-in local key can use the ordinary gateway's `POST /v1/chat/completions` endpoint with an existing certified execution path. There is one protected key, canonical OpenAI model and protected SQLite store per gateway instance in v1. Ordinary keys still use the existing gateway. Protected keys use the reserved `pr-protected-` namespace followed by 64 lowercase hexadecimal digits and live only in the dedicated store. A request presenting a protected key stays on the protected side even when the owner is disabled, unavailable or denies admission. Other routes and authentication carriers are refused, including Responses, SSE, Ollama, Gemini and query keys. Mode initialization failures keep protected keys closed. If a configured protected inventory cannot be read, conventional connection lookup also fails closed because credential separation cannot be checked. Rewrites of the same Chat Completions endpoint are supported.
+
+## Provisioning and startup
+
+1. Use a fresh private directory owned by the gateway process. Select **Quota Guard** (`quota_guard`), **Budget Manager** (`budget_manager`) or **Unified Resource Routing** (`unified`). Use the existing [Guard](SMART-ROUTER-EXECUTION.md), [Budget](BUDGET-MANAGER-EXECUTION.md) or [unified](UNIFIED-RESOURCE-ROUTING.md) provisioning input and accepted versioned consent. Generate the new local key offline and set `localApiKey` to `pr-protected-` plus 32 random bytes encoded in lowercase hex. For Guard, use `quota-guard-pilot.mjs init ... --smart-router-multi`, which accepts a single Guard connection for a gateway key. For mixed mode, use `init ... --unified`. The Budget initialization command is unchanged. Use the CLIs for offline provisioning only.
+2. Keep the protected directory, database, marker and Budget proof key private. Mount it separately from conventional `DATA_DIR`. Keep dedicated credentials exclusive to the protected store. The gateway checks for credential overlap before activation and at the barrier, and conventional selection and final Chat Completions authorization screen against those credentials. Administrative and external use of the same accounts remains outside the local ledger; preserve the existing exclusivity and coverage assumptions.
+3. Set `PIPOROUTER_PROTECTED_GATEWAY_DIR` to the protected directory's absolute path, `PIPOROUTER_PROTECTED_GATEWAY_MODE` to its provisioned mode, and `NEXT_MANUAL_SIG_HANDLE=1`. Start one Linux Node 22 gateway process with its supported Next.js production entry point. No separate pilot listener or per-call CLI is needed. Keep ordinary deployment controls, including loopback binding and a restricted provider egress path. Start disabled by omitting the directory.
+4. Check `X-PipoRouter-Protected-Mode` and the sanitized error code for a refusal. The client-facing header names the configured route mode, while the Attempt Registry and the appropriate ledger identify the actual financial modality. Strict zero-additional-charge requirements cannot use these estimated modes. Quota Only and other providers remain outside this scope.
+
+The gateway takes the existing exclusive owner lock and uses one protected runtime. Quota Guard and mixed mode require staging before the next UTC day. Requests stay closed before that window opens and after it expires. A clean stop and restart before the sealed window may restage only if the prior epoch closed cleanly without a barrier and never entered the window. A process restart after the window opened requires a fresh future UTC admission. There is no automatic rollover. Budget-only mode revalidates its own calendar, capacity, credential, policy and tariff on each reserve and barrier.
+
+## Shutdown, recovery and accounting
+
+Use `SIGTERM` or `SIGINT` with a service stop allowance of at least 60 seconds. The process closes protected ingress, drains in-flight work, closes its coverage epoch and releases its lock. Never run a pilot CLI listener against the same store. A crash leaves a lock and can leave an open epoch. Startup refuses to resume it.
+
+For crash recovery, stop the gateway and verify that all owners and relays for the store have stopped. Back up SQLite with its WAL and preserve the lock as evidence outside its original path, then run the offline recovery utility against the same private directory:
+
+```sh
+node scripts/protected-gateway-recovery.mjs "$protected_dir" --confirmed-owner-stopped
+```
+
+The utility claims the existing lock, records owner-exit evidence through Attempt Registry and releases only certified reservations proven not sent. Possible sends remain uncertain and retain exposure. Guard admission and Budget capacity continue applying their existing rules. Provider errors, ambiguous usage, lost responses and revoked consent do not qualify for conventional fallback. Within Unified Resource Routing the existing explicit pre-barrier transition is the only cross-mode fallback. Revocation is recorded with the checked policy or binding and is revalidated at the barrier.
+
+The protected response uses the existing native single-send transport. It has its own coverage and ledger diagnostics, with no merge into conventional Usage & Analytics. Cost measured at a tariff remains separate from reported provider billing.
+
+## Homologation scope
+
+The real isolated pilots are documented in [Pilot Results](PROTECTED-EXECUTION-PILOTS.md). Gateway integration was validated with disposable SQLite and loopback transport. No live calls or operational upgrades were performed for this increment.

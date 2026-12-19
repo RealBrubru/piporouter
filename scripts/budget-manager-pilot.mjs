@@ -1,3 +1,4 @@
+import { validProtectedGatewayKey } from "../src/lib/routing/protectedGatewayKey.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -44,7 +45,7 @@ async function main() {
     const { model, localApiKey, policy, tariff, connections, strategy = "lowest_estimated_cost", allowColdStart = false } = await stdin();
     const { BUDGET_EXECUTION_RISK_VERSION } = await import("../src/lib/budget/budgetExecutionConstants.js");
     if (typeof model !== "string" || !/^[a-z0-9][a-z0-9_.:-]{0,100}$/.test(model) ||
-        typeof localApiKey !== "string" || !/^[a-f0-9]{64}$/.test(localApiKey) ||
+        typeof localApiKey !== "string" || (!/^[a-f0-9]{64}$/.test(localApiKey) && !validProtectedGatewayKey(localApiKey)) ||
         typeof allowColdStart !== "boolean" || policy?.zeroAdditionalChargesRequired !== false ||
         !Array.isArray(connections) || !connections.length || connections.length > 8 ||
         connections.some(item => !item || typeof item.providerApiKey !== "string" || !item.providerApiKey.trim() ||

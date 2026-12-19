@@ -39,7 +39,7 @@ export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, i
 
 /** Isolated USD Budget Manager. Both quota routing and alternate sends are outside this listener. */
 export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, connectionIds, model, now = Date.now,
-  timeoutMs, loopbackOrigin }) {
+  timeoutMs, loopbackOrigin, isGatewayCurrent = () => true }) {
   const ids = new Set(connectionIds);
   if (!expectedKeyId || !ids.size || ids.size > 8 || ids.size !== connectionIds.length ||
       connectionIds.some(id => !validId(id))) throw new TypeError("Invalid Budget Manager execution inventory");
@@ -84,7 +84,7 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     return engine.handle(id, request, body => {
       try {
         const current = readSmartRouterPreferences(db);
-        return !closing && engine.isCurrent() && inventory() &&
+        return !closing && isGatewayCurrent() && engine.isCurrent() && inventory() &&
           current.revision === preferences.revision && selection.isCurrent(body);
       } catch {
         return false;

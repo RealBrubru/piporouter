@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createBudgetExecutionBindings } from "@/lib/budget/budgetSimulationBindings.js";
 import { BUDGET_EXECUTION_RISK_VERSION } from "@/lib/budget/budgetExecutionConstants.js";
 import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
+import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
 import { createUnifiedResourceRouting } from "@/lib/routing/unifiedResourceRouting.js";
 import { MIGRATIONS } from "@/lib/db/migrations/index.js";
 import { createAttemptRegistryRepository } from "@/lib/db/repos/attemptRegistryRepo.js";
@@ -504,7 +505,7 @@ const budgetProofKey = Buffer.alloc(32, 11);
 function mixedBindings() { return createBudgetExecutionBindings(db, { proofKey: budgetProofKey, now }); }
 
 async function stageMixed({ allowBudgetTransition, cap = "1000", monthlyLimit = "1000000", strict = false,
-  shared = false, strategy = "quota_first", allowMonetarySpend = true, coldStart = true, missingIssuance = false } = {}) {
+  shared = false, strategy = "quota_first", allowMonetarySpend = true, coldStart = true, missingIssuance = false, gateway = false } = {}) {
   if (cap !== "1000") accept({ ...settings, localCap: cap });
   const quota = createQuotaRepository(db, { now });
   const ledger = createBudgetReservationRepository(db, { now });
@@ -530,11 +531,20 @@ async function stageMixed({ allowBudgetTransition, cap = "1000", monthlyLimit = 
   }
   writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), allowedModes: ["quota_guard", "budget_manager"],
     priorityOrder: [other, chosen], strategy, allowMonetarySpend, allowColdStart: coldStart, zeroAdditionalChargesRequired: strict });
-  router = createUnifiedResourceRouting({ db, expectedKeyId: "pilot", guardConnectionIds: [chosen], budgetConnectionIds: [other],
-    model, profile, budgetProofKey, allowBudgetTransition, now, timeoutMs: 300, loopbackOrigin: "http://127.0.0.1:" + upstream.address().port });
+  const loopbackOrigin = "http://127.0.0.1:" + upstream.address().port;
+  if (gateway) {
+    db.run("UPDATE apiKeys SET key=? WHERE id='pilot'", [gatewayToken]);
+    db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot','routerFleet',?)", [JSON.stringify({ profile,
+      connectionIds: [chosen], budgetConnectionIds: [other], allowBudgetTransition })]);
+    router = await createProtectedGateway({ db, conventionalDb: { all: () => [] }, mode: "unified", expectedKeyId: "pilot",
+      budgetProofKey, now, timeoutMs: 300, loopbackOrigin });
+  } else {
+    router = createUnifiedResourceRouting({ db, expectedKeyId: "pilot", guardConnectionIds: [chosen], budgetConnectionIds: [other],
+      model, profile, budgetProofKey, allowBudgetTransition, now, timeoutMs: 300, loopbackOrigin });
+    await router.stage(start);
+  }
   ingress = createGuardPilotListener(router, profile);
   await listen(ingress);
-  await router.stage(start);
   clock = start + 1;
 }
 
@@ -655,4 +665,44 @@ it("blocks both tiers if the shared owner loses certified Guard coverage", async
   expect((await invoke()).status).toBe(503);
   expect(wireKeys()).toEqual([]);
   expect(budgetRows()).toEqual([]);
+});
+
+const gatewayToken = "pr-protected-" + "b".repeat(64);
+it("uses unified gateway mode with a Guard-to-Budget no-send transition", async () => {
+  await stageMixed({ allowBudgetTransition: true, gateway: true });
+  changeBeforeBarrier(() => db.run("UPDATE quotaGuardPolicies SET acceptance=NULL WHERE organizationId=?", [resource.organizationId]));
+  expect((await invoke({ key: gatewayToken })).status).toBe(200);
+  expect(wireKeys()).toEqual([budgetKey]);
+  expect(decisions()).toMatchObject([{ commitment: "released", dispatchAt: null }]);
+  expect(budgetRows()).toMatchObject([{ state: "measured" }]);
+});
+
+it("serves Guard gateway mode only within its admitted UTC window and supports a clean pre-window restart", async () => {
+  const quota = createQuotaRepository(db, { now });
+  expect(quota.getOrganization(resource.organizationId)).toBeTruthy();
+  recordOpenAiGuardIssuance(db, { connectionId: chosen, projectId: "fixture-project", at: now(), apiKey: {
+    id: "fixture-tracking", object: "organization.project.service_account.api_key",
+    value: "fixture-own-transport-credential", created_at: start / 1000 - 10,
+  } });
+  db.run("UPDATE apiKeys SET key=? WHERE id='pilot'", [gatewayToken]);
+  db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot','routerFleet',?)",
+    [JSON.stringify({ profile, connectionIds: [chosen] })]);
+  expect(writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), allowedModes: ["quota_guard"], allowMonetarySpend: true,
+    allowColdStart: true })).toBeTruthy();
+  const mount = () => createProtectedGateway({ db, conventionalDb: { all: () => [] }, mode: "quota_guard", expectedKeyId: "pilot",
+    now, timeoutMs: 300, loopbackOrigin: "http://127.0.0.1:" + upstream.address().port });
+  const request = () => new Request("http://127.0.0.1/api/v1/chat/completions", { method: "POST",
+    headers: { authorization: "Bearer " + gatewayToken, "content-type": "application/json" }, body: JSON.stringify(json) });
+  router = await mount();
+  expect((await router.handle(request())).status).toBe(503);
+  await router.close();
+  router = await mount();
+  clock = start + 1;
+  const response = await router.handle(request());
+  expect(response.status).toBe(200);
+  expect(response.headers.get("x-piporouter-protected-mode")).toBe("quota_guard");
+  expect(wireKeys()).toEqual([guardKey]);
+  clock = start + day;
+  expect((await router.handle(request())).status).toBe(503);
+  expect(wireKeys()).toEqual([guardKey]);
 });

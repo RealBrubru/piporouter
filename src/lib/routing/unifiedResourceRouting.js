@@ -13,7 +13,7 @@ const refuse = (status, code) => Response.json({ error: { code } }, { status });
 
 /** Explicit isolated owner. Its spending-transition setting is fixed at startup. */
 export function createUnifiedResourceRouting({ db, expectedKeyId, guardConnectionIds, budgetConnectionIds,
-  model, profile, budgetProofKey, allowBudgetTransition = false, now = Date.now, timeoutMs, loopbackOrigin }) {
+  model, profile, budgetProofKey, allowBudgetTransition = false, now = Date.now, timeoutMs, loopbackOrigin, isGatewayCurrent = () => true, resealBeforeWindow = false }) {
   const ids = [...guardConnectionIds, ...budgetConnectionIds];
   if (!expectedKeyId || !guardConnectionIds.length || !budgetConnectionIds.length || ids.length > 8 ||
       !ids.every(validId) || new Set(ids).size !== ids.length || typeof allowBudgetTransition !== "boolean") {
@@ -37,7 +37,7 @@ export function createUnifiedResourceRouting({ db, expectedKeyId, guardConnectio
   try {
     if (!inventory(now())) throw new Error("unified_inventory_unverified_or_shared");
     controller = createGuardAdmissionController({ db, model, profile, now, timeoutMs, loopbackOrigin, connectionIds: guards,
-      budget, sharedOwnerId: ownerId });
+      budget, sharedOwnerId: ownerId, resealBeforeWindow });
     adapter = createSmartRouterSnapshotAdapter(db, { now, guardController: controller, budgetExecutionProofKey: budgetProofKey });
     engine = openBudgetExecutionEpoch({ db, connectionIds: budget.connectionIds, model, proofKey: budgetProofKey,
       instanceId: ownerId, now, timeoutMs, loopbackOrigin });
@@ -78,7 +78,7 @@ export function createUnifiedResourceRouting({ db, expectedKeyId, guardConnectio
       readFallbackPredecessor(db, context.requestId, predecessorConnection, firstEpoch) === context.previousAttemptId;
     const isCurrent = () => {
       const at = now();
-      return window === admission && !closing && at >= admission.start && at < admission.end &&
+      return window === admission && !closing && isGatewayCurrent() && at >= admission.start && at < admission.end &&
         controller.hasCurrentEpoch() && engine.isCurrent() && inventory(at)?.revision === initialInventory.revision && hasNoSendPredecessor() &&
         readSmartRouterPreferences(db).revision === preferences.revision;
     };

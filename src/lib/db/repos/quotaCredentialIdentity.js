@@ -1,3 +1,4 @@
+import { externalGatewayCredentials } from "../../routing/protectedGatewayStore.js";
 import { parseJson } from "../helpers/jsonCol.js";
 import { BUDGET_EXECUTION_BINDINGS_SCOPE } from "../../budget/budgetExecutionConstants.js";
 
@@ -78,10 +79,11 @@ export function assertProtectedCredentialUnchanged(db, id, before, after) {
 }
 
 export function filterLegacyQuotaConnections(db, rows, protectedRows = protectedConnections(db)) {
-  if (!protectedRows.length) return rows;
+  const external = externalGatewayCredentials(db);
+  if (!protectedRows.length && !external?.size) return rows;
   const at = Date.now();
   const blockedIds = new Set(protectedRows.flatMap(row => [row.id, ...administrativeConflicts(db, row.id, at).map(other => other.id)]));
-  const secrets = new Set(protectedRows.flatMap(row => credentialFields(parseJson(row.data, {}))));
+  const secrets = new Set([...(external ?? []), ...protectedRows.flatMap(row => credentialFields(parseJson(row.data, {})))]);
   return rows.filter(row => !blockedIds.has(row.id) &&
     !credentialFields(parseJson(row.data, {})).some(value => secrets.has(value)));
 }
@@ -91,7 +93,8 @@ export function filterLegacyQuotaConnections(db, rows, protectedRows = protected
 export function assertLegacyQuotaDispatch(db, id, headers) {
   return (db.readTransaction ?? db.transaction)(() => {
     const protectedRows = protectedConnections(db);
-    if (!protectedRows.length) return;
+    const external = externalGatewayCredentials(db);
+    if (!protectedRows.length && !external?.size) return;
     const current = db.get("SELECT id, data, isActive FROM providerConnections WHERE id = ?", [id]);
     if (!current?.isActive || !filterLegacyQuotaConnections(db, [current], protectedRows).length) {
       throw new QuotaCredentialConflict();
@@ -100,7 +103,8 @@ export function assertLegacyQuotaDispatch(db, id, headers) {
     const headerValues = name => (outbound.get(name) ?? "").split(",").map(value => value.trim());
     const bearers = headerValues("authorization").map(value => value.match(/^Bearer[ \t]+(.+)$/i)?.[1]);
     const submitted = new Set([...bearers, ...headerValues("x-api-key"), ...headerValues("api-key")]);
-    if (protectedRows.some(row => credentialFields(parseJson(row.data, {})).some(value => submitted.has(value)))) {
+    if ((external && [...submitted].some(value => external.has(value))) ||
+        protectedRows.some(row => credentialFields(parseJson(row.data, {})).some(value => submitted.has(value)))) {
       throw new QuotaCredentialConflict();
     }
   });

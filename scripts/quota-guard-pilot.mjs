@@ -1,3 +1,4 @@
+import { validProtectedGatewayKey } from "../src/lib/routing/protectedGatewayKey.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, statSync, existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -62,8 +63,8 @@ async function main() {
       Number.isFinite(safetyMargin) && safetyMargin > 0 && safetyMargin < 1 &&
       acceptResidualRisk === true && acceptUnknownExternalUse === true;
     const { isOpenAiGuardProfile } = await import("../src/lib/quota/openAiGuardEstimate.js");
-    if (!isOpenAiGuardProfile(profile) || typeof localApiKey !== "string" || !/^[a-f0-9]{64}$/.test(localApiKey) ||
-        !Array.isArray(entries) || (multi && (entries.length < 2 || entries.length > 8)) ||
+    if (!isOpenAiGuardProfile(profile) || typeof localApiKey !== "string" || (!/^[a-f0-9]{64}$/.test(localApiKey) && !validProtectedGatewayKey(localApiKey)) ||
+        !Array.isArray(entries) || (multi && (entries.length < (validProtectedGatewayKey(localApiKey) ? 1 : 2) || entries.length > 8)) ||
         !entries.every(validConnection) ||
         new Set(entries.map(entry => entry.openAiOrganizationId)).size !== entries.length ||
         ((multi || unified) && !["priority_order", "quota_first", "lowest_estimated_cost"].includes(strategy)) ||
@@ -144,7 +145,7 @@ async function main() {
         const defaults = readSmartRouterPreferences(db);
         if (!writeSmartRouterPreferences(db, { ...defaults, strategy, priorityOrder: allIds,
           allowedModes: unified ? ["quota_guard", "budget_manager"] : ["quota_guard"], allowMonetarySpend: true,
-          allowColdStart: unified && input.allowColdStart === true })) throw new Error();
+          allowColdStart: (unified || validProtectedGatewayKey(localApiKey)) && input.allowColdStart === true })) throw new Error();
         db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot',?,?)", [fleetKey, JSON.stringify({ profile, connectionIds, ...(unified ? { budgetConnectionIds: budgetIds,
           allowBudgetTransition: budget.allowTransition === true } : {}) })]);
       }

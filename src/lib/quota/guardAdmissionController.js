@@ -24,9 +24,9 @@ const unavailable = reason => Response.json({ error: { code: reason } }, { statu
 
 /** One owner and one epoch for the isolated listener. Each account has its own receipt. */
 export function createGuardAdmissionController({ db, connectionId, connectionIds, model, profile,
-  now = Date.now, timeoutMs, loopbackOrigin, singleSubmission = false, sharedOwnerId, budget }) {
+  now = Date.now, timeoutMs, loopbackOrigin, singleSubmission = false, sharedOwnerId, budget, resealBeforeWindow = false }) {
   const fleet = connectionIds == null ? null : [...connectionIds];
-  if (fleet && (connectionId != null || fleet.length < (budget ? 1 : 2) || fleet.length > 8 ||
+  if (fleet && (connectionId != null || fleet.length < 1 || fleet.length > 8 ||
       fleet.some(id => !UUID.test(id)) || new Set(fleet).size !== fleet.length)) {
     throw new TypeError("Invalid isolated Guard inventory");
   }
@@ -116,10 +116,25 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
           const inventory = readGuardCoverageInventory(db, scope.organizationId, window.start, fleet, budget);
           if (inventory?.rows.length !== 1 || inventory.rows[0].id !== id ||
               currentInventory?.revision !== inventory.revision) throw new Error("admission_inventory_incompatible");
-          db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmission',?,?)",
-            [guardCoverageKey(scope, window.start), JSON.stringify({ kind: GUARD_ADMISSION_KIND, evidenceId: randomUUID(),
-              epochId, ownerId, sealedAt: at, inventoryRevision: inventory.revision, policyRevision: scope.policyRevision,
-              ...(fleet ? { connectionIds: fleet } : {}), ...(budget ? { budget } : {}) })]);
+          const key = guardCoverageKey(scope, window.start);
+          const value = JSON.stringify({ kind: GUARD_ADMISSION_KIND, evidenceId: randomUUID(),
+            epochId, ownerId, sealedAt: at, inventoryRevision: inventory.revision, policyRevision: scope.policyRevision,
+            ...(fleet ? { connectionIds: fleet } : {}), ...(budget ? { budget } : {}) });
+          const existing = resealBeforeWindow && db.get("SELECT value FROM kv WHERE scope='quotaGuardAdmission' AND key=?", [key]);
+          if (existing) {
+            // The old receipt was never active. Replacing an active or uncertain
+            // epoch would hide a coverage gap and is deliberately forbidden.
+            const prior = JSON.parse(existing.value);
+            const former = registry.readCoverage(prior.epochId);
+            if (!former || former.instanceId !== prior.ownerId || former.barrierCertified !== true || former.closedAt === null ||
+                former.closedAt >= window.start || former.gapAt !== null || former.ownerExitKnownAt !== null ||
+                db.get("SELECT 1 FROM inferenceAttempts WHERE epochId=? AND dispatchAt IS NOT NULL", [prior.epochId])) {
+              throw new Error("admission_receipt_already_issued");
+            }
+            db.run("UPDATE kv SET value=? WHERE scope='quotaGuardAdmission' AND key=?", [value, key]);
+          } else {
+            db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmission',?,?)", [key, value]);
+          }
           const handle = createOpenAiGuardNativePilot({ db, connectionId: id, model, profile, now, timeoutMs, loopbackOrigin,
             instanceId: ownerId, epochId, requireIssuance: true });
           members.set(id, { scope, handle });

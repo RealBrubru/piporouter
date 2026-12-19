@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,8 +12,22 @@ import { assertLegacyQuotaDispatch, filterLegacyQuotaConnections } from "@/lib/d
 import { MIGRATIONS } from "@/lib/db/migrations/index.js";
 import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
 import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
+import { POST } from "@/app/api/v1/chat/completions/route.js";
+import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
+import { recoverProtectedGateway } from "@/lib/routing/protectedGatewayRecovery.js";
 import { createBudgetManagerExecution } from "@/lib/routing/budgetManagerExecution.js";
 import { readSmartRouterPreferences, writeSmartRouterPreferences } from "@/lib/routing/smartRouterPreferences.js";
+
+const { conventional, protectedLookup } = vi.hoisted(() => ({
+  conventional: vi.fn(async () => Response.json({ conventional: true })),
+  protectedLookup: vi.fn(async () => null),
+}));
+vi.mock("@/sse/handlers/chat.js", () => ({ handleChat: conventional }));
+vi.mock("open-sse/translator/index.js", () => ({ initTranslators: async () => {} }));
+vi.mock("@/lib/routing/protectedGatewayRuntime.js", async importOriginal => {
+  const actual = await importOriginal();
+  return { ...actual, routeProtectedGatewayRequest: request => actual.routeProtectedGatewayRequest(request, protectedLookup) };
+});
 
 const ids = ["10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000002"];
 const scopeId = "fixture-budget";
@@ -118,6 +132,8 @@ beforeEach(async () => {
   runtime = undefined;
   respond = reply;
   calls = [];
+  conventional.mockClear();
+  protectedLookup.mockReset().mockResolvedValue(null);
   upstream = createServer((req, res) => {
     const chunks = [];
     req.on("data", chunk => chunks.push(chunk));
@@ -131,6 +147,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await runtime?.close();
   await new Promise(resolve => { upstream.close(resolve); upstream.closeAllConnections(); });
   db.close();
@@ -306,4 +323,182 @@ it("does not open the live transport on a database used for loopback", async () 
   expect(() => createBudgetManagerExecution({ db, proofKey, connectionIds: [ids[0]], model,
     expectedKeyId: "fixture-local", now })).toThrow("cannot mix live and loopback");
   expect(calls).toEqual([]);
+});
+
+const gatewayKey = "pr-protected-" + "a".repeat(64);
+const budgetToken = () => new Request("http://127.0.0.1/api/v1/chat/completions", { method: "POST",
+  headers: { "content-type": "application/json", authorization: "Bearer " + gatewayKey }, body: JSON.stringify(body) });
+
+async function mountGateway(conventionalDb = { all: () => [] }) {
+  const options = { db, conventionalDb, mode: "budget_manager", expectedKeyId: "fixture-local", budgetProofKey: proofKey,
+    now, timeoutMs: 150, loopbackOrigin: "http://127.0.0.1:" + upstream.address().port };
+  runtime = await createProtectedGateway(options);
+  protectedLookup.mockResolvedValue(runtime);
+}
+
+async function prepareGateway() {
+  prepare();
+  await runtime.close();
+  runtime = null;
+  db.run("UPDATE apiKeys SET key=? WHERE id='fixture-local'", [gatewayKey]);
+  db.run("INSERT INTO kv(scope,key,value) VALUES ('budgetExecutionPilot','listener',?)",
+    [JSON.stringify({ model, connectionIds: [ids[0]] })]);
+}
+
+it("dispatches the actual gateway POST handler over HTTP using the protected Budget ledger", async () => {
+  await prepareGateway();
+  await mountGateway();
+  const ingress = createServer(async (req, res) => {
+    const parts = [];
+    for await (const part of req) parts.push(part);
+    const result = await POST(new Request("http://127.0.0.1" + req.url, {
+      method: req.method, headers: req.headers, body: Buffer.concat(parts),
+    }));
+    res.writeHead(result.status, Object.fromEntries(result.headers));
+    res.end(Buffer.from(await result.arrayBuffer()));
+  });
+  await new Promise(resolve => ingress.listen(0, "127.0.0.1", resolve));
+  try {
+    const result = await new Promise((resolve, reject) => {
+      const req = httpRequest({ hostname: "127.0.0.1", port: ingress.address().port, path: "/api/v1/chat/completions", method: "POST",
+        headers: { authorization: "Bearer " + gatewayKey, "content-type": "application/json" } }, res => {
+        res.resume();
+        res.once("end", () => resolve(res));
+      });
+      req.on("error", reject);
+      req.end(JSON.stringify(body));
+    });
+    expect(result.statusCode).toBe(200);
+    expect(result.headers["x-piporouter-protected-mode"]).toBe("budget_manager");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].authorization).toBe("Bearer " + credential(0));
+    expect(commitments()).toMatchObject([{ state: "measured", measured: "3000" }]);
+    expect(conventional).not.toHaveBeenCalled();
+  } finally {
+    await new Promise(resolve => { ingress.close(resolve); ingress.closeAllConnections(); });
+  }
+});
+
+it("keeps conventional dispatch while a disabled protected key cannot use it", async () => {
+  expect((await POST(budgetToken())).status).toBe(503);
+  expect(conventional).not.toHaveBeenCalled();
+  const req = new Request("http://127.0.0.1/api/v1/chat/completions", { method: "POST",
+    headers: { authorization: "Bearer ordinary-fixture-key" }, body: "{}" });
+  expect(await (await POST(req)).json()).toEqual({ conventional: true });
+  expect(conventional).toHaveBeenCalledOnce();
+  expect(protectedLookup).toHaveBeenCalledOnce();
+});
+
+it.each(["legacy credentials", "consent revoked", "model denied"])("does not bypass a late gateway denial for %s", async change => {
+  await prepareGateway();
+  let conventionalRows = [];
+  await mountGateway({ all: () => conventionalRows });
+  changeBeforeBarrier(() => {
+    if (change === "legacy credentials") conventionalRows = [{ data: JSON.stringify({ apiKey: credential(0) }) }];
+    if (change === "consent revoked") bindings.revoke(ids[0], model);
+    if (change === "model denied") db.run("UPDATE apiKeys SET accessAllow='[]' WHERE id='fixture-local'");
+  });
+  expect((await POST(budgetToken())).status).toBe(403);
+  expect(commitments()).toMatchObject([{ state: "released", barrierEventId: null }]);
+  expect(calls).toHaveLength(0);
+  expect(conventional).not.toHaveBeenCalled();
+});
+
+it("holds a timed-out exposure across a clean gateway restart", async () => {
+  await prepareGateway();
+  await mountGateway();
+  respond = () => {};
+  expect((await POST(budgetToken())).status).toBe(502);
+  const [commitment] = commitments();
+  expect(commitment.state).toBe("dispatch_possible");
+  await runtime.close();
+  await mountGateway();
+  expect(commitments()).toEqual([commitment]);
+  expect(repo.inspect(scopeId).monthly.pending).toBe(commitment.reserved);
+  expect(calls).toHaveLength(1);
+});
+
+it("rejects an unrecovered owner and closes only provably recoverable exposure offline", async () => {
+  await prepareGateway();
+  await mountGateway();
+  respond = () => {};
+  expect((await POST(budgetToken())).status).toBe(502);
+  const [unresolved] = commitments();
+  await runtime.close();
+  runtime = null;
+  const epoch = db.get("SELECT id FROM inferenceCoverageEpochs ORDER BY rowid DESC LIMIT 1").id;
+  db.run("UPDATE inferenceCoverageEpochs SET closedAt=NULL WHERE id=?", [epoch]);
+  await expect(mountGateway()).rejects.toThrow("unrecovered owner");
+  expect(await recoverProtectedGateway(db, { now })).toEqual({ recovered: 0, releasedBudget: 0, releasedGuard: 0 });
+  await mountGateway();
+  expect(commitments()).toEqual([unresolved]);
+  expect(repo.inspect(scopeId).monthly.pending).toBe(unresolved.reserved);
+  expect(calls).toHaveLength(1);
+});
+
+it("releases only a certified pre-barrier reservation during offline recovery", async () => {
+  await prepareGateway();
+  const registry = createAttemptRegistryRepository(db, { now });
+  const epochId = randomUUID(), attemptId = randomUUID(), at = now();
+  registry.openEpoch({ id: epochId, instanceId: randomUUID(), instrumentationVersion: "budget-native-loopback-v1",
+    route: "chat_completions", transport: "http", operation: "chat", barrierCertified: true, openedAt: at });
+  registry.prepare({ request: { id: randomUUID(), route: "chat_completions", requestedModel: canonical, receivedAt: at },
+    attempt: { id: attemptId, epochId, provider: "openai", connectionId: ids[0], purpose: "primary" },
+    eventId: randomUUID(), occurredAt: at, knownAt: at });
+  expect(repo.reserve({ attemptId, model, scopeId, tariffRevision: "t1",
+    usage: { input: "12", cachedInput: "0", cacheWrite: "0", output: "4", reasoning: "0" } }).state).toBe("reserved");
+  expect(await recoverProtectedGateway(db, { now })).toEqual({ recovered: 1, releasedBudget: 1, releasedGuard: 0 });
+  expect(commitments()).toMatchObject([{ state: "released", barrierEventId: null }]);
+  expect(db.get("SELECT state FROM inferenceAttempts WHERE id=?", [attemptId]).state).toBe("not_sent");
+  expect(calls).toHaveLength(0);
+});
+
+it("refuses to start a protected owner while the exclusive lock is held", async () => {
+  await prepareGateway();
+  await mountGateway();
+  const owner = runtime;
+  await expect(mountGateway()).rejects.toThrow();
+  expect(runtime).toBe(owner);
+  expect(calls).toHaveLength(0);
+});
+
+it.each([
+  ["x-api-key", "protected_bearer_required"],
+  ["x-goog-api-key", "protected_bearer_required"],
+  ["query", "protected_route_unsupported"],
+  ["responses", "protected_route_unsupported"],
+])("denies an unsupported alternate protected key route via %s", async (carrier, code) => {
+  await prepareGateway();
+  await mountGateway();
+  const url = new URL("http://127.0.0.1/v1/chat/completions");
+  const headers = { "content-type": "application/json", authorization: "Bearer ordinary-fixture" };
+  if (carrier === "query") url.searchParams.set("key", gatewayKey);
+  else if (carrier === "responses") {
+    url.pathname = "/v1/responses";
+    headers.authorization = "Bearer " + gatewayKey;
+  } else headers[carrier] = gatewayKey;
+  const response = await POST(new Request(url, { method: "POST", headers, body: JSON.stringify(body) }));
+  expect((await response.json()).error.code).toBe(code);
+  expect(calls).toHaveLength(0);
+  expect(conventional).not.toHaveBeenCalled();
+});
+
+it("quarantines the protected SQLite credentials for conventional connection selection", async () => {
+  const protectedDir = join(folder, "isolated");
+  const dbDir = join(protectedDir, "db");
+  mkdirSync(protectedDir, { mode: 0o700 });
+  mkdirSync(dbDir, { mode: 0o700 });
+  const file = join(dbDir, "data.sqlite");
+  markGuardPilotDirectory(file);
+  const writer = await openQuotaPilotWriter(file, { manageSignals: false });
+  try {
+    writer.exec("CREATE TABLE providerConnections(data TEXT)");
+    writer.run("INSERT INTO providerConnections VALUES (?)", [JSON.stringify({ apiKey: credential(0) })]);
+  } finally { writer.close(); }
+  const { chmodSync } = await import("node:fs");
+  chmodSync(file, 0o600);
+  vi.stubEnv("PIPOROUTER_PROTECTED_GATEWAY_DIR", protectedDir);
+  const rows = [credential(0), "fixture-ordinary-provider"].map((apiKey, index) => ({ id: String(index),
+    data: JSON.stringify({ apiKey }) }));
+  expect(filterLegacyQuotaConnections(db, rows, [])).toEqual([rows[1]]);
 });
