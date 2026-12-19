@@ -17,6 +17,9 @@
 !public/**
 !i18n/**
 !scripts/copy-standalone-assets.mjs
+!scripts/quota-guard-pilot.mjs
+!scripts/budget-manager-pilot.mjs
+!scripts/protected-gateway-recovery.mjs
 !scripts/developer-preview/start.cjs
 !scripts/developer-preview/inventory.cjs
 

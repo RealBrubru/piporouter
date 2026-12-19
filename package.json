@@ -1,6 +1,6 @@
 {
   "name": "9router-app",
-  "version": "0.1.0-preview.3",
+  "version": "0.1.0-preview.4",
   "description": "PipoRouter web dashboard",
   "private": true,
   "engines": {

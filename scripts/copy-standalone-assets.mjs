@@ -35,6 +35,13 @@ export function copyStandaloneAssets({ projectRoot = process.cwd(), distDir = pr
     console.log(`[standalone-assets] Copied public assets to ${publicDestination}`);
   }
 
+  // Package the experimental offline provisioning and recovery commands in
+  // both distributions. They run only when an operator invokes them.
+  for (const name of ["src/lib", "src/shared", "src/sse", "src/i18n",
+    "scripts/quota-guard-pilot.mjs", "scripts/budget-manager-pilot.mjs", "scripts/protected-gateway-recovery.mjs"]) {
+    cpSync(resolve(projectRoot, name), resolve(standaloneDir, name), { recursive: true, force: true });
+  }
+
   // Without it beside server.js the standalone build serves requests unsanitized.
   const serverWrapperSource = resolve(projectRoot, "custom-server.js");
   const serverWrapperDestination = resolve(standaloneDir, "custom-server.js");

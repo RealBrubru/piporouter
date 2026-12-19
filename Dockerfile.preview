@@ -45,7 +45,7 @@ RUN --network=none --mount=from=security-packages,source=/patches,target=/patche
     done; DEBIAN_FRONTEND=noninteractive apt-get -y --no-remove install "$@"
 ARG PIPOROUTER_REVISION=unknown
 LABEL org.opencontainers.image.title="PipoRouter" \
-      org.opencontainers.image.version="0.1.0-preview.3" \
+      org.opencontainers.image.version="0.1.0-preview.4" \
       org.opencontainers.image.revision="${PIPOROUTER_REVISION}"
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=20128 DATA_DIR=/app/data PIPOROUTER_LOCKED_RUNTIME=1
 WORKDIR /app
