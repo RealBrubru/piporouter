@@ -6,15 +6,16 @@ import { createBudgetReservationRepository } from "../db/repos/budgetReservation
 import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { isDirectOpenAiConnection, hasProtectedOpenAiAuth, validTextRequest } from "../quota/openAiProtectedRequest.js";
 import { OPENROUTER_CHAT, decimalShift, exactOpenRouterModel, nanoUsd, openRouterTokenRates, parseOpenRouterJson } from "../modelCatalog/openRouterCatalog.js";
+import { describeFreeDiscovery, readFreeExecutionObservation } from "./freeDiscovery.js";
 
-const scope = "openRouterResourceEvidence";
 const receiptId = /^gen-[A-Za-z0-9_-]{1,150}$/;
 const validAt = (e, at) => Number.isSafeInteger(e?.observedAt) && Number.isSafeInteger(e?.validUntil) &&
   e.observedAt <= at && at < e.validUntil && e.validUntil - e.observedAt <= 60_000;
 const categoryOrder = ["input", "cachedInput", "cacheWrite", "output", "reasoning"];
 const unavailable = reason => ({ snapshot: null, reason });
 
-export function createOpenRouterEvidenceStore(db, { proofKey }) {
+export function createOpenRouterEvidenceStore(db, { proofKey, administrative = false }) {
+  const scope = administrative ? "openRouterFreeDiscovery" : "openRouterResourceEvidence";
   const credential = id => {
     const row = db.get("SELECT data FROM providerConnections WHERE id=? AND provider='openrouter' AND authType='apikey' AND isActive=1", [id]);
     return row ? JSON.parse(row.data).apiKey : null;
@@ -28,6 +29,8 @@ export function createOpenRouterEvidenceStore(db, { proofKey }) {
       const payload = await client.inspect({ model, apiKey });
       db.transaction(() => {
         if (apiKey !== credential(id)) throw new Error("OpenRouter credential scope changed");
+        const previous = administrative ? db.get("SELECT value FROM kv WHERE scope=? AND key=?", [scope, recordKey(id, model)]) : null;
+        if (previous && JSON.parse(previous.value).payload.catalog?.observedAt > payload.catalog?.observedAt) return;
         db.run(`INSERT INTO kv(scope,key,value) VALUES (?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`,
           [scope, recordKey(id, model), JSON.stringify({ payload, mac: digest(apiKey, id, model, payload).toString("hex") })]);
       });
@@ -163,6 +166,16 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
         cooldownUntil: lockedUntil, mode: "budget_manager", operationalPath: "unsupported",
         availability: { status: ["error","unavailable","expired"].includes(data.testStatus) ? "unavailable" : "unknown", reason: "incompatible" } };
       const current = quote(connectionId);
+      if (model.endsWith(":free")) {
+        try {
+          const catalog = readEvidence(connectionId, model);
+          const binding = current?.binding ?? bindings.resolve(connectionId, model, at);
+          const history = readFreeExecutionObservation(db, { connectionId, model, binding, at });
+          diagnostics.push({ connectionId, freeDiscovery: describeFreeDiscovery(model, catalog, at, history) });
+        } catch {
+          diagnostics.push({ connectionId, issue: "openrouter_free_diagnostics_unavailable" });
+        }
+      }
       if (!current) {
         diagnostics.push({ connectionId, issue: "openrouter_route_or_pricing_unavailable" });
         return [item];

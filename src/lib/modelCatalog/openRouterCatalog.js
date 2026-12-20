@@ -46,6 +46,11 @@ const discountMetadata = value => {
 const pricingUnits = { prompt: "usd_per_token", completion: "usd_per_token", input_cache_read: "usd_per_token",
   input_cache_write: "usd_per_token", internal_reasoning: "usd_per_token", request: "usd_per_request", image: "usd_per_image" };
 const tokens = v => Number.isSafeInteger(v) && v > 0 ? v : null;
+const expirationDate = value => {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const day = Date.parse(value + "T00:00:00Z");
+  return Number.isFinite(day) && new Date(day).toISOString().slice(0, 10) === value ? value : null;
+};
 export const openRouterProvenance = (path, observedAt, scope) => ({ provider: "openrouter", source: path, scope, observedAt, validUntil: observedAt + 60_000 });
 
 export function normalizeOpenRouterModels(payload, observedAt, authenticated = false) {
@@ -53,6 +58,7 @@ export function normalizeOpenRouterModels(payload, observedAt, authenticated = f
   return payload.data.filter(item => typeof item?.id === "string" && item.id.length <= 160 && CATALOG_ID.test(item.id)).map(item => ({
     id: item.id, identity: "openrouter/" + item.id, freeVariant: item.id.endsWith(":free"),
     exactSelection: exactOpenRouterModel(item.id),
+    expirationDate: expirationDate(item.expiration_date),
     textOnly: Array.isArray(item.architecture?.input_modalities) && item.architecture.input_modalities.join(",") === "text" &&
       Array.isArray(item.architecture?.output_modalities) && item.architecture.output_modalities.join(",") === "text",
     pricing: pricing(item.pricing), pricingUnits, ...discountMetadata(item.pricing), contextLength: tokens(item.context_length),

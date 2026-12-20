@@ -2,6 +2,8 @@ import { budgetSimulationVerificationKey, getDashboardAuthSession } from "../aut
 import { getAdapter } from "../db/driver.js";
 import { createSmartRouterSnapshotAdapter } from "./smartRouterSnapshot.js";
 import { planSmartRoute } from "./smartRouter.js";
+import { readOpenRouterFreeAdmin } from "../openrouter/freeDiscoveryAdmin.js";
+import { inspectProtectedFreeDiscovery } from "../openrouter/protectedFreeInspection.js";
 import { exactFields, readSmartRouterPreferences, validId, writeSmartRouterPreferences } from "./smartRouterPreferences.js";
 
 const LIMIT = 100;
@@ -22,8 +24,11 @@ function options(db) {
   const keys = db.all(`SELECT id,${label} FROM apiKeys item WHERE isActive=1 ORDER BY name,id LIMIT ?`, [LIMIT + 1]);
   const connections = db.all(`SELECT id,${label} FROM providerConnections item
     WHERE provider='openai' AND authType='apikey' ORDER BY name,id LIMIT ?`, [LIMIT + 1]);
+  const openRouter = db.all(`SELECT id,${label} FROM providerConnections item
+    WHERE provider='openrouter' AND authType='apikey' AND isActive=1 ORDER BY name,id LIMIT ?`, [LIMIT + 1]);
   return { keys: safeRows(keys.slice(0, LIMIT)), connections: safeRows(connections.slice(0, LIMIT)),
-    truncated: keys.length > LIMIT || connections.length > LIMIT };
+    openRouterConnections: safeRows(openRouter.slice(0, LIMIT)),
+    truncated: keys.length > LIMIT || connections.length > LIMIT || openRouter.length > LIMIT };
 }
 
 async function jsonBody(request) {
@@ -84,7 +89,7 @@ async function simulate(db, input, now, proofKey) {
 }
 
 export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSession, read = getAdapter,
-  verificationKey = budgetSimulationVerificationKey, now = Date.now } = {}) {
+  verificationKey = budgetSimulationVerificationKey, now = Date.now, readProtectedFree = inspectProtectedFreeDiscovery } = {}) {
   return async request => {
     try {
       const session = await resolveSession(request.cookies?.get("auth_token")?.value);
@@ -92,7 +97,11 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
       if (session.oidc || session.saml) return reply({ code: "local_admin_required" }, 403);
       if (request.method === "GET") {
         const db = await read();
-        return (db.readTransaction ?? db.transaction).call(db, () => reply({ ...options(db), preferences: readSmartRouterPreferences(db) }));
+        let protectedFreeDiscovery;
+        try { protectedFreeDiscovery = readProtectedFree(now); }
+        catch { protectedFreeDiscovery = null; }
+        return (db.readTransaction ?? db.transaction).call(db, () =>
+          reply({ ...options(db), preferences: readSmartRouterPreferences(db), protectedFreeDiscovery }));
       }
       if (request.method !== "POST" || !sameOrigin(request)) return reply({ code: "invalid_router_origin" }, 403);
       const input = await jsonBody(request);
@@ -101,6 +110,10 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         return save(await read(), settings);
       }
       if (input?.action === "simulate") return await simulate(await read(), input, now, verificationKey());
+      if (["list_openrouter_free", "read_openrouter_free", "refresh_openrouter_free"].includes(input?.action)) {
+        const result = await readOpenRouterFreeAdmin(await read(), input, { proofKey: verificationKey(), now });
+        return result ? reply(result) : reply({ code: "invalid_router_input" }, 400);
+      }
       return reply({ code: "invalid_router_input" }, 400);
     } catch {
       return reply({ code: "router_information_unavailable" }, 503);
