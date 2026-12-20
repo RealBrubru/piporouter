@@ -16,6 +16,7 @@ import { exactOpenRouterModel, nanoUsd, normalizeOpenRouterEndpoints, openRouter
 import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
 import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
 import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
+import { routeProtectedGatewayRequest } from "@/lib/routing/protectedGatewayRuntime.js";
 import { createBudgetManagerExecution } from "@/lib/routing/budgetManagerExecution.js";
 import { readSmartRouterPreferences, writeSmartRouterPreferences } from "@/lib/routing/smartRouterPreferences.js";
 
@@ -364,11 +365,30 @@ it("connects the explicit gateway budget mode using the protected OpenRouter sto
     [JSON.stringify({ provider:"openrouter",model,connectionIds:[id] })]);
   runtime = await createProtectedGateway({ db,conventionalDb:{ all:()=>[] },mode:"budget_manager",expectedKeyId:"pilot",
     budgetProofKey:proofKey,now,timeoutMs:200,loopbackOrigin:"http://127.0.0.1:"+upstream.address().port });
-  const result = await runtime.handle(new Request("http://127.0.0.1/api/v1/chat/completions",{method:"POST",
+  const chat = (path = "/v1/chat/completions") => new Request("http://127.0.0.1"+path,{method:"POST",
     headers:{authorization:"Bearer "+gatewayKey,"content-type":"application/json"},
-    body:JSON.stringify({model:"openrouter/"+model,messages:[{role:"user",content:"fixture"}],max_completion_tokens:32})}));
+    body:JSON.stringify({model:"openrouter/"+model,messages:[{role:"user",content:"fixture"}],max_completion_tokens:32})});
+  const result = await routeProtectedGatewayRequest(chat(), () => runtime);
   expect(result.status).toBe(200);
   expect(result.headers.get("x-piporouter-protected-mode")).toBe("budget_manager");
+  expect(result.headers.get("x-piporouter-protected-provider")).toBe("openrouter");
   expect(sent.map(row=>row.credential)).toEqual(["Bearer "+credential(id)]);
   expect(records()).toMatchObject([{state:"measured",provider:"openrouter"}]);
+  clock += 60_000;
+  const stale = await routeProtectedGatewayRequest(chat(), () => runtime);
+  expect(stale.status).toBe(403);
+  expect(await stale.json()).toEqual({error:{code:"openrouter_route_or_pricing_unavailable"}});
+  expect((await routeProtectedGatewayRequest(chat("/v1/responses"), () => runtime)).status).toBe(403);
+  expect(sent).toHaveLength(1);
+});
+
+it("refuses unavailable protected routing without handing off to conventional routing", async () => {
+  const request = new Request("http://127.0.0.1/v1/chat/completions", { method:"POST",
+    headers:{authorization:"Bearer pr-protected-"+"b".repeat(64)} });
+  for (const getGateway of [() => null, () => ({ handle: () => null }), async () => { throw new Error("startup"); }]) {
+    const response = await routeProtectedGatewayRequest(request, getGateway);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({error:{code:"protected_gateway_unavailable"}});
+  }
+  expect(await routeProtectedGatewayRequest(new Request(request.url), () => { throw new Error("unexpected"); })).toBeNull();
 });

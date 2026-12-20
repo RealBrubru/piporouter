@@ -84,3 +84,39 @@ collector's persistence and scheduling pattern with provider-specific
 credentials and cadence. Dispatch still requires fresh evidence and
 existing financial controls. This discovery does not run probes or
 inferences and does not change Eligibility Policies or fallback.
+
+## Protected gateway and client onboarding
+
+The opt-in gateway receives `POST /v1/chat/completions` on the
+application server. Provision a separate private Budget Manager store
+as above, using a `pr-protected-` local key. Start the gateway in
+`budget_manager` mode with `PIPOROUTER_PROTECTED_GATEWAY_DIR` and
+managed shutdown. Keep provider credentials exclusive to that store.
+The endpoint routes the exact configured model through the budget
+executor. Responses from the executor identify the mode and provider
+with `x-piporouter-protected-mode` and
+`x-piporouter-protected-provider`.
+
+Use the existing `refresh` command to update the isolated store's
+credential-scoped catalog and endpoint evidence. The gateway rechecks
+the exact binding, tariff, route and evidence during admission and at
+the persistent dispatch barrier. Expired or incompatible evidence
+produces an explicit refusal. Administrative free-model discovery
+uses its own evidence namespace and cannot refresh a dispatch permit.
+A free listing or a past zero charge cannot satisfy a strict
+zero-additional-charge requirement. Conventional routing stays separate
+and a protected key cannot fall through to it.
+
+For an initial Hermes trial, create a separate profile without cloning
+existing credentials. Use a private gateway address with base path
+`/v1`, the restricted PipoRouter local key, and the exact canonical
+`openrouter/<author>/<model>[:free]` ID. Keep the dashboard relay
+admin-only. Validate the profile against a disposable loopback fixture
+first and inspect the actual request. The protected gateway currently
+accepts non-streaming text Chat Completions with an explicit
+`max_completion_tokens` bound. Tools, auxiliary model calls and
+Responses API requests are outside this contract. Disable those
+features, retries and fallback in the test profile. If the installed
+client cannot emit the supported request, stop the trial and review
+the compatibility gap before enabling live credentials. Switching back
+to the original profile needs no change to its configuration.

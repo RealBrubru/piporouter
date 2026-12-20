@@ -65,6 +65,12 @@ export function startProtectedGateway() {
 export async function routeProtectedGatewayRequest(request, getGateway = startProtectedGateway) {
   if (!usesProtectedGatewayKey(request)) return null;
   if (!isProtectedGatewayChat(request)) return protectedGatewayError(403, "protected_route_unsupported");
-  const gateway = await getGateway();
-  return gateway && !state.stopping ? gateway.handle(request) : protectedGatewayError(503, "protected_gateway_unavailable");
+  try {
+    const gateway = await getGateway();
+    const result = gateway && !state.stopping ? await gateway.handle(request) : null;
+    if (result instanceof Response) return result;
+  } catch {
+    // An opted-in request remains protected even when the runtime fails.
+  }
+  return protectedGatewayError(503, "protected_gateway_unavailable");
 }

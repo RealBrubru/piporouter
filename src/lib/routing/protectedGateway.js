@@ -26,6 +26,10 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
   if (!config || (mode === "unified") !== Array.isArray(config.budgetConnectionIds)) {
     throw new Error("Protected gateway mode does not match the provisioned inventory");
   }
+  const provider = config.provider === undefined ? "openai" : config.provider;
+  if (provider !== "openai" && !(budgetMode && provider === "openrouter")) {
+    throw new Error("Protected gateway provider does not match the provisioned mode");
+  }
   let closing = false;
   const allowed = () => {
     if (closing) return false;
@@ -36,7 +40,7 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
   if (!allowed()) throw new Error("Protected and conventional inventories overlap");
 
   const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs, isGatewayCurrent: allowed };
-  const providerAdapter = budgetMode && config.provider === "openrouter"
+  const providerAdapter = provider === "openrouter"
     ? createOpenRouterBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now }) : undefined;
   const executor = budgetMode ? createBudgetManagerExecution({ ...options, model: config.model, proofKey: budgetProofKey,
     connectionIds: config.connectionIds, providerAdapter }) : mode === "unified"
@@ -74,6 +78,7 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
     const result = await executor.handle(canonicalRequest);
     const headers = new Headers(result.headers);
     headers.set("x-piporouter-protected-mode", mode);
+    headers.set("x-piporouter-protected-provider", provider);
     headers.set("cache-control", "no-store");
     return new Response(result.body, { status: result.status, headers });
   }

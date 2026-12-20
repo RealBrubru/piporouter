@@ -79,7 +79,12 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     if (!result.snapshot) return refuse(403, result.reason);
     const candidates = result.snapshot.candidates.filter(candidate => ids.has(candidate.connectionId) && candidate.mode === "budget_manager");
     const plan = planSmartRoute({ ...result.snapshot, candidates });
-    if (plan.state !== "planned") return refuse(403, plan.state);
+    if (plan.state !== "planned") {
+      const missingOpenRouterEvidence = providerAdapter?.id === "openrouter" && candidates.length > 0 &&
+        candidates.every(candidate => result.diagnostics?.some(diagnostic =>
+          diagnostic.connectionId === candidate.connectionId && diagnostic.issue === "openrouter_route_or_pricing_unavailable"));
+      return refuse(403, missingOpenRouterEvidence ? "openrouter_route_or_pricing_unavailable" : plan.state);
+    }
     const id = plan.order[0];
     const selection = result.budgetSelections.get(id);
     if (!selection || result.snapshot.request.model !== (providerAdapter?.id ?? "openai") + "/" + model) return refuse(403, "budget_manager_selection_required");
