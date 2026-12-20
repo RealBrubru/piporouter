@@ -1,3 +1,4 @@
+import { exactOpenRouterEndpoint, exactOpenRouterModel, nanoUsd } from "../../modelCatalog/openRouterCatalog.js";
 import { evaluateBudget, rateBudgetUsage } from "../../budget/budget.js";
 import { resolveReviewedModel } from "../../../../open-sse/providers/modelCatalog.js";
 import { BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH } from "../../budget/budgetExecutionConstants.js";
@@ -60,7 +61,9 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
   function saveTariff(input, { expectedRevision } = {}) {
     fields(input, ["scopeId", "provider", "model", "revision", "currency", "priceKind", "rates"]);
     const { scopeId, provider, model, revision, currency, priceKind, rates } = input;
-    for (const id of [scopeId, provider, model, revision]) textId(id, LABEL);
+    for (const id of [scopeId, provider, revision]) textId(id, LABEL);
+    textId(model, provider === "openrouter" ? /^[a-z0-9_.:/-]{1,149}$/ : LABEL);
+    if (provider === "openrouter") requireValue(exactOpenRouterModel(model), "invalid_budget_model");
     fields(rates, QUANTITIES);
     const tariff = { provider, model, revision, currency, priceKind, rates: Object.fromEntries(QUANTITIES.map(key => [key, rates[key]])) };
     const provided = key => Object.hasOwn(rates, key) ? 1 : 0;
@@ -92,10 +95,22 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     const events = db.all(`SELECT details FROM inferenceAttemptEvents WHERE attemptId=?
       AND kind IN ('acknowledge','returned_model') ORDER BY version DESC`, [row.attemptId]);
     const returnedModel = events.map(entry => JSON.parse(entry.details).returnedModel).find(Boolean);
+    if (row.provider === "openrouter") return returnedModel === row.model;
     if (!returnedModel || returnedModel === row.model) return true;
     const epoch = attemptRow(row.attemptId)?.instrumentationVersion;
     return [BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH].includes(epoch) && row.provider === "openai" &&
       resolveReviewedModel(row.provider, returnedModel)?.model === row.model;
+  }
+
+  function reportedReceipt(attemptId) {
+    const row = db.get(`SELECT details FROM inferenceAttemptEvents WHERE attemptId=? AND kind='acknowledge'
+      ORDER BY version DESC LIMIT 1`, [attemptId]);
+    const receipt = row && JSON.parse(row.details).providerReceipt;
+    return receipt?.attributable === true && receipt.byok === false ? receipt : null;
+  }
+
+  function reportedAmount(attemptId) {
+    return nanoUsd(reportedReceipt(attemptId)?.reportedCostUsd);
   }
 
   function measuredQuote(row, event) {
@@ -125,7 +140,12 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     for (const row of rows) {
       const settled = row.state === "measured";
       const key = settled ? "spent" : "pending";
-      const amount = BigInt(settled ? row.measured : row.reserved);
+      let amount = BigInt(settled ? row.measured : row.reserved);
+      if (settled && row.provider === "openrouter") {
+        const reported = reportedAmount(row.attemptId);
+        if (reported === null) unresolved = true;
+        else if (BigInt(reported) > amount) amount = BigInt(reported);
+      }
       ledger.monthly[key] += amount;
       if (row.day === calendar.day) ledger.daily[key] += amount;
       if (row.state === "reserved" && row.dispatchAt !== null) unresolved = true;
@@ -215,15 +235,22 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
   }
 
   function reserve(input) {
-    fields(input, ["attemptId", "scopeId", "model", "tariffRevision", "usage", "bindingRevision"]);
+    fields(input, ["attemptId", "scopeId", "model", "tariffRevision", "usage", "bindingRevision", "priceEvidence"]);
     const attemptId = opaqueId(input.attemptId);
     const scopeId = textId(input.scopeId, LABEL);
-    const model = textId(input.model, LABEL);
+    const model = textId(input.model, exactOpenRouterModel(input.model) ? /^[a-z0-9_.:/-]{1,149}$/ : LABEL);
     const tariffRevision = textId(input.tariffRevision, LABEL);
     const bindingRevision = input.bindingRevision === undefined ? undefined : opaqueId(input.bindingRevision);
     fields(input.usage, QUANTITIES);
     const usage = Object.fromEntries(QUANTITIES.map(key => [key, input.usage[key]]));
-    const serialized = JSON.stringify({ scopeId, model, tariffRevision, usage, bindingRevision });
+    const evidence = input.priceEvidence;
+    if (evidence !== undefined) {
+      fields(evidence, ["endpoint", "routeRevision", "observedAt", "validUntil"]);
+      requireValue(exactOpenRouterEndpoint(evidence.endpoint) && LABEL.test(evidence.routeRevision ?? "") &&
+        timestamp(evidence.observedAt) < timestamp(evidence.validUntil), "invalid_price_evidence");
+    }
+    const serialized = JSON.stringify({ scopeId, model, tariffRevision, usage, bindingRevision,
+      ...(evidence ? { priceEvidence: evidence } : {}) });
     return write(() => {
       const existing = commitment(attemptId);
       if (existing) {
@@ -233,6 +260,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       const at = timestamp(now());
       const attempt = attemptRow(attemptId);
       if (!canUseBudget(attempt) || attempt.receivedAt > at) return deny("attempt_unavailable");
+      if (attempt.provider === "openrouter" && (!evidence || evidence.observedAt > at || at >= evidence.validUntil)) return deny("price_evidence_unavailable");
       if (!checkSubmission({ scopeId, attempt, model, tariffRevision, bindingRevision }, at)) return deny("submission_changed");
       const row = tariffRow(scopeId, attempt.provider, model);
       if (row?.revision !== tariffRevision || row.savedAt > at) return deny("stale_or_missing_tariff_revision");
@@ -268,7 +296,8 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       if (ctx.reason || ctx.blocker) return blocked(ctx.reason ?? ctx.blocker);
       if (ctx.policy.revision !== row.policyRevision) return blocked("policy_changed");
       if (ctx.calendar.day !== row.day || ctx.calendar.period !== row.period) return blocked("budget_window_changed");
-      const { bindingRevision } = JSON.parse(row.estimateInput);
+      const { bindingRevision, priceEvidence } = JSON.parse(row.estimateInput);
+      if (row.provider === "openrouter" && (!priceEvidence || at >= priceEvidence.validUntil)) return blocked("price_evidence_expired");
       if (!checkSubmission({ ...row, attempt, bindingRevision }, at)) return blocked("submission_changed");
       const view = assess(ctx);
       if (view.capacity === null || !ctx.calendar.eligible ||
@@ -312,9 +341,17 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       if (row.usageEventId === event.eventId) requireValue(row.attributionEvidenceId === attribution.evidenceId, "identity_conflict");
       const measured = measuredQuote(row, event);
       if (measured === null) return { state: row.state, reason: "measured_cost_unknown" };
+      const reported = row.provider === "openrouter" ? reportedAmount(attemptId) : null;
+      if (row.provider === "openrouter" && (reported === null || db.get(`SELECT 1 FROM budgetCommitments other
+        JOIN inferenceAttemptEvents e ON e.attemptId=other.attemptId AND e.kind='acknowledge'
+        WHERE other.provider='openrouter' AND other.state='measured' AND other.attemptId<>?
+        AND json_extract(e.details,'$.providerReceipt.generationId')=? LIMIT 1`,
+      [attemptId, reportedReceipt(attemptId)?.generationId]))) {
+        return { state: row.state, reason: "provider_cost_unknown_or_duplicate" };
+      }
       db.run(`UPDATE budgetCommitments SET state='measured', measured=?, usageEventId=?, attributionEvidenceId=?, updatedAt=? WHERE attemptId=?`,
         [measured, event.eventId, attribution.evidenceId, at, attemptId]);
-      return { state: "measured", measured, providerReportedCharge: null, exceeded: BigInt(measured) > BigInt(row.reserved) };
+      return { state: "measured", measured, providerReportedCharge: reported, exceeded: BigInt(measured) > BigInt(row.reserved) || (reported !== null && BigInt(reported) > BigInt(row.reserved)) };
     });
   }
 
@@ -340,13 +377,13 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     return (db.readTransaction ?? db.transaction).call(db, () => diagnostics(context(scopeId, timestamp(now()))));
   }
 
-  function inspectSubmission({ scopeId, model, tariffRevision, usage, previewOpening = false }) {
+  function inspectSubmission({ scopeId, model, tariffRevision, usage, previewOpening = false, provider = "openai" }) {
     return (db.readTransaction ?? db.transaction).call(db, () => {
       const at = timestamp(now());
-      const row = tariffRow(scopeId, "openai", model);
+      const row = tariffRow(scopeId, provider, model);
       if (row?.revision !== tariffRevision || row.savedAt > at) return diagnostics({ reason: "stale_or_missing_tariff_revision" });
       const tariff = JSON.parse(row.tariff);
-      const quote = rateBudgetUsage({ scopeId, provider: "openai", model, basis: "estimated", tariff, usage });
+      const quote = rateBudgetUsage({ scopeId, provider, model, basis: "estimated", tariff, usage });
       if (quote.reason) return diagnostics(quote);
       const ctx = context(scopeId, at, tariff);
       if (previewOpening && !ctx.reason && !ctx.blocker && !ctx.opening && ctx.calendar.eligible) ctx.opening = openingAt(ctx);

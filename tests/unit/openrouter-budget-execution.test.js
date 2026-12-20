@@ -1,0 +1,266 @@
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createBudgetExecutionBindings } from "@/lib/budget/budgetSimulationBindings.js";
+import { BUDGET_EXECUTION_RISK_VERSION } from "@/lib/budget/budgetExecutionConstants.js";
+import { MIGRATIONS } from "@/lib/db/migrations/index.js";
+import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
+import { createOpenRouterBudgetProvider, createOpenRouterEvidenceStore } from "@/lib/openrouter/budgetProvider.js";
+import { createOpenRouterResourceClient } from "@/lib/openrouter/client.js";
+import { exactOpenRouterModel, nanoUsd, parseOpenRouterJson } from "@/lib/modelCatalog/openRouterCatalog.js";
+import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
+import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
+import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
+import { createBudgetManagerExecution } from "@/lib/routing/budgetManagerExecution.js";
+import { readSmartRouterPreferences, writeSmartRouterPreferences } from "@/lib/routing/smartRouterPreferences.js";
+
+const paid = "fixture/text";
+const free = paid + ":free";
+const tag = "fixture-provider/us";
+const modelCatalog = [paid, free].map(id => ({ id, architecture: { input_modalities: ["text"], output_modalities: ["text"] },
+  context_length: 4096, pricing: { prompt: id === free ? "0" : "0.0000002", completion: id === free ? "0" : "0.00000125" } }));
+const profile = { inputPaddingPercent: 150, maxBodyBytes: 2048, maxCompletionTokens: 32 };
+const key = "fixture-local-restricted";
+const proofKey = Buffer.alloc(32, 12);
+const id = "10000000-0000-4000-8000-000000000001";
+const alt = "10000000-0000-4000-8000-000000000002";
+const credential = connectionId => "fixture-provider-key-" + connectionId;
+const policy = { scopeId: "openrouter-fixture", revision: "p1", mode: "fixed_daily", dailyLimit: "500000", monthlyLimit: "1000000",
+  currency: "USD", timeZone: "UTC", eligibleWeekdays: [0,1,2,3,4,5,6], zeroAdditionalChargesRequired: false };
+const rates = { input: "0.2", cachedInput: "0.1", cacheWrite: "0.2", output: "1.25", reasoning: "1.25" };
+const endpoint = (model, override = {}) => ({ model_id: model, tag, provider_name: "Fixture Provider", status: 0,
+  context_length: 4096, max_prompt_tokens: 4000, max_completion_tokens: 512, supported_parameters: ["max_tokens"],
+  pricing: { ...modelCatalog.find(row => row.id === model).pricing, request: "0", image: "0", input_cache_read: model === free ? "0" : "0.0000001" },
+  ...override });
+const route = { endpoint: tag, noByok: true, noPrivateRouting: true, revision: "r1" };
+let folder, db, repo, bindings, upstream, runtime, clock, sent, reply, model, evidence, provider;
+const now = () => clock;
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+const records = () => db.all("SELECT * FROM budgetCommitments");
+const dispatches = () => db.all("SELECT * FROM inferenceAttemptEvents WHERE kind='dispatch'");
+
+function completion(res, { status = 200, byok = false, cost = "0.00001", returned = model, providerName = "Fixture Provider", usage = true,
+  id: generationId = "gen-fixture-id" } = {}) {
+  res.writeHead(status, { "content-type": "application/json" });
+  const body = { id: generationId, model: returned, provider: providerName, choices: [{ finish_reason: "stop" }],
+    ...(usage ? { usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16, is_byok: byok,
+      prompt_tokens_details: { cached_tokens: 2 }, completion_tokens_details: { reasoning_tokens: 1 }, cost: "__COST__",
+      cost_details: { upstream_inference_cost: 100 } } } : {}) };
+  res.end(JSON.stringify(body).replace('"__COST__"', cost));
+}
+
+function discovery(variant, { endpoints = [endpoint(variant)], limit = "0.01", denied = false } = {}) {
+  return createOpenRouterResourceClient({ now, fetcher: async (url, options) => {
+    expect(options.method).toBe("GET");
+    expect(options.redirect).toBe("error");
+    expect(new URL(url).origin).toBe("https://openrouter.ai");
+    if (url.endsWith("/models") || url.endsWith("/models/user")) return json({ data: modelCatalog });
+    if (url.endsWith("/key")) return denied ? json({},403) : json({ data: { limit: 0.02, limit_remaining: limit, usage: 0.01 } });
+    if (url.endsWith("/credits")) return json({ data: { total_credits: 12.25, total_usage: 3.75 } });
+    if (url.includes("/generation?")) return new Response('{"data":{"id":"gen-fixture-id","model":"fixture/text","total_cost":1.239e-8,"upstream_inference_cost":1000,"is_byok":false}}',
+      { headers: { "content-type": "application/json" } });
+    expect(url).toContain("/endpoints");
+    return json({ data: { id: variant, endpoints } });
+  } });
+}
+
+async function start({ variant = paid, approved = route, preferences = {}, cap = policy.dailyLimit, two = false, lookup } = {}) {
+  model = variant;
+  repo.savePolicy({ ...policy, dailyLimit: cap });
+  repo.saveTariff({ scopeId: policy.scopeId, model, provider: "openrouter", revision: "t1", currency: "USD", priceKind: "standard",
+    rates: variant === free ? Object.fromEntries(Object.keys(rates).map(name => [name, "0"])) : rates });
+  const members = two ? [id, alt] : [id];
+  for (const connectionId of members) {
+    const stamp = new Date(clock - 1000).toISOString();
+    db.run(`INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt)
+      VALUES (?,'openrouter','apikey',1,?,?,?)`, [connectionId, JSON.stringify({ apiKey: credential(connectionId) }), stamp, stamp]);
+    bindings.enable({ connectionId, scopeId: policy.scopeId, model, enabled: true, riskAccepted: true,
+      acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION, profile, route: approved });
+  }
+  db.run(`INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy)
+    VALUES ('pilot',?,1,?,1,?,?)`, [key, new Date(clock).toISOString(), JSON.stringify(["openrouter/" + model]),
+    JSON.stringify({ mode: "restricted", connectionIds: members })]);
+  writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), strategy: "lowest_estimated_cost", allowMonetarySpend: true,
+    allowedModes: ["budget_manager"], priorityOrder: members, ...preferences });
+  const store = createOpenRouterEvidenceStore(db, { proofKey });
+  evidence = await store.refresh(id, model, discovery(model, lookup), credential(id));
+  if (two) await store.refresh(alt, model, discovery(model, lookup), credential(alt));
+  provider = createOpenRouterBudgetProvider({ db, model, now, proofKey });
+  runtime = createBudgetManagerExecution({ db, model, proofKey, expectedKeyId: "pilot", now, connectionIds: members,
+    providerAdapter: provider, timeoutMs: 120, loopbackOrigin: "http://127.0.0.1:" + upstream.address().port });
+}
+
+const invoke = (overrides = {}) => runtime.handle(new Request("http://127.0.0.1/v1/chat/completions", { method:"POST",
+  headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+  body: JSON.stringify({ model: "openrouter/" + model, messages:[{ role:"user", content:"fixture" }], max_completion_tokens:32, ...overrides }),
+}));
+
+beforeEach(async () => {
+  folder = mkdtempSync(join(tmpdir(), "openrouter-budget-"));
+  const file = join(folder,"fixture.sqlite");
+  markGuardPilotDirectory(file);
+  db = await openQuotaPilotWriter(file, { manageSignals: false });
+  for (const migration of MIGRATIONS) db.transaction(() => migration.up(db));
+  clock = Date.UTC(2026, 5, 1, 12);
+  repo = createBudgetReservationRepository(db, { now });
+  bindings = createBudgetExecutionBindings(db, { proofKey, now, provider: "openrouter" });
+  sent = [];
+  runtime = undefined;
+  reply = completion;
+  upstream = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    sent.push({ path: req.url, credential: req.headers.authorization, body: JSON.parse(Buffer.concat(chunks)) });
+    reply(res);
+  });
+  await new Promise(resolve => upstream.listen(0,"127.0.0.1",resolve));
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await runtime?.close();
+  await new Promise(resolve => { upstream.close(resolve); upstream.closeAllConnections(); });
+  db.close();
+  rmSync(folder,{recursive:true,force:true});
+});
+
+it("preserves catalog identities, scopes and exact generation cost without counting upstream components", async () => {
+  const api = discovery(free);
+  expect((await api.catalog()).map(row => [row.identity,row.freeVariant])).toEqual([["openrouter/" + paid,false],["openrouter/" + free,true]]);
+  expect(await api.inspect({ model: free, apiKey: "fixture", creditsKey: "fixture-admin" })).toMatchObject({
+    key: { limit: "0.02", remaining: "0.01", evidence: { scope: "api_key" } },
+    credits: { total: "12.25", used: "3.75", remaining: "8.5", evidence: { scope: "account" } }, entitlement: "unknown",
+  });
+  expect(await api.generation("gen-fixture-id","fixture")).toMatchObject({ reportedCostUsd:"0.00000001239", byok:false });
+  expect(nanoUsd(parseOpenRouterJson('{"cost":0.000000012390000000001}').cost)).toBe("13");
+  expect(exactOpenRouterModel("openrouter/auto")).toBe(false);
+  expect(exactOpenRouterModel("fixture/text:floor")).toBe(false);
+});
+
+it.each([paid, free])("reserves, dispatches once with explicit routing and settles %s", async variant => {
+  await start({ variant });
+  reply = res => completion(res,{cost:variant === free ? "0" : "0.00001000000000001"});
+  expect((await invoke()).status).toBe(200);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ path: "/api/v1/chat/completions", credential: "Bearer " + credential(id),
+    body: { model: variant, max_tokens: 32, stream: false, provider: { only:[tag], order:[tag], allow_fallbacks:false,
+      require_parameters:true, max_price: { prompt: variant === free ? 0 : 0.2, completion: variant === free ? 0 : 1.25, request:0,image:0 } } } });
+  expect(dispatches()).toHaveLength(1);
+  expect(records()).toMatchObject([{ state:"measured", provider:"openrouter", model:variant, measured:variant === free ? "0" : "7200" }]);
+  expect(repo.inspect(policy.scopeId).monthly.spent).toBe(variant === free ? "0" : "10001");
+  const ack = db.get("SELECT details FROM inferenceAttemptEvents WHERE kind='acknowledge'");
+  expect(JSON.parse(ack.details).providerReceipt).toMatchObject({ generationId:"gen-fixture-id", attributable:true, byok:false });
+});
+
+it.each([
+  ["expired", {}, () => { clock += 61_000; }],
+  ["no key evidence", { lookup: { denied: true } }, () => {}],
+  ["insufficient key cap", { lookup: { limit: "0.000000001" } }, () => {}],
+  ["monthly/daily bound", { cap: "1" }, () => {}],
+  ["no spend permission", { preferences: {allowMonetarySpend:false} }, () => {}],
+  ["strict zero", { preferences: {zeroAdditionalChargesRequired:true} }, () => {}],
+  ["unknown price", { lookup: { endpoints: [endpoint(paid,{pricing:{request:"0",image:"0"}})] } }, () => {}],
+  ["request surcharge", { lookup: { endpoints: [endpoint(paid,{pricing:{...endpoint(paid).pricing,request:"0.01"}})] } }, () => {}],
+  ["unverified parameter", { lookup: { endpoints: [endpoint(paid,{supported_parameters:[]})] } }, () => {}],
+  ["ambiguous endpoint", { lookup: { endpoints: [endpoint(paid),endpoint(paid,{tag:tag+"/turbo"})] } }, () => {}],
+])("blocks %s before any provider submission", async (_label, options, mutate) => {
+  await start(options); mutate();
+  expect((await invoke()).status).toBe(403);
+  expect(sent).toEqual([]);
+  expect(dispatches()).toEqual([]);
+});
+
+it.each([{ model: "openrouter/" + free },{ stream:true },{ models:[free] },{ provider:{ allow_fallbacks:true } },{ plugins:[{ id:"web" }] }])(
+  "refuses model or request overrides %j", async overrides => {
+    await start();
+    expect((await invoke(overrides)).status).toBe(403);
+    expect(sent).toEqual([]);
+  });
+
+it.each(["byok","missing cost","different model","different provider","incomplete usage","timeout","provider error"])(
+  "retains unresolved exposure after %s without fallback", async scenario => {
+    await start({two:true});
+    reply = res => {
+      if (scenario === "timeout") return;
+      completion(res,{byok:scenario==="byok",cost:scenario==="missing cost"?"null":"0.00001",returned:scenario==="different model"?free:model,
+        providerName:scenario==="different provider"?"Unexpected":"Fixture Provider",usage:scenario!=="incomplete usage",
+        status:scenario==="provider error"?503:200});
+    };
+    await invoke();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].credential).toBe("Bearer " + credential(id));
+    expect(records()).toMatchObject([{state:"dispatch_possible",measured:null}]);
+    expect(dispatches()).toHaveLength(1);
+  });
+
+it("shares an atomic daily budget under concurrency and deduplicates a reported generation", async () => {
+  await start({cap:"210000",two:true});
+  const responses = await Promise.all([invoke(),invoke(),invoke()]);
+  expect(responses.filter(r => r.status===200).length).toBeGreaterThan(0);
+  expect(sent.length).toBeLessThan(3);
+  expect(records().filter(row=>row.state==="measured")).toHaveLength(1);
+  expect(repo.inspect(policy.scopeId).monthly.spent).toBe("10000");
+});
+
+it.each(["price change","revocation","credential change"])("revalidates %s after reserve and before dispatch", async change => {
+  await start();
+  const exec = db.exec.bind(db);
+  let changed = false;
+  vi.spyOn(db,"exec").mockImplementation(sql => {
+    if (!changed && sql === "BEGIN IMMEDIATE" && records().some(row=>row.state==="reserved")) {
+      changed = true;
+      if (change==="revocation") bindings.revoke(id,model);
+      if (change==="credential change") db.run("UPDATE providerConnections SET data=? WHERE id=?", [JSON.stringify({apiKey:"fixture-rotated"}),id]);
+      if (change==="price change") repo.saveTariff({ scopeId:policy.scopeId,model,provider:"openrouter",revision:"t2",currency:"USD",
+        priceKind:"standard",rates:{...rates,input:"2"} });
+    }
+    return exec(sql);
+  });
+  expect((await invoke()).status).toBe(403);
+  expect(records()).toMatchObject([{state:"released",barrierEventId:null}]);
+  expect(sent).toEqual([]);
+});
+
+it("counts a reported generation once and keeps the second commitment indeterminate", async () => {
+  await start();
+  expect((await invoke()).status).toBe(200);
+  expect((await invoke()).status).toBe(200);
+  expect(sent).toHaveLength(2);
+  expect(records().map(row=>row.state)).toEqual(["measured","dispatch_possible"]);
+  expect(repo.inspect(policy.scopeId).monthly.spent).toBe("10000");
+  expect(repo.inspect(policy.scopeId).reasons).toContain("unsettled_usage_evidence");
+  expect((await invoke()).status).toBe(403);
+  expect(sent).toHaveLength(2);
+});
+
+it("persists the authorized endpoint, quote freshness and route revision without credentials", async () => {
+  await start();
+  expect((await invoke()).status).toBe(200);
+  const [row] = records();
+  expect(JSON.parse(row.estimateInput).priceEvidence).toEqual({
+    endpoint:tag, routeRevision:"r1", observedAt:clock, validUntil:clock+60_000,
+  });
+  expect(row.estimateInput).not.toContain(credential(id));
+  expect(evidence.credits).toBeNull();
+});
+
+it("connects the explicit gateway budget mode using the protected OpenRouter store", async () => {
+  await start();
+  await runtime.close();
+  runtime = null;
+  const gatewayKey = "pr-protected-" + "a".repeat(64);
+  db.run("UPDATE apiKeys SET key=? WHERE id='pilot'",[gatewayKey]);
+  db.run("INSERT INTO kv(scope,key,value) VALUES ('budgetExecutionPilot','listener',?)",
+    [JSON.stringify({ provider:"openrouter",model,connectionIds:[id] })]);
+  runtime = await createProtectedGateway({ db,conventionalDb:{ all:()=>[] },mode:"budget_manager",expectedKeyId:"pilot",
+    budgetProofKey:proofKey,now,timeoutMs:200,loopbackOrigin:"http://127.0.0.1:"+upstream.address().port });
+  const result = await runtime.handle(new Request("http://127.0.0.1/api/v1/chat/completions",{method:"POST",
+    headers:{authorization:"Bearer "+gatewayKey,"content-type":"application/json"},
+    body:JSON.stringify({model:"openrouter/"+model,messages:[{role:"user",content:"fixture"}],max_completion_tokens:32})}));
+  expect(result.status).toBe(200);
+  expect(result.headers.get("x-piporouter-protected-mode")).toBe("budget_manager");
+  expect(sent.map(row=>row.credential)).toEqual(["Bearer "+credential(id)]);
+  expect(records()).toMatchObject([{state:"measured",provider:"openrouter"}]);
+});

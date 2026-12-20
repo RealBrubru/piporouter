@@ -1,10 +1,11 @@
+import { exactOpenRouterModel, exactOpenRouterEndpoint } from "../modelCatalog/openRouterCatalog.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { fields, requireValue, textId, timestamp } from "../db/repos/attemptRegistryState.js";
 import { assertQuotaCredentialAvailable } from "../db/repos/quotaCredentialIdentity.js";
 import { writeReservation } from "../db/repos/reservationTransaction.js";
 import { isDirectOpenAiConnection } from "../quota/openAiProtectedRequest.js";
 import { BUDGET_EXECUTION_BINDINGS_SCOPE, BUDGET_EXECUTION_RISK_VERSION, BUDGET_NATIVE_LIVE_EPOCH,
-  BUDGET_NATIVE_LOOPBACK_EPOCH } from "./budgetExecutionConstants.js";
+  BUDGET_NATIVE_LOOPBACK_EPOCH, OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH } from "./budgetExecutionConstants.js";
 import { isOpenAiGuardProfile } from "../quota/openAiGuardEstimate.js";
 
 const LABEL = /^[a-z0-9][a-z0-9_.:-]{0,159}$/i;
@@ -18,9 +19,11 @@ export function createBudgetExecutionBindings(db, options) {
   return createBindings(db, options, true);
 }
 
-function createBindings(db, { proofKey, now = Date.now } = {}, live) {
+function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = {}, live) {
   requireValue(Buffer.isBuffer(proofKey) && proofKey.length >= 32,
     live ? "budget_execution_proof_key_required" : "budget_simulation_proof_key_required");
+  requireValue(provider === "openai" || (live && provider === "openrouter"), "unsupported_budget_provider");
+  const openrouter = provider === "openrouter";
   const key = Buffer.from(proofKey);
   const scope = live ? BUDGET_EXECUTION_BINDINGS_SCOPE : BUDGET_BINDINGS_SCOPE;
   const riskVersion = live ? BUDGET_EXECUTION_RISK_VERSION : BUDGET_RISK_VERSION;
@@ -28,23 +31,23 @@ function createBindings(db, { proofKey, now = Date.now } = {}, live) {
   const identity = (connectionId, model) => `${connectionId}/${model}`;
   const mac = (secret, connectionId, model, settings) => createHmac("sha256", key).update(live
     ? JSON.stringify([riskVersion, connectionId, model, settings.scopeId, settings.policyRevision, settings.tariffRevision,
-      settings.revision, settings.acceptedAt, settings.profile, secret])
+      settings.revision, settings.acceptedAt, settings.profile, ...(openrouter ? [provider, settings.route] : []), secret])
     : secret).digest();
   function scopeIsCompatible(scopeId) {
     const other = live ? BUDGET_BINDINGS_SCOPE : BUDGET_EXECUTION_BINDINGS_SCOPE;
     if (db.get("SELECT 1 FROM kv WHERE scope=? AND json_extract(value,'$.scopeId')=? LIMIT 1", [other, scopeId])) return false;
     return !db.get(`SELECT 1 FROM budgetCommitments b JOIN inferenceAttempts a ON a.id=b.attemptId
       JOIN inferenceCoverageEpochs e ON e.id=a.epochId WHERE b.scopeId=? AND
-      (e.instrumentationVersion IN (?,?)) <> ? LIMIT 1`,
-    [scopeId, BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH, Number(live)]);
+      (e.instrumentationVersion IN (?,?,?,?)) <> ? LIMIT 1`,
+    [scopeId, BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH, OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH, Number(live)]);
   }
   const readPolicy = scopeId => db.get("SELECT configuration,savedAt FROM budgetPolicies WHERE scopeId=? ORDER BY sequence DESC LIMIT 1", [scopeId]);
-  const readTariff = (scopeId, model) => db.get(`SELECT tariff,savedAt FROM budgetTariffs WHERE scopeId=? AND provider='openai'
-    AND model=? ORDER BY sequence DESC LIMIT 1`, [scopeId, model]);
+  const readTariff = (scopeId, model) => db.get(`SELECT tariff,savedAt FROM budgetTariffs WHERE scopeId=? AND provider=?
+    AND model=? ORDER BY sequence DESC LIMIT 1`, [scopeId, provider, model]);
 
   function credential(connectionId) {
-    const row = db.get(`SELECT data FROM providerConnections c WHERE c.id=? AND c.provider='openai' AND c.authType='apikey' AND c.isActive=1
-      AND NOT EXISTS(SELECT 1 FROM quotaEnforcementConnections p WHERE p.connectionId=c.id)`, [connectionId]);
+    const row = db.get(`SELECT data FROM providerConnections c WHERE c.id=? AND c.provider=? AND c.authType='apikey' AND c.isActive=1
+      AND NOT EXISTS(SELECT 1 FROM quotaEnforcementConnections p WHERE p.connectionId=c.id)`, [connectionId, provider]);
     const data = row && JSON.parse(row.data);
     if (live && !isDirectOpenAiConnection(data)) return null;
     if (!live && db.get("SELECT 1 FROM kv WHERE scope=? AND substr(key,1,instr(key,'/')-1)=? LIMIT 1",
@@ -73,11 +76,16 @@ function createBindings(db, { proofKey, now = Date.now } = {}, live) {
     `INSERT INTO kv(scope,key,value) VALUES (?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`,
     [scope, identity(connectionId, model), JSON.stringify(settings)]);
 
-  function build(connectionId, scopeId, model, profile, at) {
-    for (const id of [connectionId, scopeId, model]) textId(id, LABEL);
+  function build(connectionId, scopeId, model, profile, at, route) {
+    for (const id of [connectionId, scopeId]) textId(id, LABEL);
+    if (openrouter) {
+      fields(route, ["endpoint", "noByok", "noPrivateRouting", "revision"]);
+      requireValue(exactOpenRouterModel(model) && exactOpenRouterEndpoint(route.endpoint) && route.noByok === true &&
+        route.noPrivateRouting === true && typeof route.revision === "string" && LABEL.test(route.revision), "openrouter_route_unapproved");
+    } else textId(model, LABEL);
     fields(profile, ["inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens"]);
     const estimateProfile = { ...profile, model };
-    requireValue(isOpenAiGuardProfile(estimateProfile), "invalid_budget_estimator");
+    requireValue(isOpenAiGuardProfile(openrouter ? { ...estimateProfile, model: "text-model" } : estimateProfile), "invalid_budget_estimator");
     const apiKey = credential(connectionId);
     const policy = decodePolicy(scopeId);
     const tariff = readTariff(scopeId, model);
@@ -86,6 +94,7 @@ function createBindings(db, { proofKey, now = Date.now } = {}, live) {
     requireValue(scopeIsCompatible(scopeId), "budget_execution_scope_conflict");
     requireValue(!policy.zeroAdditionalChargesRequired, "zero_additional_charges_required");
     return { revision: randomUUID(), scopeId, profile: estimateProfile, policyRevision: policy.revision,
+      ...(openrouter ? { route } : {}),
       tariffRevision: JSON.parse(tariff.tariff).revision, credentialMac: live ? null : mac(apiKey).toString("hex"),
       acceptanceVersion: null, acceptedAt: null };
   }
@@ -102,14 +111,14 @@ function createBindings(db, { proofKey, now = Date.now } = {}, live) {
   }
 
   function enable(input) {
-    fields(input, ["connectionId", "scopeId", "model", "profile", "enabled", "riskAccepted", "acceptanceVersion"]);
+    fields(input, ["connectionId", "scopeId", "model", "profile", "enabled", "riskAccepted", "acceptanceVersion", ...(openrouter ? ["route"] : [])]);
     const { connectionId, scopeId, model, profile } = input;
     requireValue(input.enabled === true && input.riskAccepted === true &&
       input.acceptanceVersion === riskVersion, acceptanceRequired);
     return writeReservation(db, () => {
       assignmentForScope(connectionId, model, scopeId);
       const at = timestamp(now());
-      const settings = build(connectionId, scopeId, model, profile, at);
+      const settings = build(connectionId, scopeId, model, profile, at, input.route);
       const accepted = { ...settings, acceptanceVersion: riskVersion, acceptedAt: at };
       if (live) accepted.credentialMac = mac(credential(connectionId), connectionId, model, accepted).toString("hex");
       store(connectionId, model, accepted);
@@ -173,7 +182,7 @@ function createBindings(db, { proofKey, now = Date.now } = {}, live) {
     const price = readTariff(settings.scopeId, model);
     const tariff = price && JSON.parse(price.tariff);
     if (!tariff || price.savedAt > at || tariff.revision !== settings.tariffRevision) return { reason: "budget_manager_tariff_changed" };
-    return { revision: settings.revision, scopeId: settings.scopeId, profile: settings.profile, tariff, timeZone: policy.timeZone };
+    return { revision: settings.revision, scopeId: settings.scopeId, profile: settings.profile, tariff, timeZone: policy.timeZone, ...(openrouter ? { route: settings.route } : {}) };
   }
 
   function status(connectionId, model, settings, at) {

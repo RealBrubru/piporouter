@@ -1,7 +1,9 @@
+import { exactOpenRouterModel } from "../modelCatalog/openRouterCatalog.js";
+
 const STRATEGIES = new Set(["priority_order", "quota_first", "lowest_estimated_cost"]);
 const MODES = new Set(["observation", "quota_only", "quota_guard", "budget_manager"]);
 const AVAILABILITY = new Set(["available", "unavailable", "stale", "unknown"]);
-const AVAILABILITY_SOURCES = new Set(["direct_response", "connection_status"]);
+const AVAILABILITY_SOURCES = new Set(["direct_response", "connection_status", "provider_catalog"]);
 const UNKNOWN_AVAILABILITY_REASONS = {
   read_failed: "availability_read_failed",
   incompatible: "availability_evidence_incompatible",
@@ -19,7 +21,8 @@ const NANO_USD = /^(?:0|[1-9]\d{0,29})$/;
 const member = (set, value) => set.has(value) ? value : "unknown";
 const time = value => Number.isSafeInteger(value) && value >= 0;
 const id = value => typeof value === "string" && CONNECTION_ID.test(value);
-const model = value => typeof value === "string" && value.startsWith("openai/") && MODEL_ID.test(value);
+const model = value => typeof value === "string" && ((value.startsWith("openai/") && MODEL_ID.test(value)) ||
+  (value.startsWith("openrouter/") && exactOpenRouterModel(value.slice(11))));
 const costUnits = value => typeof value === "string" && NANO_USD.test(value);
 const validAt = (fact, at) => time(fact?.observedAt) && time(fact?.validUntil) && fact.observedAt <= at && at < fact.validUntil;
 const matches = (fact, candidate) => fact?.connectionId === candidate.connectionId && fact.model === candidate.model;
@@ -95,7 +98,10 @@ function checkFinancial(candidate, request, at, reasons) {
 
 function assess(candidate, request, at, strategy) {
   const reasons = [];
-  if (candidate.provider !== "openai" || candidate.path !== "direct") reasons.push("unsupported_candidate");
+  if (candidate.path !== "direct" || typeof candidate.model !== "string" || !candidate.model.startsWith(candidate.provider + "/") ||
+      (candidate.provider !== "openai" && !(candidate.provider === "openrouter" && candidate.mode === "budget_manager"))) {
+    reasons.push("unsupported_candidate");
+  }
   if (!request.access.connectionIds.includes(candidate.connectionId)) reasons.push("connection_not_authorized");
   if (candidate.model !== request.model || !request.access.models.includes(candidate.model)) reasons.push("model_not_authorized");
   if (candidate.active !== true) reasons.push("connection_inactive");

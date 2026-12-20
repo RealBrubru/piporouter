@@ -261,14 +261,25 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
   }
 
   function acknowledge(input) {
-    fields(input, [...EVENT_FIELDS, "source", "providerAccepted", "httpStatus", "returnedModel", "evidenceId"]);
+    fields(input, [...EVENT_FIELDS, "source", "providerAccepted", "httpStatus", "returnedModel", "evidenceId", "providerReceipt"]);
     const { source, providerAccepted } = input;
     requireValue(["transport", "provider"].includes(source) && ["unknown", "confirmed"].includes(providerAccepted));
     const evidenceId = input.evidenceId == null ? null : opaqueId(input.evidenceId);
     requireValue(providerAccepted !== "confirmed" || (source === "provider" && evidenceId));
     const httpStatus = input.httpStatus ?? null;
     requireValue(httpStatus === null || (Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599));
-    return change(input, "acknowledge", { source, providerAccepted, httpStatus, returnedModel: modelId(input.returnedModel), evidenceId });
+    let providerReceipt;
+    if (input.providerReceipt !== undefined) {
+      const { generationId, reportedCostUsd, byok, attributable } = input.providerReceipt;
+      fields(input.providerReceipt, ["generationId", "reportedCostUsd", "byok", "attributable"]);
+      requireValue(getAttempt(input.attemptId)?.provider === "openrouter" && /^gen-[A-Za-z0-9_-]{1,150}$/.test(generationId) &&
+        (reportedCostUsd === null || (typeof reportedCostUsd === "string" && reportedCostUsd.length <= 80 &&
+          /^\d+(?:\.\d+)?$/.test(reportedCostUsd))) &&
+        (byok === null || typeof byok === "boolean") && typeof attributable === "boolean");
+      providerReceipt = { generationId, reportedCostUsd, byok, attributable };
+    }
+    return change(input, "acknowledge", { source, providerAccepted, httpStatus, returnedModel: modelId(input.returnedModel),
+      evidenceId, ...(providerReceipt ? { providerReceipt } : {}) });
   }
 
   function markInProgress(input) {

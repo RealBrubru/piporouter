@@ -42,10 +42,12 @@ function transportFailure(error, signal) {
  */
 export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTransport, attestSubmission, attestUsage,
   now = Date.now, instanceId = randomUUID(), mode = "quota_only", readGuardInputs, coverageEpochId, budgetAccounting,
-  budgetNative = false, reviewedGuardResponses = false }) {
+  budgetNative = false, reviewedGuardResponses = false, providerAdapter }) {
   if (![prepareTransport, attestSubmission, attestUsage].every(fn => typeof fn === "function")) {
     throw new TypeError("Protected pilot dependencies are required");
   }
+  const provider = providerAdapter?.id ?? "openai";
+  if (providerAdapter && (!budgetNative || mode !== "budget_manager")) throw new TypeError("Provider adapter requires native budget execution");
   const isBudget = mode === "budget_manager" && typeof budgetAccounting === "function";
   if (budgetNative && (!isBudget || !coverageEpochId)) throw new TypeError("Native budget admission required");
   if (!isBudget && !["quota_only", "quota_guard"].includes(mode)) {
@@ -56,13 +58,13 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
   const registry = createAttemptRegistryRepository(db, { now });
   const executor = new DefaultExecutor("openai");
   const epochId = coverageEpochId ?? randomUUID();
-  const canonical = `openai/${model}`;
+  const canonical = `${provider}/${model}`;
   const readConnection = isBudget
     ? () => db.get(`SELECT c.provider, c.authType, c.isActive, c.updatedAt, c.data FROM providerConnections c
       WHERE c.id=? AND NOT EXISTS (SELECT 1 FROM quotaEnforcementConnections p WHERE p.connectionId=c.id)`, [connectionId])
     : () => db.get(`SELECT c.provider, c.authType, c.isActive, c.updatedAt, c.data
       FROM providerConnections c JOIN quotaEnforcementConnections p ON p.connectionId=c.id WHERE c.id=? AND p.mode=?`, [connectionId, mode]);
-  const isShadowed = () => isOpenAiModelShadowed(db, model);
+  const isShadowed = () => !providerAdapter && isOpenAiModelShadowed(db, model);
 
   return async function handle(request, revalidateSelection, requestContext) {
     const receivedAt = requestContext?.receivedAt ?? now();
@@ -120,7 +122,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
     try {
       if (isShadowed()) return failure(403, "quota_only_unsupported_model");
       const connection = readConnection();
-      if (connection?.provider !== "openai" || connection.authType !== "apikey" || connection.isActive !== 1) {
+      if (connection?.provider !== provider || connection.authType !== "apikey" || connection.isActive !== 1) {
         return failure(403, "quota_only_connection_unavailable");
       }
       const { apiKey } = JSON.parse(connection.data);
@@ -128,12 +130,13 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       // Only the selected key reaches the executor. No overrides, relay links,
       // proxies, provider workspace headers or connection refresh are used.
       const credentials = { apiKey };
-      const url = executor.buildUrl(model, false, 0, credentials);
-      const finalBody = prepareOpenAiDirectBody(executor, model, body, credentials);
-      if (url !== PROVIDERS.openai.baseUrl || !validTextRequest(finalBody, model)) {
+      const url = providerAdapter?.url ?? executor.buildUrl(model, false, 0, credentials);
+      const finalBody = providerAdapter ? providerAdapter.prepare(body, connectionId) : prepareOpenAiDirectBody(executor, model, body, credentials);
+      if (providerAdapter ? !finalBody : (url !== PROVIDERS.openai.baseUrl || !validTextRequest(finalBody, model))) {
         return failure(403, "quota_only_unsupported_submission");
       }
-      const headers = Object.freeze(executor.buildHeaders(credentials, false, url, model, finalBody));
+      const headers = Object.freeze(providerAdapter ? { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }
+        : executor.buildHeaders(credentials, false, url, model, finalBody));
       if (headers.Authorization !== `Bearer ${apiKey}` ||
           Object.keys(headers).some(name => name !== "Authorization" && name !== "Content-Type")) {
         return failure(403, "quota_only_unsupported_submission");
@@ -164,7 +167,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       const previousAttemptId = requestContext?.previousAttemptId;
       version = persist(() => registry.prepare({ request: { id: requestContext?.requestId ?? randomUUID(),
         route: ROUTE, requestedModel: canonical, receivedAt },
-        attempt: { id: attemptId, epochId, provider: "openai", connectionId,
+        attempt: { id: attemptId, epochId, provider, connectionId,
           ...(previousAttemptId ? { purpose: "fallback", previousAttemptId } : { purpose: "primary" }) },
         eventId: randomUUID(), occurredAt: at, knownAt: at })).version;
       stage = "prepared";
@@ -205,21 +208,28 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       const response = await send(isBudget && !budgetNative ? Object.freeze({
         method: submission.method, body: submission.body, signal: submission.signal,
       }) : submission);
-      write("acknowledge", { source: "transport", providerAccepted: "unknown", httpStatus: response.status });
+      let json = null;
+      const readResponse = async () => /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
+        ? (providerAdapter ? providerAdapter.parse(await response.clone().text()) : await response.clone().json()) : null;
+      if (providerAdapter) json = await readResponse().catch(() => null);
+      const receipt = providerAdapter?.receipt(json, proof);
+      write("acknowledge", { source: "transport", providerAccepted: "unknown", httpStatus: response.status,
+        ...(receipt ? { providerReceipt: receipt } : {}) });
       if (response.redirected || (response.status >= 300 && response.status < 400)) {
         write("finish", { state: "closed", outcome: "provider_error" });
         return failure(502, "quota_only_redirect");
       }
-      const json = /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
-        ? await response.clone().json().catch(() => null) : null;
-      if ((isBudget || reviewedGuardResponses) && typeof json?.model === "string" && /^[a-z0-9][a-z0-9_.:-]{0,199}$/i.test(json.model) &&
+      if (!providerAdapter) json = await readResponse().catch(() => null);
+      if ((isBudget || reviewedGuardResponses) && typeof json?.model === "string" &&
+          (providerAdapter ? /^[a-z0-9][a-z0-9_.:/-]{0,199}$/i : /^[a-z0-9][a-z0-9_.:-]{0,199}$/i).test(json.model) &&
           !/^sk-/i.test(json.model)) write("observeReturnedModel", { returnedModel: json.model });
       const usage = normalizeUsage(json?.usage);
       const returnedModelMatches = json?.model === model ||
-        ((budgetNative || (mode === "quota_guard" && reviewedGuardResponses)) &&
+        ((!providerAdapter && (budgetNative || (mode === "quota_guard" && reviewedGuardResponses))) &&
           resolveReviewedModel("openai", json?.model)?.model === model);
-      const complete = response.ok && returnedModelMatches && Array.isArray(json.choices) && json.choices.length === 1 &&
-        Boolean(json.choices[0]?.finish_reason) && usage?.inputTokens != null && usage.outputTokens != null;
+      const complete = response.ok && returnedModelMatches && (!providerAdapter || receipt?.attributable === true) &&
+        Array.isArray(json.choices) && json.choices.length === 1 && Boolean(json.choices[0]?.finish_reason) &&
+        usage?.inputTokens != null && usage.outputTokens != null;
       let usageEventId;
       if (usage) {
         const usageEvent = persist(() => enforcement.recordUsage({ ...event(), usage: { ...usage, quality: "measured", source: "provider",

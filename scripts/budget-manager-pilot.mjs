@@ -28,10 +28,10 @@ const profileKey = "listener";
 async function main() {
   const [command, directory, argument, ...extra] = process.argv.slice(2);
   const port = Number(argument);
-  if (!directory || extra.length || !["init", "serve", "revoke"].includes(command) ||
+  if (!directory || extra.length || !["init", "serve", "revoke", "refresh"].includes(command) ||
       (command === "init" && argument !== undefined) ||
       (command === "serve" && (!Number.isInteger(port) || port < 1024 || port > 65535)) ||
-      (command === "revoke" && !argument)) throw new Error("Invalid Budget Manager pilot command");
+      ((command === "revoke" || command === "refresh") && !argument)) throw new Error("Invalid Budget Manager pilot command");
   process.umask(0o077);
   const root = resolve(directory);
   const file = resolve(root, "db/data.sqlite");
@@ -42,9 +42,12 @@ async function main() {
   const { readSmartRouterPreferences, writeSmartRouterPreferences, validId } = await import("../src/lib/routing/smartRouterPreferences.js");
 
   if (command === "init") {
-    const { model, localApiKey, policy, tariff, connections, strategy = "lowest_estimated_cost", allowColdStart = false } = await stdin();
+    const { model, localApiKey, policy, tariff, connections, provider = "openai", strategy = "lowest_estimated_cost", allowColdStart = false } = await stdin();
+    const { exactOpenRouterModel } = await import("../src/lib/modelCatalog/openRouterCatalog.js");
+    const openrouter = provider === "openrouter";
     const { BUDGET_EXECUTION_RISK_VERSION } = await import("../src/lib/budget/budgetExecutionConstants.js");
-    if (typeof model !== "string" || !/^[a-z0-9][a-z0-9_.:-]{0,100}$/.test(model) ||
+    if (!["openai", "openrouter"].includes(provider) ||
+        (openrouter ? !exactOpenRouterModel(model) : typeof model !== "string" || !/^[a-z0-9][a-z0-9_.:-]{0,100}$/.test(model)) ||
         typeof localApiKey !== "string" || (!/^[a-f0-9]{64}$/.test(localApiKey) && !validProtectedGatewayKey(localApiKey)) ||
         typeof allowColdStart !== "boolean" || policy?.zeroAdditionalChargesRequired !== false ||
         !Array.isArray(connections) || !connections.length || connections.length > 8 ||
@@ -66,9 +69,9 @@ async function main() {
       const { createBudgetReservationRepository } = await import("../src/lib/db/repos/budgetReservationRepo.js");
       await runMigrationOnce(db);
       const repo = createBudgetReservationRepository(db);
-      const bindings = createBudgetExecutionBindings(db, { proofKey });
+      const bindings = createBudgetExecutionBindings(db, { proofKey, provider });
       repo.savePolicy(policy, { expectedRevision: null });
-      repo.saveTariff({ ...tariff, scopeId: policy.scopeId, provider: "openai", model });
+      repo.saveTariff({ ...tariff, scopeId: policy.scopeId, provider, model });
       const stamp = new Date().toISOString();
       const ids = [];
       let maxBodyBytes = 0;
@@ -76,18 +79,18 @@ async function main() {
         const id = randomUUID();
         ids.push(id);
         db.run(`INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt)
-          VALUES (?,'openai','apikey',1,?,?,?)`, [id, JSON.stringify({ apiKey: item.providerApiKey }), stamp, stamp]);
+          VALUES (?,?,'apikey',1,?,?,?)`, [id, provider, JSON.stringify({ apiKey: item.providerApiKey }), stamp, stamp]);
         bindings.enable({ connectionId: id, scopeId: policy.scopeId, model, profile: item.profile, enabled: true,
-          riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION });
+          riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION, ...(openrouter ? { route: item.route } : {}) });
         maxBodyBytes = Math.max(maxBodyBytes, item.profile.maxBodyBytes);
       }
       db.run(`INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy)
-        VALUES (?,?,1,?,1,?,?)`, [keyId, localApiKey, stamp, JSON.stringify(["openai/" + model]),
+        VALUES (?,?,1,?,1,?,?)`, [keyId, localApiKey, stamp, JSON.stringify([provider + "/" + model]),
         JSON.stringify({ mode: "restricted", connectionIds: ids })]);
       if (!writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), strategy, allowColdStart,
         priorityOrder: ids, allowedModes: ["budget_manager"], allowMonetarySpend: true })) throw new Error("Routing consent unavailable");
       db.run("INSERT INTO kv(scope,key,value) VALUES (?,?,?)",
-        [profileScope, profileKey, JSON.stringify({ model, connectionIds: ids, maxBodyBytes })]);
+        [profileScope, profileKey, JSON.stringify({ model, connectionIds: ids, maxBodyBytes, ...(openrouter ? { provider } : {}) })]);
       console.log("Initialized private Budget Manager pilot. Connection IDs in priority order: " + ids.join(", "));
     } finally { db.close(); }
     return;
@@ -104,19 +107,32 @@ async function main() {
   const db = await openQuotaPilotWriter(file, { manageSignals: false });
   let execution;
   try {
-    const { model, connectionIds, maxBodyBytes } = JSON.parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?",
+    const { model, connectionIds, maxBodyBytes, provider = "openai" } = JSON.parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?",
       [profileScope, profileKey])?.value ?? "null");
     const proofKey = readFileSync(proofPath);
+    if (command === "refresh") {
+      if (provider !== "openrouter" || !validId(argument) || !connectionIds.includes(argument)) throw new Error("Unknown OpenRouter pilot connection");
+      const { createOpenRouterResourceClient } = await import("../src/lib/openrouter/client.js");
+      const { createOpenRouterEvidenceStore } = await import("../src/lib/openrouter/budgetProvider.js");
+      const row = db.get("SELECT data FROM providerConnections WHERE id=?", [argument]);
+      await createOpenRouterEvidenceStore(db, { proofKey }).refresh(argument, model, createOpenRouterResourceClient(), JSON.parse(row.data).apiKey);
+      db.close();
+      console.log("OpenRouter resource evidence refreshed. No inference requested.");
+      return;
+    }
     if (command === "revoke") {
       if (!validId(argument) || !connectionIds.includes(argument)) throw new Error("Unknown pilot connection");
-      createBudgetExecutionBindings(db, { proofKey }).revoke(argument, model);
+      createBudgetExecutionBindings(db, { proofKey, provider }).revoke(argument, model);
       db.close();
       console.log("Live budget consent revoked. Existing commitments remain recorded.");
       return;
     }
     const { createBudgetManagerExecution } = await import("../src/lib/routing/budgetManagerExecution.js");
     const { createGuardPilotListener } = await import("../src/lib/quota/guardPilotListener.js");
-    execution = createBudgetManagerExecution({ db, proofKey, expectedKeyId: keyId, connectionIds, model });
+    const providerAdapter = provider === "openrouter"
+      ? (await import("../src/lib/openrouter/budgetProvider.js")).createOpenRouterBudgetProvider({ db, model, proofKey })
+      : undefined;
+    execution = createBudgetManagerExecution({ db, proofKey, expectedKeyId: keyId, connectionIds, model, providerAdapter });
     const server = createGuardPilotListener(execution, { maxBodyBytes });
     await new Promise((resolve, reject) => server.once("error", reject).listen(port, "127.0.0.1", resolve));
     console.log("Isolated Budget Manager listening on IPv4 loopback.");

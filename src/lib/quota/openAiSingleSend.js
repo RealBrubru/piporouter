@@ -10,6 +10,12 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
  * is solely for isolated transport tests; it cannot point to a hostname or proxy.
  */
 export function prepareOpenAiSingleSend({ timeoutMs = 30_000, loopbackOrigin } = {}) {
+  return prepareProtectedSingleSend(OPENAI_ENDPOINT.href, { timeoutMs, loopbackOrigin });
+}
+
+export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopbackOrigin } = {}) {
+  const official = new URL(endpoint);
+  if (official.protocol !== "https:") throw new TypeError("Protected submission requires HTTPS");
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
     throw new TypeError("Invalid OpenAI single-send timeout");
   }
@@ -18,14 +24,14 @@ export function prepareOpenAiSingleSend({ timeoutMs = 30_000, loopbackOrigin } =
       loopback.username || loopback.password || loopback.pathname !== "/" || loopback.search || loopback.hash)) {
     throw new TypeError("Invalid OpenAI loopback origin");
   }
-  const destination = loopback ? new URL(OPENAI_ENDPOINT.pathname, loopback) : OPENAI_ENDPOINT;
+  const destination = loopback ? new URL(official.pathname, loopback) : official;
   const request = loopback ? httpRequest : httpsRequest;
   let used = false;
 
   return function send({ url, method, headers, body, redirect, signal }) {
     if (used) throw new Error("OpenAI dispatcher already used");
     used = true;
-    if (url !== OPENAI_ENDPOINT.href || method !== "POST" || redirect !== "error" ||
+    if (url !== official.href || method !== "POST" || redirect !== "error" ||
         typeof body !== "string" || Object.keys(headers).sort().join(",") !== "Authorization,Content-Type") {
       throw new TypeError("Invalid OpenAI single-send submission");
     }
