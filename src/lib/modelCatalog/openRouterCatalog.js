@@ -37,7 +37,12 @@ export const parseOpenRouterJson = text => JSON.parse(text, (key, value, context
     "usage_weekly", "usage_monthly"].includes(key) && typeof value === "number") ? context?.source ?? null : value);
 
 const pricing = value => Object.fromEntries(Object.entries(value ?? {}).filter(([key]) =>
-  /^[a-zA-Z0-9_-]{1,48}$/.test(key)).map(([key, amount]) => [key, decimalShift(amount)]));
+  key !== "discount" && /^[a-zA-Z0-9_-]{1,48}$/.test(key)).map(([key, amount]) => [key, decimalShift(amount)]));
+const discountMetadata = value => {
+  if (!Object.hasOwn(value ?? {}, "discount")) return {};
+  const discount = value.discount;
+  return { discount: typeof discount === "number" && Number.isFinite(discount) && discount >= 0 ? discount : null };
+};
 const pricingUnits = { prompt: "usd_per_token", completion: "usd_per_token", input_cache_read: "usd_per_token",
   input_cache_write: "usd_per_token", internal_reasoning: "usd_per_token", request: "usd_per_request", image: "usd_per_image" };
 const tokens = v => Number.isSafeInteger(v) && v > 0 ? v : null;
@@ -50,7 +55,7 @@ export function normalizeOpenRouterModels(payload, observedAt, authenticated = f
     exactSelection: exactOpenRouterModel(item.id),
     textOnly: Array.isArray(item.architecture?.input_modalities) && item.architecture.input_modalities.join(",") === "text" &&
       Array.isArray(item.architecture?.output_modalities) && item.architecture.output_modalities.join(",") === "text",
-    pricing: pricing(item.pricing), pricingUnits, contextLength: tokens(item.context_length),
+    pricing: pricing(item.pricing), pricingUnits, ...discountMetadata(item.pricing), contextLength: tokens(item.context_length),
     provenance: openRouterProvenance(authenticated ? "/api/v1/models/user" : "/api/v1/models", observedAt,
       authenticated ? "credential_catalog" : "catalog_reference"),
   }));
@@ -67,7 +72,7 @@ export function normalizeOpenRouterEndpoints(payload, model, observedAt) {
     status: Number.isSafeInteger(item?.status) ? item.status : null,
     parameters: Array.isArray(item?.supported_parameters) ? item.supported_parameters.filter(p => /^[a-z_]{1,48}$/.test(p)) : [],
     contextLength: tokens(item?.context_length), maxInput: tokens(item?.max_prompt_tokens),
-    maxOutput: tokens(item?.max_completion_tokens), pricing: pricing(item?.pricing), pricingUnits,
+    maxOutput: tokens(item?.max_completion_tokens), pricing: pricing(item?.pricing), pricingUnits, ...discountMetadata(item?.pricing),
     tiered: Boolean((item?.variable_pricings != null &&
       (!Array.isArray(item.variable_pricings) || item.variable_pricings.length)) || item?.pricing?.tiers || item?.service_tier),
     provenance: openRouterProvenance("/api/v1/models/{author}/{slug}/endpoints", observedAt, model),
@@ -76,10 +81,13 @@ export function normalizeOpenRouterEndpoints(payload, model, observedAt) {
 
 export function openRouterTokenRates(endpoint) {
   const p = endpoint.pricing;
-  // The first path prices only text Standard requests. Unknown or positive
-  // auxiliary prices and known tiering require a different billing contract.
+  // OpenRouter max_price treats an omitted request fee as zero. An omitted
+  // image rate does not apply to this text-only path. Explicit unknown or
+  // positive prices and tiered or otherwise unknown fees remain unsupported.
+  // Use the listed rates without applying commercial discount metadata.
   const auxiliary = Object.keys(p).filter(k => !["prompt", "completion", "input_cache_read", "input_cache_write", "request", "image"].includes(k));
-  if (endpoint.tiered || p.request !== "0" || p.image !== "0" ||
+  if (endpoint.tiered || endpoint.discount === null ||
+      (Object.hasOwn(p, "request") && p.request !== "0") || (Object.hasOwn(p, "image") && p.image !== "0") ||
       auxiliary.some(k => p[k] !== "0") ||
       (Object.hasOwn(p, "input_cache_write") && p.input_cache_write !== "0")) return null;
   const input = decimalShift(p.prompt, 6), output = decimalShift(p.completion, 6);

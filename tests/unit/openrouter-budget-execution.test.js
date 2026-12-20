@@ -10,7 +10,7 @@ import { MIGRATIONS } from "@/lib/db/migrations/index.js";
 import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
 import { createOpenRouterBudgetProvider, createOpenRouterEvidenceStore } from "@/lib/openrouter/budgetProvider.js";
 import { createOpenRouterResourceClient } from "@/lib/openrouter/client.js";
-import { exactOpenRouterModel, nanoUsd, parseOpenRouterJson } from "@/lib/modelCatalog/openRouterCatalog.js";
+import { exactOpenRouterModel, nanoUsd, normalizeOpenRouterEndpoints, openRouterTokenRates, parseOpenRouterJson } from "@/lib/modelCatalog/openRouterCatalog.js";
 import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
 import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
 import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
@@ -137,6 +137,42 @@ it("preserves catalog identities, scopes and exact generation cost without count
   expect(nanoUsd(parseOpenRouterJson('{"cost":0.000000012390000000001}').cost)).toBe("13");
   expect(exactOpenRouterModel("openrouter/auto")).toBe(false);
   expect(exactOpenRouterModel("fixture/text:floor")).toBe(false);
+});
+
+it("accepts the sparse text-only pricing shape observed on an OpenRouter free route", async () => {
+  const sparse = { prompt: "0", completion: "0", discount: 0 };
+  const [normalized] = normalizeOpenRouterEndpoints({ data: {
+    id: free, endpoints: [endpoint(free, { pricing: sparse, max_prompt_tokens: null, max_completion_tokens: 8192 })],
+  } }, free, clock);
+  expect(normalized).toMatchObject({ pricing: { prompt: "0", completion: "0" }, discount: 0, maxInput: null });
+  expect(Object.keys(normalized.pricing)).toEqual(["prompt", "completion"]);
+  expect(openRouterTokenRates(normalized)).toEqual({ input:"0", cachedInput:"0", cacheWrite:"0", output:"0", reasoning:"0" });
+  await start({ variant: free, lookup: { endpoints: [endpoint(free, { pricing: sparse })] } });
+  reply = res => completion(res, { cost: "0" });
+  expect((await invoke()).status).toBe(200);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].body.provider).toMatchObject({
+    only: [tag], order: [tag], require_parameters: true, allow_fallbacks: false,
+    max_price: { prompt: 0, completion: 0, request: 0, image: 0 },
+  });
+  expect(records()).toMatchObject([{ reserved: "0", measured: "0", state: "measured" }]);
+});
+
+it.each([
+  [{ discount: 0.2 }, true],
+  [{ request: null }, false],
+  [{ image: null }, false],
+  [{ image: "0.01" }, false],
+  [{ prompt: null }, false],
+  [{ completion: null }, false],
+  [{ other_fee: "0.01" }, false],
+  [{ discount: -1 }, false],
+])("separates listed token rates from omitted pricing and metadata: %j", (override, accepted) => {
+  const [normalized] = normalizeOpenRouterEndpoints({ data: { id: paid, endpoints: [
+    endpoint(paid, { pricing: { prompt: "0.0000002", completion: "0.00000125", ...override } }),
+  ] } }, paid, clock);
+  expect(openRouterTokenRates(normalized)).toEqual(accepted
+    ? { input:"0.2", cachedInput:"0.2", cacheWrite:"0.2", output:"1.25", reasoning:"1.25" } : null);
 });
 
 it.each([paid, free])("reserves, dispatches once with explicit routing and settles %s", async variant => {
