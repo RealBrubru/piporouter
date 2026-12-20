@@ -59,7 +59,11 @@ export async function initializeApp() {
         try { removeAllDNSEntriesSync(); } catch { /* best effort */ }
         try { killAllBridges(); } catch { /* best effort */ }
         if (CLOUDFLARE_TUNNEL_AVAILABLE) killCloudflared();
-        process.exit();
+        // The protected gateway owns process shutdown when enabled. Let it
+        // finish pending settlements and close its persistent coverage epoch.
+        if (!(process.env.PIPOROUTER_PROTECTED_GATEWAY_DIR && process.env.NEXT_MANUAL_SIG_HANDLE === "1")) {
+          process.exit();
+        }
       };
       process.on("SIGINT", cleanup);
       process.on("SIGTERM", cleanup);
