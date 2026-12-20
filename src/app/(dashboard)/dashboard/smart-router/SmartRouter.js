@@ -348,6 +348,112 @@ function Decision({ result, name, locale }) {
   </Card>;
 }
 
+const freeStates = {
+  listed_for_credential: "Listed for this credential", not_listed_for_credential: "Missing from the credential catalog",
+  model_removed: "Removed from the catalog", expired: "Evidence expired", indeterminate: "Unknown",
+  listed_active: "Endpoint listed as active", endpoint_unavailable: "Endpoint unavailable",
+  zero_verified: "Zero tariff verified", price_changed: "Nonzero price on an advertised free variant",
+  nonzero: "Nonzero tariff", zero_observed: "Zero charge observed", nonzero_observed: "Nonzero charge observed",
+  rate_limited: "Rate limit observed",
+  complete: "Complete", settled: "Settled", not_evaluated: "Not evaluated",
+  expiration_announced: "Model expiration announced", expiration_date_passed: "Model expiration date passed",
+};
+
+function FreeEvidence({ evidence, locale }) {
+  const [, tick] = useState(0);
+  const at = Date.now();
+  useEffect(() => {
+    const deadlines = [evidence.credentialEvidence?.validUntil, ...evidence.routes.map(route => route.evidence?.validUntil)]
+      .filter(until => Number.isSafeInteger(until) && until > at);
+    if (!deadlines.length) return;
+    const timer = setTimeout(() => tick(value => value + 1), Math.max(0, Math.min(...deadlines) - Date.now()));
+    return () => clearTimeout(timer);
+  }, [at, evidence]);
+  const label = value => t(freeStates[value] ?? "Unknown");
+  const date = at => Number.isSafeInteger(at) ? new Date(at).toLocaleString(locale) : t("Unknown");
+  const credentialExpired = evidence.credentialEvidence?.validUntil <= at;
+  return <div className="space-y-2 border-t border-border pt-3 text-sm">
+    <p className="break-all font-medium">{evidence.model}</p>
+    <p>{evidence.freeAdvertised ? t("Advertised as free") : t("Free status not advertised")}</p>
+    <p>{label(credentialExpired ? "expired" : evidence.credentialAvailability)} · {date(evidence.credentialEvidence?.validUntil)}</p>
+    {evidence.expirationDate && <p>{label(credentialExpired ? "expired" : evidence.lifecycle)} · {evidence.expirationDate} UTC</p>}
+    {evidence.routes.map((route, i) => <div key={i} className="break-words text-text-muted">
+      <p>{route.tag ?? t("Unknown")} · {label(route.evidence?.validUntil <= at ? "expired" : route.pricing)}
+        {" · "}{label(route.evidence?.validUntil <= at ? "expired" : route.availability)}</p>
+      <p>{route.evidence?.source} · {date(route.evidence?.observedAt)} · {t("Valid until")} {date(route.evidence?.validUntil)}</p>
+      {route.rates && <p>{t("Input / output USD per million tokens")} · {route.rates.input} / {route.rates.output}</p>}
+      {route.supportsOutputLimit && <p>{t("Maximum output tokens")} · {route.maxOutputTokens ?? t("Unknown")}</p>}
+    </div>)}
+    <p>{t("Key spending capacity")} · {evidence.keySpendLimit?.evidence.validUntil > at && evidence.keySpendLimit.remainingUsd != null
+      ? "USD " + evidence.keySpendLimit.remainingUsd : t("Unknown")}</p>
+    <p>{t("Free request capacity")} · {label(evidence.freeRequestCapacity)}</p>
+    {evidence.history?.outcome === "rate_limited" && <p>{label("rate_limited")} · {date(evidence.history.observedAt)}</p>}
+    <p>{t("Historical provider charge")} · {label(evidence.history?.pricing)}
+      {evidence.history?.reportedChargeUsd != null && <> · USD {evidence.history.reportedChargeUsd} · {date(evidence.history.observedAt)}</>}</p>
+    {evidence.history && <dl className="grid grid-cols-2 gap-1 text-text-muted">
+      <dt>{t("Transport")}</dt><dd>{evidence.history.httpStatus ? "HTTP " + evidence.history.httpStatus : t("Unknown")}</dd>
+      <dt>{t("Usage measurement")}</dt><dd>{label(evidence.history.measurement)}</dd>
+      <dt>{t("Financial settlement")}</dt><dd>{label(evidence.history.settlement)}</dd>
+      <dt>{t("Functional response")}</dt><dd>{label(evidence.history.functionalResponse)}</dd>
+      {evidence.history.returnedModel && <><dt>{t("Returned model")}</dt><dd className="break-all">{evidence.history.returnedModel}</dd></>}
+    </dl>}
+  </div>;
+}
+
+function FreeDiscovery({ connections, protectedEvidence, locale }) {
+  const [connection, setConnection] = useState("");
+  const [model, setModel] = useState("");
+  const [models, setModels] = useState([]);
+  const [evidence, setEvidence] = useState(null);
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  async function load(action) {
+    setBusy(true);
+    setStatus(null);
+    setEvidence(null);
+    try {
+      const result = await api({ action, connectionId: connection, ...(action !== "list_openrouter_free" && { model: model.trim() }) });
+      if (result.models) {
+        setModels(result.models);
+        if (!result.models.length) setStatus("No free text variants were listed for this credential.");
+      } else setEvidence(result.freeDiscovery);
+    } catch { setStatus("OpenRouter evidence could not be loaded. Try again or read the last saved evidence."); }
+    finally { setBusy(false); }
+  }
+  if (!connections.length && !protectedEvidence?.length && protectedEvidence !== null) return null;
+  return <Card title={t("OpenRouter free model evidence")} icon="info">
+    <div className="space-y-3">
+      <p className="text-sm text-text-muted">{t("Catalog refresh uses provider metadata only. It does not run inference or authorize dispatch.")}</p>
+      {connections.length > 0 && <>
+        <Choice id="openrouter-connection" label="Connection" value={connection} disabled={busy}
+          options={connections.map(({ id, name }) => ({ value: id, label: name ?? t("Connection") + " · " + id.slice(0, 8) }))}
+          onChange={event => { setConnection(event.target.value); setModel(""); setModels([]); setEvidence(null); setStatus(null); }} />
+        <Button type="button" size="sm" variant="secondary" disabled={!connection || busy}
+          onClick={() => load("list_openrouter_free")}>{t("Discover free text models")}</Button>
+        {models.length > 0 && <Choice id="openrouter-free-model" label="Discovered model" value={model} disabled={busy}
+          options={models.map(({ id }) => ({ value: id, label: id }))}
+          onChange={event => { setModel(event.target.value); setEvidence(null); }} />}
+        <Input id="openrouter-exact-model" label={t("Exact OpenRouter model")} value={model}
+          onChange={event => { setModel(event.target.value); setEvidence(null); }}
+          disabled={busy} maxLength={149} placeholder="author/model:free" />
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" disabled={!connection || !model.trim() || busy}
+            onClick={() => load("refresh_openrouter_free")}>{t("Refresh model evidence")}</Button>
+          <Button type="button" size="sm" variant="secondary" disabled={!connection || !model.trim() || busy}
+            onClick={() => load("read_openrouter_free")}>{t("Read saved model evidence")}</Button>
+        </div>
+      </>}
+      {status && <p role="status" className="text-sm">{t(status)}</p>}
+      {evidence && <FreeEvidence evidence={evidence} locale={locale} />}
+      {protectedEvidence === null && <p className="text-sm">{t("Protected OpenRouter evidence is unavailable.")}</p>}
+      {protectedEvidence?.length > 0 && <div>
+        <p className="text-sm font-semibold">{t("Protected gateway evidence")}</p>
+        {protectedEvidence.map((item, index) => <FreeEvidence key={index} evidence={item} locale={locale} />)}
+      </div>}
+    </div>
+  </Card>;
+}
+
 export default function SmartRouter() {
   const locale = useSyncExternalStore(onLocaleChange, getCurrentLocale, () => "en");
   const [index, setIndex] = useState(null);
@@ -405,5 +511,6 @@ export default function SmartRouter() {
       <Simulation keys={index.keys} run={submit} dirty={dirty} busy={busy} />
     </div>}
     {result && <Decision result={result} name={name} locale={locale} />}
+    {index && <FreeDiscovery connections={index.openRouterConnections ?? []} protectedEvidence={index.protectedFreeDiscovery} locale={locale} />}
   </section>;
 }

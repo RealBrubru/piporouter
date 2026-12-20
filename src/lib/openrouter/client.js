@@ -35,9 +35,9 @@ export function createOpenRouterResourceClient({ fetcher = fetch, now = Date.now
   }
 
   return {
-    async catalog() {
+    async catalog(apiKey) {
       const at = now();
-      return normalizeOpenRouterModels(await get("/api/v1/models"), at);
+      return normalizeOpenRouterModels(await get(apiKey ? "/api/v1/models/user" : "/api/v1/models", apiKey), at, Boolean(apiKey));
     },
     async inspect({ model, apiKey, creditsKey }) {
       if (!exactOpenRouterModel(model)) throw new Error("OpenRouter requires an exact model variant");

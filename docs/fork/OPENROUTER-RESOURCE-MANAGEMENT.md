@@ -43,3 +43,44 @@ node scripts/budget-manager-pilot.mjs serve "$pilot_dir" "$pilot_port"
 ```
 
 Refresh performs read-only discovery with the selected credential. Keep the runtime isolated and allow only verified HTTPS to the official OpenRouter host for this pilot. Once separately authorized, submit exactly one short JSON request with model `openrouter/<author>/<slug>` and an explicit `max_completion_tokens` through the isolated listener, or through a separately provisioned experimental gateway budget store. Shut down ingress and review the attempt, barrier, cost fields and reservation before considering any later submission. Preserve uncertain commitments. No real inference was executed for this increment.
+
+## Dynamic free model discovery
+
+Smart Router administration can list exact text-only `:free` variants
+for a configured OpenRouter credential, refresh an exact model through
+official HTTPS GET requests, and display the last saved observation.
+Variant and snapshot suffixes remain part of the identity. A previously
+listed model missing from both catalogs is marked removed from the
+catalog. That signal does not establish permanent provider discontinuation.
+A model missing only from the credential catalog has a separate state.
+
+A free label and verified zero endpoint rates are separate signals.
+Missing token rates cannot establish a zero tariff. A nonzero rate on
+a free variant is flagged. The key's monetary limit, account credits
+and free request capacity are different measures. A historical HTTP
+429 is a rate-limit observation. The supported catalog and key endpoints
+do not establish remaining free calls or the reason for quota exhaustion.
+
+Catalog evidence expires after 60 seconds and credential rotation
+invalidates prior observations. The dashboard uses the existing
+credential-bound evidence store under an administrative namespace.
+Protected Smart Router diagnostics retain their own execution evidence.
+The dashboard can read a configured isolated budget gateway without
+starting it. A certified live attempt with the current binding and
+exact model and endpoint can corroborate a historical provider charge.
+Loopback attempts and unattributable receipts do not verify a zero
+charge. History cannot authorize the next request.
+
+Transport, measurement, settlement and functional results are separate.
+The generic dashboard does not evaluate response content. The isolated
+functional follow-up used one exact free variant, a single protected
+submission and a 256-token ceiling. It returned HTTP 200 and the
+expected response with complete usage and a zero charge, corroborated
+by the generation API. The earlier pilot also settled at zero but
+exhausted its 32-token output allowance before producing visible text.
+
+Refresh is manual in this version. Scheduled updates can reuse the
+collector's persistence and scheduling pattern with provider-specific
+credentials and cadence. Dispatch still requires fresh evidence and
+existing financial controls. This discovery does not run probes or
+inferences and does not change Eligibility Policies or fallback.

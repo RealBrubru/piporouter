@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createBudgetExecutionBindings } from "@/lib/budget/budgetSimulationBindings.js";
-import { BUDGET_EXECUTION_RISK_VERSION } from "@/lib/budget/budgetExecutionConstants.js";
+import { BUDGET_EXECUTION_RISK_VERSION, OPENROUTER_BUDGET_LIVE_EPOCH } from "@/lib/budget/budgetExecutionConstants.js";
 import { MIGRATIONS } from "@/lib/db/migrations/index.js";
 import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
 import { createOpenRouterBudgetProvider, createOpenRouterEvidenceStore } from "@/lib/openrouter/budgetProvider.js";
 import { createOpenRouterResourceClient } from "@/lib/openrouter/client.js";
+import { describeFreeDiscovery, readFreeExecutionObservation } from "@/lib/openrouter/freeDiscovery.js";
+import { readOpenRouterFreeAdmin } from "@/lib/openrouter/freeDiscoveryAdmin.js";
 import { exactOpenRouterModel, nanoUsd, normalizeOpenRouterEndpoints, openRouterTokenRates, parseOpenRouterJson } from "@/lib/modelCatalog/openRouterCatalog.js";
 import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
 import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
@@ -156,6 +158,76 @@ it("accepts the sparse text-only pricing shape observed on an OpenRouter free ro
     max_price: { prompt: 0, completion: 0, request: 0, image: 0 },
   });
   expect(records()).toMatchObject([{ reserved: "0", measured: "0", state: "measured" }]);
+});
+
+it("reports free and paid variants independently and distinguishes expired prices and endpoint unavailability", async () => {
+  const api = discovery(free);
+  const freeEvidence = await api.inspect({ model: free, apiKey: "fixture" });
+  const paidEvidence = await discovery(paid).inspect({ model: paid, apiKey: "fixture" });
+  expect(describeFreeDiscovery(free, freeEvidence, clock)).toMatchObject({
+    freeAdvertised: true, credentialAvailability: "listed_for_credential", freeRequestCapacity: "indeterminate",
+    routes: [{ pricing:"zero_verified", availability:"listed_active", maxOutputTokens:512 }], dispatch:"not_authorized",
+  });
+  expect(describeFreeDiscovery(paid, paidEvidence, clock)).toMatchObject({
+    freeAdvertised:false, routes:[{ pricing:"nonzero" }], dispatch:"not_authorized",
+  });
+  expect(describeFreeDiscovery(free, freeEvidence, clock + 60_000)).toMatchObject({
+    credentialAvailability:"expired", routes:[{ pricing:"expired" }],
+  });
+  expect(describeFreeDiscovery(free, { ...freeEvidence, model:{ ...freeEvidence.model, expirationDate:"2026-05-31" } }, clock))
+    .toMatchObject({ lifecycle:"expiration_date_passed", expirationDate:"2026-05-31" });
+  const changed = await discovery(free, { endpoints: [endpoint(free, { status:1,
+    pricing:{ prompt:"0.0000001", completion:"0", discount:0 } })] }).inspect({ model:free, apiKey:"fixture" });
+  expect(describeFreeDiscovery(free, changed, clock)).toMatchObject({
+    freeAdvertised:true, routes:[{ pricing:"price_changed", availability:"endpoint_unavailable" }],
+  });
+});
+
+it("refreshes, detects removal, and invalidates saved evidence after rotation without creating attempts", async () => {
+  await start({ variant: free });
+  const api = discovery(free);
+  const request = { action:"refresh_openrouter_free", connectionId:id, model:free };
+  const config = { proofKey, now, client:api };
+  expect(await readOpenRouterFreeAdmin(db, { action:"list_openrouter_free", connectionId:id }, config))
+    .toMatchObject({ models:[{ id:free }], dispatch:"not_authorized" });
+  expect(await readOpenRouterFreeAdmin(db, request, config)).toMatchObject({
+    freeDiscovery:{ routes:[{ pricing:"zero_verified" }] },
+  });
+  const rows = (await api.catalog()).filter(item => item.id === paid);
+  const unlisted = { ...api, catalog: async apiKey => apiKey ? rows : api.catalog() };
+  const absent = await readOpenRouterFreeAdmin(db, request, { ...config, client:unlisted });
+  expect(absent.freeDiscovery.credentialAvailability).toBe("not_listed_for_credential");
+  const removed = { ...api, catalog: async () => rows, inspect: vi.fn() };
+  const result = await readOpenRouterFreeAdmin(db, request, { ...config, client:removed });
+  expect(result.freeDiscovery.credentialAvailability).toBe("model_removed");
+  expect(removed.inspect).not.toHaveBeenCalled();
+  db.run("UPDATE providerConnections SET data=? WHERE id=?", [JSON.stringify({ apiKey:"rotated-fixture" }), id]);
+  expect(await readOpenRouterFreeAdmin(db, { ...request, action:"read_openrouter_free" }, config)).toMatchObject({
+    freeDiscovery:{ credentialAvailability:"indeterminate", routes:[], dispatch:"not_authorized" },
+  });
+  expect(sent).toHaveLength(0);
+  expect(records()).toHaveLength(0);
+  expect(dispatches()).toHaveLength(0);
+});
+
+it.each([
+  [200, "0", "zero_observed", "completed"],
+  [200, null, "indeterminate", "completed"],
+  [429, null, "indeterminate", "rate_limited"],
+])("attributes live observations to the verified binding (%s, %s)", async (status, cost, pricing, outcome) => {
+  await start({ variant:free });
+  reply = res => completion(res, { status, ...(cost === null ? { usage:false } : { cost }) });
+  await invoke();
+  const binding = bindings.resolve(id, free, clock);
+  const query = { connectionId:id, model:free, binding, at:clock };
+  expect(readFreeExecutionObservation(db, query)).toBeNull();
+  // Promote this synthetic epoch only in the fixture to exercise the live read filter.
+  db.run("UPDATE inferenceCoverageEpochs SET instrumentationVersion=?", [OPENROUTER_BUDGET_LIVE_EPOCH]);
+  expect(readFreeExecutionObservation(db, query)).toMatchObject({ pricing, reportedChargeUsd:cost,
+    ...(outcome === "rate_limited" && { outcome }) });
+  expect(describeFreeDiscovery(free, evidence, clock, readFreeExecutionObservation(db, query)).freeRequestCapacity)
+    .toBe("indeterminate");
+  expect(readFreeExecutionObservation(db, { ...query, binding:{ ...binding, revision:randomUUID() } })).toBeNull();
 });
 
 it.each([

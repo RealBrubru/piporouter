@@ -460,11 +460,12 @@ it("protects administrative reads, saves and simulation against unauthenticated 
   const handle = adminApi();
   const edit = { action: "save_preferences" };
   const simulation = { action: "simulate" };
-  for (const input of [undefined, edit, simulation]) {
+  const freeDiscovery = { action: "refresh_openrouter_free" };
+  for (const input of [undefined, edit, simulation, freeDiscovery]) {
     expect((await handle(adminRequest(input, { token: null }))).status).toBe(401);
     expect((await handle(adminRequest(input, { token: "oidc" }))).status).toBe(403);
   }
-  for (const input of [edit, simulation]) {
+  for (const input of [edit, simulation, freeDiscovery]) {
     expect((await handle(adminRequest(input, { origin: "https://other.invalid" }))).status).toBe(403);
     expect((await handle(adminRequest(input, { headers: { "x-smart-router-admin": "0" } }))).status).toBe(403);
     expect((await handle(adminRequest(input, { headers: { "sec-fetch-site": "cross-site" } }))).status).toBe(403);
