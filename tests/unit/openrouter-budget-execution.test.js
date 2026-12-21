@@ -263,6 +263,30 @@ it.each([paid, free])("reserves, dispatches once with explicit routing and settl
   expect(JSON.parse(ack.details).providerReceipt).toMatchObject({ generationId:"gen-fixture-id", attributable:true, byok:false });
 });
 
+it("preserves the Hermes token cap and reasoning effort on a verified OpenRouter endpoint", async () => {
+  await start({ variant:free, lookup:{ endpoints:[endpoint(free, { supported_parameters:["max_tokens","reasoning"] })] } });
+  const result = await invoke({ max_completion_tokens:undefined, max_tokens:32, reasoning_effort:"low" });
+  expect(result.status).toBe(200);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].body).toMatchObject({ max_tokens:32, reasoning:{ effort:"low" }, stream:false,
+    provider:{ only:[tag], allow_fallbacks:false, require_parameters:true,
+      max_price:{ prompt:0, completion:0, request:0, image:0 } } });
+  expect(sent[0].body).not.toHaveProperty("reasoning_effort");
+  expect(JSON.parse(records()[0].estimateInput).usage.output).toBe("32");
+  expect(dispatches()).toHaveLength(1);
+});
+
+it.each([
+  { max_tokens: 31 }, { max_tokens: 0 }, { max_completion_tokens: undefined, max_tokens: 257 },
+  { reasoning_effort:"low" }, { reasoning_effort:"unknown" }, { reasoning_effort:null },
+  { reasoning_effort:"low", reasoning:{ effort:"high" } }, { tools:[] }, { stream:true },
+])("fails closed for incompatible Hermes parameters %j", async extra => {
+  await start({ variant:free });
+  expect((await invoke(extra)).status).toBe(403);
+  expect(sent).toHaveLength(0);
+  expect(records()).toHaveLength(0);
+});
+
 it.each([
   ["expired", {}, () => { clock += 61_000; }],
   ["no key evidence", { lookup: { denied: true } }, () => {}],
