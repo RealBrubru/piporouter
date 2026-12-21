@@ -13,18 +13,36 @@ const validAt = (e, at) => Number.isSafeInteger(e?.observedAt) && Number.isSafeI
   e.observedAt <= at && at < e.validUntil && e.validUntil - e.observedAt <= 60_000;
 const categoryOrder = ["input", "cachedInput", "cacheWrite", "output", "reasoning"];
 const unavailable = reason => ({ snapshot: null, reason });
+const REASONING_HISTORY_FIELDS = ["reasoning", "reasoning_content"];
 const REASONING_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 function parseOpenRouterTextRequest(input, canonical) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const { max_tokens: legacy, reasoning_effort: effort, ...body } = input;
+  const { max_tokens: legacy, reasoning_effort: effort, messages, ...body } = input;
   if (Object.hasOwn(input, "max_tokens") &&
       (!Number.isSafeInteger(legacy) || legacy <= 0 ||
         (Object.hasOwn(body, "max_completion_tokens") && body.max_completion_tokens !== legacy))) return null;
   if (Object.hasOwn(input, "reasoning_effort") && !REASONING_EFFORTS.has(effort)) return null;
+  if (!Array.isArray(messages)) return null;
+  const textMessages = [], wireMessages = [];
+  let hasReasoningHistory = false;
+  for (const message of messages) {
+    if (!message || typeof message !== "object" || Array.isArray(message)) return null;
+    const { role, content, ...metadata } = message;
+    const fields = Object.keys(metadata);
+    if (fields.length > 0) {
+      if (role !== "assistant" || fields.some(field => !REASONING_HISTORY_FIELDS.includes(field) ||
+          typeof metadata[field] !== "string")) return null;
+      if (fields.length === 2 && metadata.reasoning !== metadata.reasoning_content) return null;
+      hasReasoningHistory = true;
+    }
+    textMessages.push({ role, content });
+    // OpenRouter defines these as aliases. Keep one copy when Hermes sends both.
+    wireMessages.push(fields.length === 2 ? { role, content, reasoning: metadata.reasoning } : message);
+  }
   const output = body.max_completion_tokens ?? legacy;
-  return validTextRequest({ ...body, max_completion_tokens: output }, canonical)
-    ? { output, effort, messages: body.messages } : null;
+  return validTextRequest({ ...body, messages: textMessages, max_completion_tokens: output }, canonical,
+    { allowAssistantHistory: true }) ? { output, effort, hasReasoningHistory, messages: wireMessages } : null;
 }
 
 export function createOpenRouterEvidenceStore(db, { proofKey, administrative = false }) {
@@ -79,7 +97,9 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     const rates = openRouterTokenRates(endpoint);
     if (!rates || categoryOrder.some(category => decimalBudgetRate(rates[category]) !== decimalBudgetRate(binding.tariff.rates[category])) ||
         binding.tariff.priceKind !== "standard" || (model.endsWith(":free") && Object.values(rates).some(rate => rate !== "0"))) return null;
-    return { endpoint, rates, key };
+    const contextLength = row.contextLength === null || row.contextLength === undefined
+      ? endpoint.contextLength : Math.min(row.contextLength, endpoint.contextLength);
+    return { endpoint, rates, key, contextLength };
   }
 
   function prepare(body, connectionId) {
@@ -89,7 +109,7 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     if (binding.reason || !input) return null;
     const observation = observe(connectionId, binding, at);
     if (!observation || input.output > binding.profile.maxCompletionTokens || input.output > observation.endpoint.maxOutput ||
-        (input.effort !== undefined && !observation.endpoint.parameters.includes("reasoning"))) return null;
+        ((input.effort !== undefined || input.hasReasoningHistory) && !observation.endpoint.parameters.includes("reasoning"))) return null;
     const { rates } = observation;
     return { model, messages: input.messages, max_tokens: input.output, stream: false,
       ...(input.effort !== undefined && { reasoning: { effort: input.effort } }),
@@ -100,11 +120,12 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
   function estimate(body, binding, connectionId, at) {
     const observation = observe(connectionId, binding, at);
     const inputBytes = Buffer.byteLength(body);
-    if (!observation || inputBytes > binding.profile.maxBodyBytes) return { reason: "openrouter_route_or_pricing_unavailable" };
+    if (!observation) return { reason: "openrouter_route_or_pricing_unavailable" };
+    if (inputBytes > binding.profile.maxBodyBytes) return { reason: "openrouter_context_unavailable" };
     const output = JSON.parse(body).max_tokens;
     const input = (BigInt(inputBytes) * BigInt(binding.profile.inputPaddingPercent) + 99n) / 100n;
     const endpoint = observation.endpoint;
-    if (input + BigInt(output) > BigInt(endpoint.contextLength) || (endpoint.maxInput !== null && input > BigInt(endpoint.maxInput))) {
+    if (input + BigInt(output) > BigInt(observation.contextLength) || (endpoint.maxInput !== null && input > BigInt(endpoint.maxInput))) {
       return { reason: "openrouter_context_unavailable" };
     }
     return { usage: { input: String(input), output: String(output), cachedInput: "0", cacheWrite: "0", reasoning: "0" },
@@ -162,7 +183,7 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
       if (!wire) return null;
       const serialized = JSON.stringify(wire);
       const estimateResult = estimate(serialized, binding, connectionId, now());
-      if (!estimateResult.usage) return null;
+      if (!estimateResult.usage) return { reason: estimateResult.reason };
       const view = createBudgetReservationRepository(db, { now }).inspectSubmission({ scopeId: binding.scopeId,
         provider: "openrouter", model, tariffRevision: binding.tariff.revision, usage: estimateResult.usage, previewOpening: true });
       const shifted = decimalShift(estimateResult.keyRemaining, 9);
@@ -191,8 +212,8 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
           diagnostics.push({ connectionId, issue: "openrouter_free_diagnostics_unavailable" });
         }
       }
-      if (!current) {
-        diagnostics.push({ connectionId, issue: "openrouter_route_or_pricing_unavailable" });
+      if (!current || current.reason) {
+        diagnostics.push({ connectionId, issue: current?.reason ?? "openrouter_route_or_pricing_unavailable" });
         return [item];
       }
       const { serialized, estimateResult, view, binding, fitsKey } = current;

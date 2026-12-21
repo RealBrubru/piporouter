@@ -80,10 +80,13 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     const candidates = result.snapshot.candidates.filter(candidate => ids.has(candidate.connectionId) && candidate.mode === "budget_manager");
     const plan = planSmartRoute({ ...result.snapshot, candidates });
     if (plan.state !== "planned") {
-      const missingOpenRouterEvidence = providerAdapter?.id === "openrouter" && candidates.length > 0 &&
-        candidates.every(candidate => result.diagnostics?.some(diagnostic =>
-          diagnostic.connectionId === candidate.connectionId && diagnostic.issue === "openrouter_route_or_pricing_unavailable"));
-      return refuse(403, missingOpenRouterEvidence ? "openrouter_route_or_pricing_unavailable" : plan.state);
+      if (providerAdapter?.id === "openrouter" && candidates.length > 0) {
+        const allBlockedBy = reason => candidates.every(candidate => result.diagnostics?.some(diagnostic =>
+          diagnostic.connectionId === candidate.connectionId && diagnostic.issue === reason));
+        if (allBlockedBy("openrouter_context_unavailable")) return refuse(403, "openrouter_context_unavailable");
+        if (allBlockedBy("openrouter_route_or_pricing_unavailable")) return refuse(403, "openrouter_route_or_pricing_unavailable");
+      }
+      return refuse(403, plan.state);
     }
     const id = plan.order[0];
     const selection = result.budgetSelections.get(id);

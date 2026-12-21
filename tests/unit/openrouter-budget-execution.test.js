@@ -55,12 +55,12 @@ function completion(res, { status = 200, byok = false, cost = "0.00001", returne
   res.end(JSON.stringify(body).replace('"__COST__"', cost));
 }
 
-function discovery(variant, { endpoints = [endpoint(variant)], limit = "0.01", denied = false } = {}) {
+function discovery(variant, { endpoints = [endpoint(variant)], limit = "0.01", denied = false, catalog = modelCatalog } = {}) {
   return createOpenRouterResourceClient({ now, fetcher: async (url, options) => {
     expect(options.method).toBe("GET");
     expect(options.redirect).toBe("error");
     expect(new URL(url).origin).toBe("https://openrouter.ai");
-    if (url.endsWith("/models") || url.endsWith("/models/user")) return json({ data: modelCatalog });
+    if (url.endsWith("/models") || url.endsWith("/models/user")) return json({ data: catalog });
     if (url.endsWith("/key")) return denied ? json({},403) : json({ data: { limit: 0.02, limit_remaining: limit, usage: 0.01 } });
     if (url.endsWith("/credits")) return json({ data: { total_credits: 12.25, total_usage: 3.75 } });
     if (url.includes("/generation?")) return new Response('{"data":{"id":"gen-fixture-id","model":"fixture/text","total_cost":1.239e-8,"upstream_inference_cost":1000,"is_byok":false}}',
@@ -276,10 +276,109 @@ it("preserves the Hermes token cap and reasoning effort on a verified OpenRouter
   expect(dispatches()).toHaveLength(1);
 });
 
+it("settles independent turns while estimating the complete history and counting reasoning once", async () => {
+  await start();
+  const messages = [{ role: "system", content: "fixture context" }, { role: "user", content: "first" }];
+  reply = res => completion(res, { id: "gen-first" });
+  expect((await invoke({ messages })).status).toBe(200);
+  messages.push({ role: "assistant", content: "first answer" }, { role: "user", content: "second" });
+  reply = res => completion(res, { id: "gen-second" });
+  expect((await invoke({ messages })).status).toBe(200);
+  expect(sent[1].body.messages).toEqual(messages);
+  const estimates = records().map(row => JSON.parse(row.estimateInput).usage);
+  expect(BigInt(estimates[1].input)).toBeGreaterThan(BigInt(estimates[0].input));
+  expect(estimates[1]).toMatchObject({ output: "32", reasoning: "0" });
+  expect(records()).toMatchObject([{ state: "measured", measured: "7200" }, { state: "measured", measured: "7200" }]);
+  expect(new Set(records().map(row => row.attemptId)).size).toBe(2);
+  expect(dispatches()).toHaveLength(2);
+});
+
+it.each([
+  [{ reasoning_content: "synthetic" }, { reasoning_content: "synthetic" }],
+  [{ reasoning: "synthetic" }, { reasoning: "synthetic" }],
+  [{ reasoning: "synthetic", reasoning_content: "synthetic" }, { reasoning: "synthetic" }],
+])("preserves OpenRouter assistant reasoning on wire for %j", async (metadata, wire) => {
+  await start({ variant: free, lookup: { endpoints: [endpoint(free, { supported_parameters: ["max_tokens", "reasoning"] })] } });
+  const messages = [{ role: "user", content: "first" }, { role: "assistant", content: "OK" },
+    { role: "user", content: "next" }];
+  reply = res => completion(res, { id: "gen-before-replay", cost: "0" });
+  expect((await invoke({ messages, reasoning_effort: "low" })).status).toBe(200);
+  Object.assign(messages[1], metadata);
+  reply = res => completion(res, { id: "gen-after-replay", cost: "0" });
+  expect((await invoke({ messages, reasoning_effort: "low" })).status).toBe(200);
+  expect(sent[1].body.messages).toEqual([messages[0], { role: "assistant", content: "OK", ...wire }, messages[2]]);
+  const estimates = records().map(row => BigInt(JSON.parse(row.estimateInput).usage.input));
+  expect(estimates[1]).toBeGreaterThan(estimates[0]);
+  expect(dispatches()).toHaveLength(2);
+});
+
+it("requires endpoint reasoning evidence even when only the history carries reasoning", async () => {
+  await start({ variant: free });
+  const messages = [{ role: "user", content: "first" },
+    { role: "assistant", content: "OK", reasoning_content: "synthetic" }, { role: "user", content: "next" }];
+  expect((await invoke({ messages })).status).toBe(403);
+  expect(sent).toHaveLength(0);
+  expect(records()).toHaveLength(0);
+});
+
+it.each([
+  ["catalog context", { context_length: 8000 }],
+  ["endpoint context", { context_length: 990 }],
+  ["endpoint input", { max_prompt_tokens: 950 }],
+])("rejects the second turn when it exceeds %s", async (bound, limits) => {
+  const catalog = bound === "catalog context" ? modelCatalog.map(row => ({ ...row, context_length: 1700 })) : modelCatalog;
+  await start({ variant: free, lookup: { endpoints: [endpoint(free, limits)], catalog } });
+  reply = res => completion(res, { cost: "0" });
+  expect((await invoke()).status).toBe(200);
+  const historySize = bound === "catalog context" ? 1600 : 500;
+  const messages = [{ role: "user", content: "first" },
+    { role: "assistant", content: "a".repeat(historySize) }, { role: "user", content: "next" }];
+  const response = await invoke({ messages });
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: { code: "openrouter_context_unavailable" } });
+  expect(sent).toHaveLength(1);
+  expect(records()).toHaveLength(1);
+});
+
+it.each(["unavailable", "changed price", "expired", "exhausted", "error"])(
+  "does not submit another turn after %s without a new valid admission", async state => {
+    const isFree = state !== "exhausted";
+    await start(isFree ? { variant: free } : {});
+    reply = res => completion(res, { id: "gen-first", cost: isFree ? "0" : "0.000499999" });
+    expect((await invoke()).status).toBe(200);
+    if (state === "unavailable" || state === "changed price") {
+      const next = state === "unavailable" ? { status: 1 } : { pricing: { prompt: "0.000001", completion: "0" } };
+      await createOpenRouterEvidenceStore(db, { proofKey }).refresh(id, model,
+        discovery(model, { endpoints: [endpoint(model, next)] }), credential(id));
+    }
+    if (state === "expired") clock += 60_001;
+    if (state === "error") reply = res => completion(res, { id: "gen-error", status: 503, usage: false });
+    const response = await invoke({ messages: [{ role: "user", content: "first" },
+      { role: "assistant", content: "answer" }, { role: "user", content: "second" }] });
+    if (state === "error") {
+      expect(response.status).toBe(503);
+      expect(sent).toHaveLength(2);
+      expect(dispatches()).toHaveLength(2);
+    } else {
+      expect(response.status).toBe(403);
+      expect(sent).toHaveLength(1);
+      expect(records()).toHaveLength(1);
+    }
+  },
+);
+
 it.each([
   { max_tokens: 31 }, { max_tokens: 0 }, { max_completion_tokens: undefined, max_tokens: 257 },
   { reasoning_effort:"low" }, { reasoning_effort:"unknown" }, { reasoning_effort:null },
   { reasoning_effort:"low", reasoning:{ effort:"high" } }, { tools:[] }, { stream:true },
+  { response_format: { type: "json_schema" } },
+  { messages: [{ role: "user", content: "first" }, { role: "assistant", content: "", tool_calls: [] },
+    { role: "user", content: "next" }] },
+  { messages: [{ role: "user", content: "first" }, { role: "assistant", content: "prefill" }] },
+  { messages: [{ role: "tool", content: "result" }, { role: "user", content: "next" }] },
+  { messages: [{ role: "user", content: "next", reasoning_content: "synthetic" }] },
+  { messages: [{ role: "user", content: "first" }, { role: "assistant", content: "OK", reasoning: "a", reasoning_content: "b" },
+    { role: "user", content: "next" }] },
 ])("fails closed for incompatible Hermes parameters %j", async extra => {
   await start({ variant:free });
   expect((await invoke(extra)).status).toBe(403);

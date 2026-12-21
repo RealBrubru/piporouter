@@ -2,14 +2,17 @@ const UNACCEPTED_AUTH_HEADERS = ["x-api-key", "x-goog-api-key", "x-9r-cli-token"
 const BODY_FIELDS = ["model", "messages", "max_completion_tokens", "n", "stream"];
 const TEXT_ROLES = ["user", "system"];
 
-export function validTextRequest(body, model) {
+export function validTextRequest(body, model, { allowAssistantHistory = false } = {}) {
   return body && typeof body === "object" && Object.keys(body).every(key => BODY_FIELDS.includes(key)) &&
     body.model === model && (body.stream === undefined || body.stream === false) &&
     (body.n === undefined || body.n === 1) &&
     Number.isSafeInteger(body.max_completion_tokens) && body.max_completion_tokens > 0 &&
     Array.isArray(body.messages) && body.messages.length > 0 &&
     body.messages.every(message => message && Object.keys(message).length === 2 &&
-      TEXT_ROLES.includes(message.role) && typeof message.content === "string");
+      (TEXT_ROLES.includes(message.role) || (allowAssistantHistory && message.role === "assistant")) &&
+      typeof message.content === "string") &&
+    (!allowAssistantHistory || !body.messages.some(message => message.role === "assistant") ||
+      (body.messages.at(-1).role === "user" && body.messages.find(message => message.role !== "system")?.role === "user"));
 }
 
 export function hasProtectedOpenAiAuth(request) {
