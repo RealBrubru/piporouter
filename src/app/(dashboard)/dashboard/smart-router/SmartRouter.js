@@ -400,7 +400,102 @@ function FreeEvidence({ evidence, locale }) {
   </div>;
 }
 
-function FreeDiscovery({ connections, protectedEvidence, locale }) {
+const lifecycleLabels = {
+  model_added: "Model listed", free_variant_added: "Free variant listed", model_removed: "Removed from the catalog",
+  expiration_announced: "Model expiration announced", credential_listing_changed: "Credential catalog visibility changed",
+  expiration_date_passed: "Model expiration date passed",
+  price_changed: "Price changed", price_class_changed: "Zero or paid pricing changed",
+  endpoint_added: "Endpoint listed", endpoint_status_changed: "Endpoint availability changed",
+  endpoint_output_limit_changed: "Endpoint output limit changed", key_limit_changed: "Key limit changed",
+  endpoint_collection_failed: "Endpoint lookup failed",
+  account_credits_changed: "Account credits changed", succeeded: "Metadata collected", rate_limited: "Rate limit observed",
+  partial_response: "Partial metadata response", authorization: "Provider authorization declined",
+  lookup_failed: "Metadata lookup failed", http_error: "Provider metadata request failed", configuration: "Configuration unavailable",
+  busy: "Collection already running", backoff: "Collection is waiting for its next retry", disabled: "Collection runtime disabled",
+  superseded: "Connection settings changed during collection", unavailable: "Collection unavailable", cancelled: "Collection cancelled",
+};
+
+function OpenRouterLifecycle({ connection, runtimeEnabled, locale }) {
+  const [view, setView] = useState(null);
+  const [enabled, setEnabled] = useState(false);
+  const [minutes, setMinutes] = useState("15");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState(null);
+  const display = code => t(lifecycleLabels[code] ?? "Unknown");
+  const date = at => Number.isSafeInteger(at) ? new Date(at).toLocaleString(locale) : t("Unknown");
+  const apply = data => {
+    setView(data.lifecycle);
+    setEnabled(data.lifecycle.enabled);
+    setMinutes(String(data.lifecycle.intervalMinutes));
+  };
+  useEffect(() => {
+    const controller = new AbortController();
+    api({ action: "read_openrouter_lifecycle", connectionId: connection }, controller.signal)
+      .then(data => { if (!controller.signal.aborted) apply(data); })
+      .catch(() => { if (!controller.signal.aborted) setMessage("lookup_failed"); });
+    return () => controller.abort();
+  }, [connection]);
+  async function submit(action, fields) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const data = await api({ action, connectionId: connection, ...fields });
+      apply(data);
+      if (data.refresh) setMessage(data.refresh.state);
+    } catch {
+      setMessage("lookup_failed");
+    } finally { setBusy(false); }
+  }
+  return <div className="space-y-3 border-t border-border pt-3 text-sm">
+    <p className="font-medium">{t("Periodic resource discovery")}</p>
+    {!runtimeEnabled && <p className="text-text-muted">{display("disabled")}</p>}
+    {view?.credentialChanged && <p role="status">{t("Save discovery settings again for the rotated credential.")}</p>}
+    {view && <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+      event.preventDefault();
+      submit("configure_openrouter_lifecycle", { enabled, intervalMinutes: Number(minutes) });
+    }}>
+      <Check label="Enable periodic collection" checked={enabled} disabled={busy}
+        onChange={event => setEnabled(event.target.checked)} />
+      <Input label={t("Interval in minutes")} type="number" min={1} max={1440} required value={minutes}
+        onChange={event => setMinutes(event.target.value)} disabled={busy} />
+      <Button type="submit" size="sm" disabled={busy}>{t("Save collection settings")}</Button>
+    </form>}
+    <div className="flex flex-wrap gap-2">
+      <Button type="button" variant="secondary" size="sm" disabled={!runtimeEnabled || busy}
+        onClick={() => submit("refresh_openrouter_lifecycle")}>{t("Collect resource metadata")}</Button>
+      <Button type="button" variant="secondary" size="sm" disabled={busy}
+        onClick={() => submit("read_openrouter_lifecycle")}>{t("Read collection status")}</Button>
+    </div>
+    {message && <p role="status">{display(message)}</p>}
+    {view && <dl className="grid grid-cols-2 gap-1 text-text-muted">
+      <dt>{t("Last successful collection")}</dt><dd>{date(view.lastSuccess)}</dd>
+      <dt>{t("Last collection attempt")}</dt><dd>{view.inProgress ? display("busy") :
+        view.lastAttempt ? display(view.lastAttempt.code) + " · " + date(view.lastAttempt.finishedAt) : t("Unknown")}</dd>
+      <dt>{t("Next scheduled collection")}</dt><dd>{view.enabled && runtimeEnabled ? date(view.nextAt) : t("Unknown")}</dd>
+      <dt>{t("Account credit evidence")}</dt><dd>{view.credits?.remaining != null
+        ? "USD " + view.credits.remaining + " · " + date(view.credits.evidence.observedAt) : t("Unknown")}</dd>
+    </dl>}
+    {view?.history.length > 0 && <details>
+      <summary>{t("Recent collection changes and failures")}</summary>
+      <ul className="mt-2 space-y-2">
+        {view.history.map((run, index) => <li key={index}>
+          <p>{date(run.finishedAt)} · {display(run.code)}</p>
+          <ul className="ml-4 list-disc">
+            {run.changes.map((change, i) => <li key={i} className="break-all">
+              {display(change.kind)} {[change.model, change.endpoint, change.component].filter(Boolean).join(" · ")}
+              {change.before != null && " · " + String(change.before) + " → " + String(change.after)}
+              {change.before == null && change.after != null && " · " + (change.kind === "endpoint_collection_failed"
+                ? display(change.after) : String(change.after))}
+            </li>)}
+          </ul>
+          {run.changeCount > run.changes.length && <p>{t("Changes shown")} · {run.changes.length}/{run.changeCount}</p>}
+        </li>)}
+      </ul>
+    </details>}
+  </div>;
+}
+
+function FreeDiscovery({ connections, protectedEvidence, locale, runtimeEnabled }) {
   const [connection, setConnection] = useState("");
   const [model, setModel] = useState("");
   const [models, setModels] = useState([]);
@@ -417,6 +512,7 @@ function FreeDiscovery({ connections, protectedEvidence, locale }) {
         setModels(result.models);
         if (!result.models.length) setStatus("No free text variants were listed for this credential.");
       } else setEvidence(result.freeDiscovery);
+      if (result.refresh?.state && result.refresh.state !== "succeeded") setStatus(lifecycleLabels[result.refresh.state] ?? "Unknown");
     } catch { setStatus("OpenRouter evidence could not be loaded. Try again or read the last saved evidence."); }
     finally { setBusy(false); }
   }
@@ -443,6 +539,7 @@ function FreeDiscovery({ connections, protectedEvidence, locale }) {
             onClick={() => load("read_openrouter_free")}>{t("Read saved model evidence")}</Button>
         </div>
       </>}
+      {connection && <OpenRouterLifecycle key={connection} connection={connection} runtimeEnabled={runtimeEnabled} locale={locale} />}
       {status && <p role="status" className="text-sm">{t(status)}</p>}
       {evidence && <FreeEvidence evidence={evidence} locale={locale} />}
       {protectedEvidence === null && <p className="text-sm">{t("Protected OpenRouter evidence is unavailable.")}</p>}
@@ -511,6 +608,7 @@ export default function SmartRouter() {
       <Simulation keys={index.keys} run={submit} dirty={dirty} busy={busy} />
     </div>}
     {result && <Decision result={result} name={name} locale={locale} />}
-    {index && <FreeDiscovery connections={index.openRouterConnections ?? []} protectedEvidence={index.protectedFreeDiscovery} locale={locale} />}
+    {index && <FreeDiscovery connections={index.openRouterConnections ?? []} protectedEvidence={index.protectedFreeDiscovery}
+      runtimeEnabled={index.openRouterDiscoveryEnabled} locale={locale} />}
   </section>;
 }

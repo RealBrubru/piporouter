@@ -28,7 +28,7 @@ function windowFor(job, timestamp) {
   return { start: Math.max(0, start), end };
 }
 
-function delayAfterFailure(error, failures) {
+export function delayAfterFailure(error, failures) {
   if (error?.code === "authorization" || error?.code === "configuration") return CONFIGURATION_RETRY_MS;
   const backoff = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** (failures - 1));
   return Math.max(backoff, error?.retryAfterMs ?? 0);
@@ -37,7 +37,7 @@ function delayAfterFailure(error, failures) {
 export function createQuotaScheduler({
   repository, adapters, enabled = false, concurrency = 2, pollMs = 1000,
   now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout,
-  onError = () => {},
+  onError = () => {}, additionalJobs = () => [],
 }) {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 16 ||
       !Number.isSafeInteger(pollMs) || pollMs < 1) throw new TypeError("Invalid quota scheduler options");
@@ -104,6 +104,18 @@ export function createQuotaScheduler({
         .catch(() => onError()).finally(() => active.delete(key));
       active.set(key, { promise, resolution: job.resolution, startedAt: timestamp });
     }
+    for (const job of additionalJobs(timestamp)) {
+      if (active.size >= concurrency) break;
+      runAdditional(job)?.catch(onError);
+    }
+  }
+
+  function runAdditional({ key, run }) {
+    if (!controller || controller.signal.aborted || active.size >= concurrency || active.has(key)) return null;
+    const signal = controller.signal;
+    const promise = Promise.resolve().then(() => run(signal)).finally(() => active.delete(key));
+    active.set(key, { promise, startedAt: now() });
+    return promise;
   }
 
   function pulse() {
@@ -145,5 +157,5 @@ export function createQuotaScheduler({
     return job?.resolution === resolution ? job.startedAt : null;
   }
 
-  return { start, stop, startedAt };
+  return { start, stop, startedAt, runAdditional };
 }

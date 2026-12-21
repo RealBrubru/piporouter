@@ -79,11 +79,9 @@ expected response with complete usage and a zero charge, corroborated
 by the generation API. The earlier pilot also settled at zero but
 exhausted its 32-token output allowance before producing visible text.
 
-Refresh is manual in this version. Scheduled updates can reuse the
-collector's persistence and scheduling pattern with provider-specific
-credentials and cadence. Dispatch still requires fresh evidence and
-existing financial controls. This discovery does not run probes or
-inferences and does not change Eligibility Policies or fallback.
+Dispatch requires fresh evidence and existing financial controls.
+Discovery does not run inference probes or change Eligibility Policies
+or fallback.
 
 ## Protected gateway and client onboarding
 
@@ -120,3 +118,48 @@ features, retries and fallback in the test profile. If the installed
 client cannot emit the supported request, stop the trial and review
 the compatibility gap before enabling live credentials. Switching back
 to the original profile needs no change to its configuration.
+
+## Periodic resource discovery and lifecycle
+
+The production runtime supports the optional
+`OPENROUTER_DISCOVERY_ENABLED=true` switch. Configure a direct OpenRouter
+API-key connection and its interval in the Smart Router administration
+page. Collection is disabled by default, and each connection requires
+separate opt-in for scheduled work. Manual collection and an exact-model
+refresh use the same Collector queue and provider lease. Keep outbound
+access restricted to the official HTTPS metadata service. Do not reuse
+this administrative store for protected execution credentials.
+
+Collection uses GET only for the public model list, credential model
+list, exact model and endpoint records, key limits, and credits if
+the existing key permits access. It reuses the public model response for
+up to 60 seconds. Endpoint requests rotate through up to eight exact
+text models per cycle. An exact manual refresh can include one additional
+selected model. A newly listed free variant keeps its exact ID, separate
+from the paid model and any discovery aliases.
+
+History records provider source, effective scope and observation time.
+Known prices, status, spending limits and credit observations can
+record changes. An explicit expiration date is shown independently
+of listing status. Model removal requires absence from both lists
+and a corroborating 404 for the exact public model. An incomplete
+catalog, failed read or missing monetary field does not erase the
+previous comparison point or imply a zero. A model's absence from an
+endpoint sample does not establish a permanent endpoint removal.
+
+An SQLite lease serializes the OpenRouter jobs across processes and
+expires after an interrupted owner. Durable scheduling and failure
+history survive restart. HTTP 429 uses the Collector backoff and
+honors Retry-After up to one day. A rotated credential starts a
+separate observation scope and scheduled collection pauses until the
+administrator saves the configuration again. The page shows recent
+changes and failures and retains the original observation timestamps.
+The full change records remain in the local database.
+
+Automated observations are diagnostic, with a 60-second validity
+window. The configured cadence and endpoint rotation can leave some
+observations expired. Data from this schedule does not authorize a
+connection, accept a tariff, refresh the protected execution store
+or substitute for its revalidation at dispatch. The monetary limit
+on a key and the account credit balance do not measure remaining
+free requests.

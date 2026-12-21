@@ -4,6 +4,9 @@ import { createSmartRouterSnapshotAdapter } from "./smartRouterSnapshot.js";
 import { planSmartRoute } from "./smartRouter.js";
 import { readOpenRouterFreeAdmin } from "../openrouter/freeDiscoveryAdmin.js";
 import { inspectProtectedFreeDiscovery } from "../openrouter/protectedFreeInspection.js";
+import { createOpenRouterLifecycle } from "../openrouter/resourceLifecycle.js";
+import { exactOpenRouterModel } from "../modelCatalog/openRouterCatalog.js";
+import { openRouterDiscoveryEnabled, refreshOpenRouterLifecycle } from "../quota/runtime.js";
 import { exactFields, readSmartRouterPreferences, validId, writeSmartRouterPreferences } from "./smartRouterPreferences.js";
 
 const LIMIT = 100;
@@ -89,7 +92,8 @@ async function simulate(db, input, now, proofKey) {
 }
 
 export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSession, read = getAdapter,
-  verificationKey = budgetSimulationVerificationKey, now = Date.now, readProtectedFree = inspectProtectedFreeDiscovery } = {}) {
+  verificationKey = budgetSimulationVerificationKey, now = Date.now, readProtectedFree = inspectProtectedFreeDiscovery,
+  discoveryEnabled = openRouterDiscoveryEnabled, refreshLifecycle = refreshOpenRouterLifecycle } = {}) {
   return async request => {
     try {
       const session = await resolveSession(request.cookies?.get("auth_token")?.value);
@@ -101,7 +105,8 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         try { protectedFreeDiscovery = readProtectedFree(now); }
         catch { protectedFreeDiscovery = null; }
         return (db.readTransaction ?? db.transaction).call(db, () =>
-          reply({ ...options(db), preferences: readSmartRouterPreferences(db), protectedFreeDiscovery }));
+          reply({ ...options(db), preferences: readSmartRouterPreferences(db), protectedFreeDiscovery,
+            openRouterDiscoveryEnabled: discoveryEnabled() }));
       }
       if (request.method !== "POST" || !sameOrigin(request)) return reply({ code: "invalid_router_origin" }, 403);
       const input = await jsonBody(request);
@@ -110,8 +115,35 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         return save(await read(), settings);
       }
       if (input?.action === "simulate") return await simulate(await read(), input, now, verificationKey());
+      if (["read_openrouter_lifecycle", "configure_openrouter_lifecycle", "refresh_openrouter_lifecycle"].includes(input?.action)) {
+        const { action, connectionId } = input;
+        const configuration = action === "configure_openrouter_lifecycle";
+        const fields = configuration ? ["action", "connectionId", "enabled", "intervalMinutes"] : ["action", "connectionId"];
+        if (!exactFields(input, fields) || !validId(connectionId)) return reply({ code: "invalid_router_input" }, 400);
+        const lifecycle = createOpenRouterLifecycle(await read(), { proofKey: verificationKey(), now });
+        if (configuration && !lifecycle.configure(connectionId, input.enabled, input.intervalMinutes)) {
+          return reply({ code: "invalid_router_input" }, 400);
+        }
+        const refresh = action === "refresh_openrouter_lifecycle" ? await refreshLifecycle(connectionId) : null;
+        const lifecycleView = lifecycle.status(connectionId);
+        return lifecycleView ? reply({ lifecycle: lifecycleView, refresh }) : reply({ code: "invalid_router_input" }, 400);
+      }
       if (["list_openrouter_free", "read_openrouter_free", "refresh_openrouter_free"].includes(input?.action)) {
-        const result = await readOpenRouterFreeAdmin(await read(), input, { proofKey: verificationKey(), now });
+        const db = await read();
+        const proofKey = verificationKey();
+        if (discoveryEnabled()) {
+          const { action, connectionId, model } = input;
+          const listing = action === "list_openrouter_free";
+          if (!exactFields(input, listing ? ["action", "connectionId"] : ["action", "connectionId", "model"]) ||
+              !validId(connectionId) || (!listing && !exactOpenRouterModel(model))) return reply({ code: "invalid_router_input" }, 400);
+          const service = createOpenRouterLifecycle(db, { proofKey, now });
+          if (!service.status(connectionId)) return reply({ code: "invalid_router_input" }, 400);
+          const refresh = action === "refresh_openrouter_free" ? await refreshLifecycle(connectionId, model) : null;
+          const view = service.status(connectionId, { model });
+          return view ? reply(listing ? { models: view.models, dispatch: "not_authorized" } :
+            { freeDiscovery: view.freeDiscovery, refresh }) : reply({ code: "invalid_router_input" }, 400);
+        }
+        const result = await readOpenRouterFreeAdmin(db, input, { proofKey, now });
         return result ? reply(result) : reply({ code: "invalid_router_input" }, 400);
       }
       return reply({ code: "invalid_router_input" }, 400);
