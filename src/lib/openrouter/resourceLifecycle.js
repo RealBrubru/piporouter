@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { writeReservation } from "../db/repos/reservationTransaction.js";
+import { writeImmediate } from "../db/repos/reservationTransaction.js";
 import { exactOpenRouterModel, openRouterProvenance } from "../modelCatalog/openRouterCatalog.js";
 import { isDirectOpenAiConnection } from "../quota/openAiProtectedRequest.js";
 import { delayAfterFailure } from "../quota/scheduler.js";
@@ -92,10 +92,18 @@ export function createOpenRouterLifecycle(db, { proofKey, now = Date.now, client
   const config = id => get(db, CONFIG, id);
   const state = (id, identity) => get(db, STATE, id + "/" + identity);
   const lease = () => get(db, GLOBAL, "lease");
+  // Advisory metadata uses the Collector's normal SQLite durability.
+  // Lease ownership requires a shared native WAL, even across processes.
+  function write(callback) {
+    if (!["better-sqlite3", "node:sqlite"].includes(db.driver) || db.get("PRAGMA journal_mode").journal_mode !== "wal") {
+      throw issue("configuration");
+    }
+    return writeImmediate(db, callback);
+  }
 
   function configure(id, enabled, intervalMinutes) {
     if (typeof enabled !== "boolean" || !validInterval(intervalMinutes)) return null;
-    return writeReservation(db, () => {
+    return write(() => {
       const target = connection(db, id, proofKey);
       if (!target) return null;
       const old = config(id);
@@ -155,7 +163,7 @@ export function createOpenRouterLifecycle(db, { proofKey, now = Date.now, client
 
   async function collect(id, { manual = false, signal, focusModel } = {}) {
     if (signal?.aborted || !proofKey) return { state: "unavailable" };
-    const acquired = writeReservation(db, () => {
+    const acquired = write(() => {
       const at = now();
       const target = connection(db, id, proofKey);
       if (!target) return { state: "unavailable" };
@@ -183,7 +191,7 @@ export function createOpenRouterLifecycle(db, { proofKey, now = Date.now, client
         const observedAt = now();
         const rows = await client.catalog(undefined, { signal: operationSignal, strict: true });
         publicCatalog = { rows, observedAt, validUntil: observedAt + 60_000 };
-        writeReservation(db, () => {
+        write(() => {
           if (lease()?.token === ticket.token) set(db, GLOBAL, "catalog", publicCatalog);
         });
       }
@@ -243,7 +251,7 @@ export function createOpenRouterLifecycle(db, { proofKey, now = Date.now, client
       error = caught;
     }
 
-    return writeReservation(db, () => {
+    return write(() => {
       const current = lease();
       if (current?.token !== ticket.token || current.until <= now()) return { state: "superseded" };
       db.run("DELETE FROM kv WHERE scope=? AND key='lease'", [GLOBAL]);

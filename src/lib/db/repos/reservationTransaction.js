@@ -9,6 +9,10 @@ export function assertQuotaEnforcementStorage(db) {
 
 export function writeReservation(db, callback) {
   assertQuotaEnforcementStorage(db);
+  return writeImmediate(db, callback);
+}
+
+export function writeImmediate(db, callback) {
   db.exec("BEGIN IMMEDIATE");
   try {
     const result = callback();

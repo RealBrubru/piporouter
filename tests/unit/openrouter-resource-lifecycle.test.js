@@ -31,7 +31,6 @@ function make() {
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "openrouter-lifecycle-"));
   db = await createNodeSqliteAdapter(join(dir, "data.sqlite"), { manageSignals: false });
-  db.exec("PRAGMA synchronous=FULL");
   for (const migration of MIGRATIONS) db.transaction(() => migration.up(db));
   now = stamp;
   modelRows = [model(free), model(base, "0.000001"), model("~fixture/model-latest")];
