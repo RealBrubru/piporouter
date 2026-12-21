@@ -178,5 +178,7 @@ request, including in the reservation and dispatch checks.
 
 See [Hermes with the Protected Gateway](HERMES-PROTECTED-CLIENT.md) for
 the isolated interactive profile, context and session setup, and the
-remaining requirements for daily use. Streaming, tool calling and
-auxiliary routes remain outside the protected text contract.
+remaining requirements for daily use. Tool calling and auxiliary routes
+remain outside the protected text contract.
+
+See [Protected OpenRouter Streaming](OPENROUTER-PROTECTED-STREAMING.md) for the opt-in SSE transport, cancellation and settlement contract.

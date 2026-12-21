@@ -21,18 +21,18 @@ export function createOpenAiBudgetPilot({ db, connectionId, model, proofKey, pre
 
 /** The isolated execution owner provides the certified epoch and sole transport. */
 export function createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs,
-  loopbackOrigin, now = Date.now, providerAdapter }) {
+  loopbackOrigin, now = Date.now, providerAdapter, streamOwner }) {
   const bindings = createBudgetExecutionBindings(db, { proofKey, now, provider: providerAdapter?.id });
-  return createBudgetPilot({ db, connectionId, model, now, bindings, instanceId, coverageEpochId: epochId, budgetNative: true, providerAdapter,
-    prepareTransport: () => providerAdapter ? prepareProtectedSingleSend(providerAdapter.url, { timeoutMs, loopbackOrigin })
+  return createBudgetPilot({ db, connectionId, model, now, bindings, instanceId, coverageEpochId: epochId, budgetNative: true, providerAdapter, streamOwner, streamTimeoutMs: timeoutMs,
+    prepareTransport: stream => providerAdapter ? prepareProtectedSingleSend(providerAdapter.url, { timeoutMs, loopbackOrigin, stream })
       : prepareOpenAiSingleSend({ timeoutMs, loopbackOrigin }) });
 }
 
-function createBudgetPilot({ db, connectionId, model, now, bindings, prepareTransport, instanceId, coverageEpochId, budgetNative, providerAdapter }) {
+function createBudgetPilot({ db, connectionId, model, now, bindings, prepareTransport, instanceId, coverageEpochId, budgetNative, providerAdapter, streamOwner, streamTimeoutMs }) {
   textId(connectionId, LABEL);
   textId(model, providerAdapter ? /^[a-z0-9_.:/-]{1,149}$/ : LABEL);
   return createOpenAiQuotaPilot({
-    db, connectionId, model, now, mode: "budget_manager", prepareTransport, instanceId, coverageEpochId, budgetNative, providerAdapter,
+    db, connectionId, model, now, mode: "budget_manager", prepareTransport, instanceId, coverageEpochId, budgetNative, providerAdapter, streamOwner, streamTimeoutMs,
     attestSubmission: ({ body, apiKey, submissionIdentity }) => {
       const at = now();
       const binding = db.transaction(() => bindings.resolve(connectionId, model, at, apiKey));

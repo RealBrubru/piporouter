@@ -9,6 +9,7 @@ import { assertQuotaEnforcementStorage, createQuotaEnforcementRepository } from 
 import { isProtectedChatRoute, readClientConnectionPolicy } from "@/sse/services/connectionEligibility.js";
 import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isOpenAiModelShadowed, prepareOpenAiDirectBody, validTextRequest } from "./openAiProtectedRequest.js";
 import { normalizeUsage } from "./openAiDirectAttemptPilot.js";
+import { relayOpenRouterSse } from "../openrouter/protectedSse.js";
 
 const ROUTE = "chat_completions";
 const failedCoverageEpochs = new Set();
@@ -42,7 +43,7 @@ function transportFailure(error, signal) {
  */
 export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTransport, attestSubmission, attestUsage,
   now = Date.now, instanceId = randomUUID(), mode = "quota_only", readGuardInputs, coverageEpochId, budgetAccounting,
-  budgetNative = false, reviewedGuardResponses = false, providerAdapter }) {
+  budgetNative = false, reviewedGuardResponses = false, providerAdapter, streamOwner, streamTimeoutMs = 30_000 }) {
   if (![prepareTransport, attestSubmission, attestUsage].every(fn => typeof fn === "function")) {
     throw new TypeError("Protected pilot dependencies are required");
   }
@@ -136,14 +137,18 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       if (providerAdapter ? !finalBody : (url !== PROVIDERS.openai.baseUrl || !validTextRequest(finalBody, model))) {
         return failure(403, "quota_only_unsupported_submission");
       }
+      const streaming = finalBody.stream === true;
+      if (streaming && (provider !== "openrouter" || !streamOwner)) return failure(403, "quota_only_unsupported_submission");
       const headers = Object.freeze(providerAdapter ? { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }
         : executor.buildHeaders(credentials, false, url, model, finalBody));
       if (headers.Authorization !== `Bearer ${apiKey}` ||
           Object.keys(headers).some(name => name !== "Authorization" && name !== "Content-Type")) {
         return failure(403, "quota_only_unsupported_submission");
       }
+      const transportSignal = streaming
+        ? AbortSignal.any([request.signal, streamOwner.signal, AbortSignal.timeout(streamTimeoutMs)]) : request.signal;
       const submission = Object.freeze({ url, method: "POST", body: JSON.stringify(finalBody), headers, redirect: "error",
-        signal: request.signal });
+        signal: transportSignal });
       const submissionIdentity = createHash("sha256").update(JSON.stringify([connectionId, model, url, headers, submission.body])).digest("hex");
       const proof = await attestSubmission(Object.freeze({ connectionId, model, url, body: submission.body, apiKey, submissionIdentity }));
       if (proof?.submissionIdentity !== submissionIdentity || (!isBudget && !proof.binding) || !proof[quantityField]) {
@@ -181,14 +186,14 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       stage = "reserved";
       const credentialVersionId = proof.binding?.credentialVersionId;
       const expectedWindow = isBudget ? decision.window : proof[quantityField].windowStart;
-      const send = await prepareTransport();
+      const send = await prepareTransport(streaming);
       if (typeof send !== "function") throw new TypeError("Protected pilot transport unavailable");
       if (coverageEpochId && failedCoverageEpochs.has(epochId)) {
         closeWithoutSend("internal_error");
         return failure(503, "quota_only_coverage_unavailable");
       }
-      if (request.signal.aborted) {
-        closeWithoutSend("cancelled");
+      if (transportSignal.aborted) {
+        closeWithoutSend(transportFailure(transportSignal.reason, transportSignal));
         return failure(499, "quota_only_cancelled");
       }
       const permit = persist(() => enforcement.arm({ attemptId, eventId: randomUUID(), credentialVersionId }));
@@ -201,50 +206,66 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       // between this point and the single transport call.
       version++;
       stage = "possible";
-      if (request.signal.aborted || (isBudget && !permit.isUsable(now())) ||
+      if (transportSignal.aborted || (isBudget && !permit.isUsable(now())) ||
           now() >= Math.min(permit.dispatchBefore, proof.validUntil ?? Infinity)) {
-        write("finish", { state: "uncertain", outcome: request.signal.aborted ? "cancelled" : "timeout" });
+        write("finish", { state: "uncertain", outcome: transportSignal.aborted ? transportFailure(transportSignal.reason, transportSignal) : "timeout" });
         return failure(409, "quota_only_permit_unusable");
       }
       const response = await send(isBudget && !budgetNative ? Object.freeze({
         method: submission.method, body: submission.body, signal: submission.signal,
       }) : submission);
-      let json = null;
-      const readResponse = async () => /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
-        ? (providerAdapter ? providerAdapter.parse(await response.clone().text()) : await response.clone().json()) : null;
-      if (providerAdapter) json = await readResponse().catch(() => null);
-      const receipt = providerAdapter?.receipt(json, proof);
-      write("acknowledge", { source: "transport", providerAccepted: "unknown", httpStatus: response.status,
-        ...(receipt ? { providerReceipt: receipt } : {}) });
-      if (response.redirected || (response.status >= 300 && response.status < 400)) {
-        write("finish", { state: "closed", outcome: "provider_error" });
-        return failure(502, "quota_only_redirect");
+      const redirect = response.redirected || (response.status >= 300 && response.status < 400);
+      let streamOpened = false;
+      const acknowledge = providerReceipt => write("acknowledge", {
+        source: "transport", providerAccepted: "unknown", httpStatus: response.status,
+        ...(providerReceipt ? { providerReceipt } : {}),
+      });
+      async function finalize(json, outcome) {
+        const receipt = providerAdapter?.receipt(json, proof) ??
+          (!streamOpened ? providerAdapter?.receipt({ id: response.headers.get("x-generation-id") }, proof) : null);
+        const observedReceipt = receipt && outcome !== "completed" ? { ...receipt, attributable: false } : receipt;
+        if (!streamOpened) acknowledge(observedReceipt);
+        if (!redirect && (isBudget || reviewedGuardResponses) && typeof json?.model === "string" &&
+            (providerAdapter ? /^[a-z0-9][a-z0-9_.:/-]{0,199}$/i : /^[a-z0-9][a-z0-9_.:-]{0,199}$/i).test(json.model) &&
+            !/^sk-/i.test(json.model)) write("observeReturnedModel", { returnedModel: json.model });
+        const usage = redirect ? null : normalizeUsage(json?.usage);
+        const returnedModelMatches = json?.model === model ||
+          ((!providerAdapter && (budgetNative || (mode === "quota_guard" && reviewedGuardResponses))) &&
+            resolveReviewedModel("openai", json?.model)?.model === model);
+        const complete = outcome === "completed" && response.ok && returnedModelMatches &&
+          (!providerAdapter || receipt?.attributable === true) &&
+          Array.isArray(json.choices) && json.choices.length === 1 && Boolean(json.choices[0]?.finish_reason) &&
+          usage?.inputTokens != null && usage.outputTokens != null;
+        let usageEventId;
+        if (usage) {
+          const usageEvent = persist(() => enforcement.recordUsage({ ...event(), usage: { ...usage, quality: "measured", source: "provider",
+            completeness: complete ? "complete" : "partial" } }));
+          version = usageEvent.version;
+          usageEventId = usageEvent.eventId;
+        }
+        const state = ["completed", "provider_error"].includes(outcome) ? "closed" : "uncertain";
+        write("finish", { state, outcome, ...(streamOpened && observedReceipt ? { providerReceipt: observedReceipt } : {}) });
+        stage = "done";
+        if (complete) {
+          const attribution = await attestUsage({ attemptId, usageEventId, expectedWindow, usage });
+          if (attribution) persist(() => enforcement.settle({ attemptId, attribution: { ...attribution, usageEventId } }));
+        }
       }
-      if (!providerAdapter) json = await readResponse().catch(() => null);
-      if ((isBudget || reviewedGuardResponses) && typeof json?.model === "string" &&
-          (providerAdapter ? /^[a-z0-9][a-z0-9_.:/-]{0,199}$/i : /^[a-z0-9][a-z0-9_.:-]{0,199}$/i).test(json.model) &&
-          !/^sk-/i.test(json.model)) write("observeReturnedModel", { returnedModel: json.model });
-      const usage = normalizeUsage(json?.usage);
-      const returnedModelMatches = json?.model === model ||
-        ((!providerAdapter && (budgetNative || (mode === "quota_guard" && reviewedGuardResponses))) &&
-          resolveReviewedModel("openai", json?.model)?.model === model);
-      const complete = response.ok && returnedModelMatches && (!providerAdapter || receipt?.attributable === true) &&
-        Array.isArray(json.choices) && json.choices.length === 1 && Boolean(json.choices[0]?.finish_reason) &&
-        usage?.inputTokens != null && usage.outputTokens != null;
-      let usageEventId;
-      if (usage) {
-        const usageEvent = persist(() => enforcement.recordUsage({ ...event(), usage: { ...usage, quality: "measured", source: "provider",
-          completeness: complete ? "complete" : "partial" } }));
-        version = usageEvent.version;
-        usageEventId = usageEvent.eventId;
+      if (streaming && response.status === 200 && !redirect && response.body &&
+          /^text\/event-stream(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")) {
+        streamOpened = true;
+        const initialReceipt = providerAdapter.receipt({ id: response.headers.get("x-generation-id") }, proof);
+        acknowledge(initialReceipt);
+        write("markInProgress", { mode: "stream" });
+        return relayOpenRouterSse(response, { signal: transportSignal, parse: providerAdapter.parse, finish: finalize,
+          track: streamOwner.track });
       }
-      write("finish", { state: "closed", outcome: response.ok && json ? "completed" : "provider_error" });
-      stage = "done";
-      if (response.ok && !json) return failure(502, "quota_only_unexpected_response");
-      if (complete) {
-        const attribution = await attestUsage({ attemptId, usageEventId, expectedWindow, usage });
-        if (attribution) persist(() => enforcement.settle({ attemptId, attribution: { ...attribution, usageEventId } }));
-      }
+      const json = !redirect && /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
+        ? await (providerAdapter ? response.clone().text().then(providerAdapter.parse) : response.clone().json()).catch(() => null)
+        : null;
+      await finalize(json, response.ok && json && !streaming && !redirect ? "completed" : "provider_error");
+      if (redirect) return failure(502, "quota_only_redirect");
+      if (response.ok && (streaming || !json)) return failure(502, "quota_only_unexpected_response");
       return response;
     } catch (error) {
       const status = stage === "possible" || stage === "done" ? 502 : 503;

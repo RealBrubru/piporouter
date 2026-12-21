@@ -12,7 +12,7 @@ import { createSmartRouterSnapshotAdapter } from "./smartRouterSnapshot.js";
 const refuse = (status, code) => Response.json({ error: { code } }, { status });
 
 /** Native Budget engine inside an already claimed isolated owner. */
-export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId, now, timeoutMs, loopbackOrigin, providerAdapter }) {
+export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId, now, timeoutMs, loopbackOrigin, providerAdapter, streamOwner }) {
   const registry = createAttemptRegistryRepository(db, { now });
   const epochId = randomUUID();
   const live = loopbackOrigin === undefined;
@@ -23,7 +23,7 @@ export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, i
     throw new Error("Dedicated budget database cannot mix live and loopback owners");
   }
   const handlers = new Map(connectionIds.map(connectionId => [connectionId,
-    createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs, loopbackOrigin, now, providerAdapter })]));
+    createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs, loopbackOrigin, now, providerAdapter, streamOwner })]));
   registry.openEpoch({ id: epochId, instanceId,
     instrumentationVersion: live ? liveVersion : loopbackVersion,
     openedAt: now(), route: "chat_completions", transport: "http", operation: "chat", barrierCertified: true });
@@ -56,11 +56,20 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
   const file = db.all("PRAGMA database_list").find(row => row.name === "main")?.file;
   const release = claimGuardPilotOwner(file);
   const pending = new Set();
+  const streaming = new Set();
+  const shutdownStreams = new AbortController();
+  const streamOwner = {
+    signal: shutdownStreams.signal,
+    track(completion) {
+      streaming.add(completion);
+      void completion.then(() => streaming.delete(completion), () => streaming.delete(completion));
+    },
+  };
   let closing;
   let engine, adapter;
   try {
     adapter = providerAdapter ?? createSmartRouterSnapshotAdapter(db, { now, budgetExecutionProofKey: proofKey });
-    engine = openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId: randomUUID(), now, timeoutMs, loopbackOrigin, providerAdapter });
+    engine = openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId: randomUUID(), now, timeoutMs, loopbackOrigin, providerAdapter, streamOwner });
   } catch (error) {
     release();
     throw error;
@@ -113,7 +122,9 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
 
   function close() {
     if (!closing) closing = (async () => {
+      shutdownStreams.abort();
       await Promise.allSettled(pending);
+      await Promise.allSettled(streaming);
       engine.close();
       release();
     })();

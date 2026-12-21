@@ -4,6 +4,7 @@ import { readOpenRouterResourceEconomics } from "../cost/openRouterResourceEcono
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const generationId = id => typeof id === "string" && /^gen-[A-Za-z0-9_-]{1,150}$/.test(id);
+const tokenCount = value => Number.isSafeInteger(value) && value >= 0 ? String(value) : null;
 const issue = (code, extra) => Object.assign(new Error(code), { code, ...extra });
 const modelPath = model => model.split("/").map(encodeURIComponent).join("/");
 
@@ -106,6 +107,10 @@ export function createOpenRouterResourceClient({ fetcher = fetch, now = Date.now
       const body = (await get("/api/v1/generation?id=" + encodeURIComponent(id), apiKey)).data;
       if (body?.id !== id || !exactOpenRouterModel(body.model)) throw new Error("OpenRouter generation identity mismatch");
       return { generationId: id, model: body.model, reportedCostUsd: decimalShift(body.total_cost),
+        streamed: typeof body.streamed === "boolean" ? body.streamed : null,
+        cancelled: typeof body.cancelled === "boolean" ? body.cancelled : null,
+        nativeUsage: { inputTokens: tokenCount(body.native_tokens_prompt), outputTokens: tokenCount(body.native_tokens_completion),
+          cachedInputTokens: tokenCount(body.native_tokens_cached), reasoningTokens: tokenCount(body.native_tokens_reasoning) },
         byok: typeof body.is_byok === "boolean" ? body.is_byok : null,
         source: "/api/v1/generation", observedAt: now() };
     },

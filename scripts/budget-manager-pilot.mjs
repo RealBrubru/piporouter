@@ -28,10 +28,10 @@ const profileKey = "listener";
 async function main() {
   const [command, directory, argument, ...extra] = process.argv.slice(2);
   const port = Number(argument);
-  if (!directory || extra.length || !["init", "serve", "revoke", "refresh"].includes(command) ||
+  if (!directory || extra.length || !["init", "serve", "revoke", "refresh", "reconcile"].includes(command) ||
       (command === "init" && argument !== undefined) ||
       (command === "serve" && (!Number.isInteger(port) || port < 1024 || port > 65535)) ||
-      ((command === "revoke" || command === "refresh") && !argument)) throw new Error("Invalid Budget Manager pilot command");
+      (["revoke", "refresh", "reconcile"].includes(command) && !argument)) throw new Error("Invalid Budget Manager pilot command");
   process.umask(0o077);
   const root = resolve(directory);
   const file = resolve(root, "db/data.sqlite");
@@ -103,13 +103,46 @@ async function main() {
   if (!existsSync(file) || !guardPilotIsolated(file) || !ownerOnly(root, true) || !ownerOnly(proofPath, false)) {
     throw new Error("Private Budget Manager pilot directory required");
   }
-  const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
-  const db = await openQuotaPilotWriter(file, { manageSignals: false });
+  let db;
+  if (command === "reconcile") {
+    const { DatabaseSync } = await import("node:sqlite");
+    const reader = new DatabaseSync(file, { readOnly: true });
+    db = {
+      get: (sql, parameters = []) => reader.prepare(sql).get(...parameters),
+      all: (sql, parameters = []) => reader.prepare(sql).all(...parameters),
+      close: () => reader.close(),
+    };
+  } else {
+    const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
+    db = await openQuotaPilotWriter(file, { manageSignals: false });
+  }
   let execution;
   try {
     const { model, connectionIds, maxBodyBytes, provider = "openai" } = JSON.parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?",
       [profileScope, profileKey])?.value ?? "null");
     const proofKey = readFileSync(proofPath);
+    if (command === "reconcile") {
+      if (provider !== "openrouter" || !validId(argument)) throw new Error("Unknown OpenRouter attempt");
+      const { reconcileOpenRouterGeneration } = await import("../src/lib/openrouter/generationReconciliation.js");
+      const { createOpenRouterResourceClient } = await import("../src/lib/openrouter/client.js");
+      const bindings = createBudgetExecutionBindings(db, { proofKey, provider });
+      const result = await reconcileOpenRouterGeneration(db, { attemptId: argument, readGeneration: async evidence => {
+        const { generationId, connectionId, model: attemptModel, bindingRevision } = evidence;
+        if (model !== attemptModel || !connectionIds.includes(connectionId) ||
+            bindings.resolve(connectionId, attemptModel, Date.now()).revision !== bindingRevision) {
+          throw new Error("OpenRouter reconciliation scope changed");
+        }
+        const { apiKey } = JSON.parse(db.get("SELECT data FROM providerConnections WHERE id=?", [connectionId]).data);
+        const generation = await createOpenRouterResourceClient().generation(generationId, apiKey);
+        if (!apiKey || bindings.resolve(connectionId, attemptModel, Date.now(), apiKey).revision !== bindingRevision) {
+          throw new Error("OpenRouter reconciliation scope changed");
+        }
+        return generation;
+      } });
+      console.log(JSON.stringify(result));
+      db.close();
+      return;
+    }
     if (command === "refresh") {
       if (provider !== "openrouter" || !validId(argument) || !connectionIds.includes(argument)) throw new Error("Unknown OpenRouter pilot connection");
       const { createOpenRouterResourceClient } = await import("../src/lib/openrouter/client.js");

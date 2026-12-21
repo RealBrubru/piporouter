@@ -94,9 +94,9 @@ gateway forwards the alias and its value unchanged and includes them
 in the input estimate. If Hermes supplies both aliases with identical
 text, the gateway sends that text once as `reasoning`. Conflicting alias
 values and structured reasoning blocks are rejected.
-Tool messages, tool call metadata,
-structured responses, non-text content and streaming are outside this
-contract. The OpenAI direct request contract is unchanged.
+Tool messages, tool call metadata, structured responses and non-text
+content are outside this contract. Optional SSE uses the
+[Protected OpenRouter Streaming contract](OPENROUTER-PROTECTED-STREAMING.md). The OpenAI direct request contract is unchanged.
 
 Hermes sends its system text and conversation history on each turn. The
 gateway preserves their order and content. It estimates the final
@@ -158,17 +158,12 @@ remains to be validated in a separate trial.
 
 ## Priorities for daily use
 
-1. Implement protected SSE using the same dispatch barrier and ledger.
-   Validate response status and encoding before forwarding events. Keep
-   event framing and buffering bounded, and observe mid-stream errors
-   even after HTTP 200. Settle only from attributable terminal usage.
-2. Propagate client cancellation and disconnects to the active upstream
-   operation. Release only when the request is proven unsent. Preserve
-   the commitment after possible dispatch if terminal usage is absent,
-   partial or inconsistent. Test cancellation before the barrier, after
-   send, mid-stream and after final usage. Treat provider cancellation
-   support as endpoint-specific.
-   [OpenRouter streaming](https://openrouter.ai/docs/api_reference/streaming)
+1. Use [Protected OpenRouter Streaming](OPENROUTER-PROTECTED-STREAMING.md)
+   for text SSE with a separately authorized request. The isolated Hermes
+   test profile completed one synthetic SSE turn.
+2. Exercise cancellation and interrupted usage with each new endpoint.
+   The gateway propagates disconnects and retains the commitment after
+   possible send when terminal evidence is incomplete.
 3. Enable tool calling behind explicit client and tool policy. Require
    independent planning, reservation, dispatch barrier, and settlement
    for every model round trip, including after a tool response. Keep
