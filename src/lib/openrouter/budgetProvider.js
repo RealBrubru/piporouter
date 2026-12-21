@@ -18,11 +18,14 @@ const REASONING_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "
 
 function parseOpenRouterTextRequest(input, canonical) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  const { max_tokens: legacy, reasoning_effort: effort, messages, ...body } = input;
+  const { max_tokens: legacy, reasoning_effort: effort, messages, stream, stream_options: streamOptions, ...body } = input;
   if (Object.hasOwn(input, "max_tokens") &&
       (!Number.isSafeInteger(legacy) || legacy <= 0 ||
         (Object.hasOwn(body, "max_completion_tokens") && body.max_completion_tokens !== legacy))) return null;
   if (Object.hasOwn(input, "reasoning_effort") && !REASONING_EFFORTS.has(effort)) return null;
+  if (stream !== undefined && typeof stream !== "boolean") return null;
+  if (streamOptions !== undefined && (stream !== true || streamOptions?.include_usage !== true ||
+      Object.keys(streamOptions).length !== 1)) return null;
   if (!Array.isArray(messages)) return null;
   const textMessages = [], wireMessages = [];
   let hasReasoningHistory = false;
@@ -42,7 +45,7 @@ function parseOpenRouterTextRequest(input, canonical) {
   }
   const output = body.max_completion_tokens ?? legacy;
   return validTextRequest({ ...body, messages: textMessages, max_completion_tokens: output }, canonical,
-    { allowAssistantHistory: true }) ? { output, effort, hasReasoningHistory, messages: wireMessages } : null;
+    { allowAssistantHistory: true }) ? { output, effort, hasReasoningHistory, stream: stream === true, messages: wireMessages } : null;
 }
 
 export function createOpenRouterEvidenceStore(db, { proofKey, administrative = false }) {
@@ -111,7 +114,7 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     if (!observation || input.output > binding.profile.maxCompletionTokens || input.output > observation.endpoint.maxOutput ||
         ((input.effort !== undefined || input.hasReasoningHistory) && !observation.endpoint.parameters.includes("reasoning"))) return null;
     const { rates } = observation;
-    return { model, messages: input.messages, max_tokens: input.output, stream: false,
+    return { model, messages: input.messages, max_tokens: input.output, stream: input.stream,
       ...(input.effort !== undefined && { reasoning: { effort: input.effort } }),
       provider: { only: [binding.route.endpoint], order: [binding.route.endpoint], allow_fallbacks: false,
         require_parameters: true, max_price: { prompt: JSON.rawJSON(rates.input), completion: JSON.rawJSON(rates.output), request: 0, image: 0 } } };
@@ -134,7 +137,7 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
   }
 
   function receipt(json, proof) {
-    if (!receiptId.test(json?.id ?? "")) return null;
+    if (typeof json?.id !== "string" || !receiptId.test(json.id)) return null;
     const usage = json?.usage;
     const byok = typeof usage?.is_byok === "boolean" ? usage.is_byok : null;
     const reportedCostUsd = decimalShift(usage?.cost);

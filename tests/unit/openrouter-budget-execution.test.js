@@ -12,6 +12,7 @@ import { createOpenRouterBudgetProvider, createOpenRouterEvidenceStore } from "@
 import { createOpenRouterResourceClient } from "@/lib/openrouter/client.js";
 import { describeFreeDiscovery, readFreeExecutionObservation } from "@/lib/openrouter/freeDiscovery.js";
 import { readOpenRouterFreeAdmin } from "@/lib/openrouter/freeDiscoveryAdmin.js";
+import { reconcileOpenRouterGeneration } from "@/lib/openrouter/generationReconciliation.js";
 import { exactOpenRouterModel, nanoUsd, normalizeOpenRouterEndpoints, openRouterTokenRates, parseOpenRouterJson } from "@/lib/modelCatalog/openRouterCatalog.js";
 import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
 import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
@@ -70,7 +71,7 @@ function discovery(variant, { endpoints = [endpoint(variant)], limit = "0.01", d
   } });
 }
 
-async function start({ variant = paid, approved = route, preferences = {}, cap = policy.dailyLimit, two = false, lookup } = {}) {
+async function start({ variant = paid, approved = route, preferences = {}, cap = policy.dailyLimit, two = false, lookup, timeoutMs = 120 } = {}) {
   model = variant;
   repo.savePolicy({ ...policy, dailyLimit: cap });
   repo.saveTariff({ scopeId: policy.scopeId, model, provider: "openrouter", revision: "t1", currency: "USD", priceKind: "standard",
@@ -93,11 +94,11 @@ async function start({ variant = paid, approved = route, preferences = {}, cap =
   if (two) await store.refresh(alt, model, discovery(model, lookup), credential(alt));
   provider = createOpenRouterBudgetProvider({ db, model, now, proofKey });
   runtime = createBudgetManagerExecution({ db, model, proofKey, expectedKeyId: "pilot", now, connectionIds: members,
-    providerAdapter: provider, timeoutMs: 120, loopbackOrigin: "http://127.0.0.1:" + upstream.address().port });
+    providerAdapter: provider, timeoutMs, loopbackOrigin: "http://127.0.0.1:" + upstream.address().port });
 }
 
-const invoke = (overrides = {}) => runtime.handle(new Request("http://127.0.0.1/v1/chat/completions", { method:"POST",
-  headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+const invoke = (overrides = {}, signal) => runtime.handle(new Request("http://127.0.0.1/v1/chat/completions", { method:"POST",
+  headers: { authorization: "Bearer " + key, "content-type": "application/json" }, signal,
   body: JSON.stringify({ model: "openrouter/" + model, messages:[{ role:"user", content:"fixture" }], max_completion_tokens:32, ...overrides }),
 }));
 
@@ -370,7 +371,7 @@ it.each(["unavailable", "changed price", "expired", "exhausted", "error"])(
 it.each([
   { max_tokens: 31 }, { max_tokens: 0 }, { max_completion_tokens: undefined, max_tokens: 257 },
   { reasoning_effort:"low" }, { reasoning_effort:"unknown" }, { reasoning_effort:null },
-  { reasoning_effort:"low", reasoning:{ effort:"high" } }, { tools:[] }, { stream:true },
+  { reasoning_effort:"low", reasoning:{ effort:"high" } }, { tools:[] }, { stream:true, stream_options:{ include_usage:false } },
   { response_format: { type: "json_schema" } },
   { messages: [{ role: "user", content: "first" }, { role: "assistant", content: "", tool_calls: [] },
     { role: "user", content: "next" }] },
@@ -404,7 +405,7 @@ it.each([
   expect(dispatches()).toEqual([]);
 });
 
-it.each([{ model: "openrouter/" + free },{ stream:true },{ models:[free] },{ provider:{ allow_fallbacks:true } },{ plugins:[{ id:"web" }] }])(
+it.each([{ model: "openrouter/" + free },{ stream:"true" },{ models:[free] },{ provider:{ allow_fallbacks:true } },{ plugins:[{ id:"web" }] }])(
   "refuses model or request overrides %j", async overrides => {
     await start();
     expect((await invoke(overrides)).status).toBe(403);
@@ -514,4 +515,190 @@ it("refuses unavailable protected routing without handing off to conventional ro
     expect(await response.json()).toEqual({error:{code:"protected_gateway_unavailable"}});
   }
   expect(await routeProtectedGatewayRequest(new Request(request.url), () => { throw new Error("unexpected"); })).toBeNull();
+});
+
+const sseId = "gen-protected-sse";
+const terminated = "data: [DONE]\n\n";
+const event = value => `data: ${JSON.stringify(value)}\n\n`;
+const streamFrame = (delta = {}, finish_reason = null, id = sseId) => ({
+  id, object: "chat.completion.chunk", model, provider: "Fixture Provider",
+  choices: [{ index: 0, delta, finish_reason }],
+});
+const streamUsage = (id = sseId) => ({ ...streamFrame({ content:"", role:"assistant" }, "stop", id),
+  usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16, is_byok: false, cost: 0,
+    prompt_tokens_details: { cached_tokens: 2 }, completion_tokens_details: { reasoning_tokens: 1 } } });
+function streamHeaders(res, id = sseId, headers = {}) {
+  res.writeHead(200, { "content-type": "text/event-stream", "x-generation-id": id, ...headers });
+}
+function completeStream(res, id = sseId) {
+  streamHeaders(res, id);
+  res.end(event(streamFrame({ content:"OK" }, "stop", id)) + event(streamUsage(id)) + terminated);
+}
+function streamAttempts() {
+  return db.all("SELECT id,state,outcome FROM inferenceAttempts ORDER BY rowid");
+}
+const terminalReceipts = () => db.all("SELECT json_extract(details,'$.providerReceipt') AS receipt FROM inferenceAttemptEvents WHERE kind='finish'");
+
+it("relays fragmented UTF-8, reasoning, comments and exact usage before completing the protected stream", async () => {
+  await start({ variant: free, timeoutMs: 1000 });
+  const first = ": keepalive\r\n\r\n" + event(streamFrame({ content:"Olá", reasoning:"fixture" })).replaceAll("\n","\r\n");
+  const last = event(streamFrame({ content:"" }, "stop")) + event(streamUsage()) + terminated;
+  let finishProvider;
+  reply = res => {
+    expect(records()[0]?.barrierEventId).toBeTruthy();
+    streamHeaders(res);
+    const bytes = Buffer.from(first);
+    const split = bytes.indexOf(Buffer.from("á")) + 1;
+    res.write(bytes.subarray(0, split));
+    setTimeout(() => res.write(bytes.subarray(split)), 10);
+    finishProvider = () => res.end(last);
+  };
+  const response = await invoke({ stream:true, stream_options:{ include_usage:true } });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("x-generation-id")).toBe(sseId);
+  expect(records()).toMatchObject([{ state:"dispatch_possible" }]);
+  expect(streamAttempts()).toMatchObject([{ state:"in_progress" }]);
+  const reader = response.body.getReader();
+  expect(Buffer.from((await reader.read()).value).toString()).toBe(": keepalive\r\n\r\n");
+  expect(Buffer.from((await reader.read()).value).toString()).toContain('Olá');
+  finishProvider();
+  const chunks = [];
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) break;
+    chunks.push(next.value);
+  }
+  expect(Buffer.concat(chunks).toString()).toBe(last);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].body).toMatchObject({ stream:true, provider:{ allow_fallbacks:false, only:[tag] } });
+  expect(sent[0].body).not.toHaveProperty("stream_options");
+  expect(records()).toMatchObject([{ state:"measured", measured:"0" }]);
+  expect(streamAttempts()).toMatchObject([{ state:"closed", outcome:"completed" }]);
+  expect(JSON.parse(terminalReceipts()[0].receipt)).toMatchObject({ generationId:sseId, reportedCostUsd:"0", attributable:true });
+});
+
+it.each([
+  ["missing usage", res => res.end(event(streamFrame({ content:"OK" }, "stop")) + terminated), "closed", "completed"],
+  ["truncated after usage", res => res.end(event(streamUsage())), "uncertain", "transport_error"],
+  ["midstream provider error", res => res.end(event({ ...streamFrame({}, "error"), error:{ code:502 } })), "closed", "provider_error"],
+  ["unexpected tool delta", res => res.end(event(streamFrame({ tool_calls:[{ index:0 }] })) + terminated),
+    "uncertain", "transport_error"],
+  ["inconsistent generation", res => res.end(event(streamFrame({ content:"OK" }, "stop")) +
+    event(streamUsage("gen-different")) + terminated), "closed", "completed"],
+])("retains protected exposure for %s", async (_name, tail, state, outcome) => {
+  await start({ variant:free, timeoutMs:1000 });
+  reply = res => { streamHeaders(res); res.write(event(streamFrame({ content:"O" }))); tail(res); };
+  const response = await invoke({ stream:true });
+  expect(response.status).toBe(200);
+  if (state === "uncertain") await expect(response.text()).rejects.toThrow();
+  else {
+    const body = await response.text();
+    if (outcome === "provider_error") expect(body).toContain('"finish_reason":"error"');
+  }
+  expect(sent).toHaveLength(1);
+  expect(records()).toMatchObject([{ state:"dispatch_possible", measured:null }]);
+  expect(streamAttempts()).toMatchObject([{ state, outcome }]);
+});
+
+it.each(["request", "body", "deadline", "owner"])("cancels one upstream connection via %s and retains the commitment", async way => {
+  await start({ variant:free, timeoutMs:way === "deadline" ? 130 : 1000 });
+  const abort = new AbortController();
+  let closed;
+  const disconnected = new Promise(resolve => { closed = resolve; });
+  reply = res => { streamHeaders(res); res.once("close", closed); res.write(event(streamFrame({ content:"partial" }))); };
+  const response = await invoke({ stream:true }, abort.signal);
+  const reader = response.body.getReader();
+  expect((await reader.read()).done).toBe(false);
+  if (way === "request") abort.abort();
+  if (way === "owner") await runtime.close();
+  if (way === "body") await reader.cancel();
+  else await expect(reader.read()).rejects.toThrow();
+  await disconnected;
+  await vi.waitFor(() => expect(streamAttempts()).toMatchObject([{ state:"uncertain",
+    outcome:way === "deadline" ? "timeout" : "cancelled" }]));
+  expect(sent).toHaveLength(1);
+  expect(records()).toMatchObject([{ state:"dispatch_possible", measured:null }]);
+});
+
+it("propagates HTTP client disconnect while exposing SSE through the isolated listener", async () => {
+  await start({ variant:free, timeoutMs:1000 });
+  const { createGuardPilotListener } = await import("@/lib/quota/guardPilotListener.js");
+  const listener = createGuardPilotListener(runtime, { maxBodyBytes:2048 });
+  await new Promise(resolve => listener.listen(0, "127.0.0.1", resolve));
+  const controller = new AbortController();
+  let closed;
+  const disconnected = new Promise(resolve => { closed = resolve; });
+  reply = res => { streamHeaders(res); res.once("close", closed); res.write(event(streamFrame({ content:"partial" }))); };
+  try {
+    const response = await fetch(`http://127.0.0.1:${listener.address().port}/v1/chat/completions`, {
+      method:"POST", headers:{ authorization:"Bearer "+key,"content-type":"application/json" }, signal:controller.signal,
+      body:JSON.stringify({ model:"openrouter/"+model, messages:[{ role:"user",content:"fixture" }],
+        max_completion_tokens:32, stream:true }),
+    });
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    expect((await response.body.getReader().read()).done).toBe(false);
+    controller.abort();
+    await disconnected;
+    await vi.waitFor(() => expect(streamAttempts()).toMatchObject([{ state:"uncertain", outcome:"cancelled" }]));
+    expect(sent).toHaveLength(1);
+    expect(records()).toMatchObject([{ state:"dispatch_possible", measured:null }]);
+  } finally {
+    controller.abort();
+    await new Promise(resolve => { listener.close(resolve); listener.closeAllConnections(); });
+  }
+});
+
+it("rejects an already disconnected stream before reservation and send", async () => {
+  await start({ variant:free });
+  expect((await invoke({ stream:true }, AbortSignal.abort())).status).toBe(499);
+  expect(records()).toHaveLength(0);
+  expect(sent).toHaveLength(0);
+});
+
+it.each([429, 503, 200])("handles pre-stream HTTP %d once without redirect, retry or fallback", async status => {
+  await start({ variant:free, two:true });
+  reply = res => {
+    if (status === 200) {
+      streamHeaders(res, sseId, { "content-encoding":"gzip" });
+      res.end("not an identity response");
+    } else {
+      res.writeHead(status, { "content-type":"application/json" });
+      res.end('{"error":{"code":"fixture"}}');
+    }
+  };
+  const response = await invoke({ stream:true });
+  expect(response.status).toBe(status === 200 ? 502 : status);
+  expect(sent).toHaveLength(1);
+  expect(records()).toMatchObject([{ state:"dispatch_possible", measured:null }]);
+});
+
+it("settles concurrent streams independently and counts a repeated generation only once", async () => {
+  await start({ variant:free, timeoutMs:1000 });
+  let submitted = 0;
+  reply = res => completeStream(res, ++submitted === 1 ? sseId : "gen-protected-other");
+  const results = await Promise.all([invoke({ stream:true }), invoke({ stream:true })]);
+  const bodies = await Promise.all(results.map(response => response.text()));
+  expect(new Set(bodies).size).toBe(2);
+  expect(records()).toMatchObject([{ state:"measured" }, { state:"measured" }]);
+  reply = res => completeStream(res);
+  await (await invoke({ stream:true })).text();
+  expect(records()).toMatchObject([{ state:"measured" }, { state:"measured" }, { state:"dispatch_possible" }]);
+  expect(sent).toHaveLength(3);
+});
+
+it("compares the administrative result idempotently without a second usage or cost event", async () => {
+  await start({ variant:free });
+  reply = completeStream;
+  await (await invoke({ stream:true })).text();
+  const [record] = records();
+  const readGeneration = vi.fn(async () => ({ generationId:sseId, reportedCostUsd:"0", model:free,
+    nativeUsage:{ inputTokens:"12", outputTokens:"4" } }));
+  const before = db.all("SELECT * FROM inferenceAttemptEvents");
+  for (let i = 0; i < 2; i++) {
+    expect(await reconcileOpenRouterGeneration(db, { attemptId:record.attemptId, readGeneration }))
+      .toMatchObject({ settlement:"measured", comparison:{ reportedChargeMatches:true, inputMatches:true, outputMatches:true } });
+  }
+  expect(readGeneration).toHaveBeenCalledWith(expect.objectContaining({ generationId:sseId, connectionId:id }));
+  expect(db.all("SELECT * FROM inferenceAttemptEvents")).toEqual(before);
+  expect(records()).toEqual([record]);
 });

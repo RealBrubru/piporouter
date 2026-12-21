@@ -45,7 +45,7 @@ export function describeFreeDiscovery(model, observation, now, history = null) {
 // binding revision. A catalog refresh cannot create or reassign this fact.
 export function readFreeExecutionObservation(db, { connectionId, model, binding, at }) {
   if (!binding?.revision || !binding.route?.endpoint || !model.endsWith(":free")) return null;
-  const row = db.get(`SELECT a.dispatchAt, a.outcome, b.state, e.details, c.occurredAt,
+  const row = db.get(`SELECT a.dispatchAt, a.outcome, b.state, e.details, c.details AS terminalDetails, c.occurredAt,
     json_extract(u.details,'$.completeness') AS completeness,
     json_extract(m.details,'$.returnedModel') AS returnedModel
     FROM budgetCommitments b JOIN inferenceAttempts a ON a.id=b.attemptId
@@ -61,7 +61,7 @@ export function readFreeExecutionObservation(db, { connectionId, model, binding,
   [connectionId, model, OPENROUTER_BUDGET_LIVE_EPOCH, binding.revision, binding.route.endpoint, at, at]);
   if (!row) return null;
   const details = JSON.parse(row.details);
-  const receipt = details.providerReceipt;
+  const receipt = JSON.parse(row.terminalDetails).providerReceipt ?? details.providerReceipt;
   const cost = receipt?.attributable === true && receipt.byok === false ? decimalShift(receipt.reportedCostUsd) : null;
   return { endpoint: binding.route.endpoint, observedAt: row.occurredAt,
     returnedModel: exactOpenRouterModel(row.returnedModel) ? row.returnedModel : null,

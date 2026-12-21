@@ -1,5 +1,6 @@
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { Readable } from "node:stream";
 import { PROVIDERS } from "open-sse/config/providers.js";
 
 const OPENAI_ENDPOINT = new URL(PROVIDERS.openai.baseUrl);
@@ -13,7 +14,7 @@ export function prepareOpenAiSingleSend({ timeoutMs = 30_000, loopbackOrigin } =
   return prepareProtectedSingleSend(OPENAI_ENDPOINT.href, { timeoutMs, loopbackOrigin });
 }
 
-export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopbackOrigin } = {}) {
+export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopbackOrigin, stream = false } = {}) {
   const official = new URL(endpoint);
   if (official.protocol !== "https:") throw new TypeError("Protected submission requires HTTPS");
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
@@ -42,8 +43,24 @@ export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopb
       // No agent pool, fetch wrapper, proxy, redirect or application retry.
       const req = request(destination, {
         agent: false, method, signal: combined, ...(loopback ? {} : { rejectUnauthorized: true }),
-        headers: { ...headers, "Content-Length": Buffer.byteLength(body, "utf8") },
+        headers: { ...headers, "Content-Length": Buffer.byteLength(body, "utf8"),
+          ...(stream ? { Accept: "text/event-stream", "Accept-Encoding": "identity" } : {}) },
       }, res => {
+        if (stream && res.statusCode === 200) {
+          const type = res.headers["content-type"] ?? "";
+          const encoding = res.headers["content-encoding"] ?? "identity";
+          if (!/^text\/event-stream(?:\s*;|$)/i.test(type) || !/^identity$/i.test(encoding)) {
+            reject(new Error("Invalid protected SSE response"));
+            res.destroy();
+            return;
+          }
+          const body = Readable.toWeb(res, { strategy: { highWaterMark: 1, size: () => 1 } });
+          const generationId = res.headers["x-generation-id"];
+          resolve(new Response(body, { status: 200, headers: {
+            "content-type": type, "x-accel-buffering": "no", ...(typeof generationId === "string" ? { "x-generation-id": generationId } : {}),
+          } }));
+          return;
+        }
         let bytes = 0;
         const chunks = [];
         res.on("error", () => reject(combined.reason ?? new Error("OpenAI response interrupted")));

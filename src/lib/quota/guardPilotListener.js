@@ -1,4 +1,6 @@
 import { createServer } from "node:http";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 const PATH = "/v1/chat/completions";
 
@@ -30,12 +32,26 @@ export function createGuardPilotListener(controller, { maxBodyBytes }) {
       const response = await controller.handle(new Request("http://127.0.0.1" + PATH, {
         method: "POST", headers: req.headers, body: Buffer.concat(chunks), signal: cancel.signal,
       }));
-      if (cancel.signal.aborted) return;
+      if (cancel.signal.aborted) {
+        await response.body?.cancel();
+        return;
+      }
+      const type = response.headers.get("content-type") ?? "";
+      if (response.body && /^text\/event-stream(?:\s*;|$)/i.test(type)) {
+        const headers = { "content-type": type, "cache-control": "no-store", "x-accel-buffering": "no" };
+        const generationId = response.headers.get("x-generation-id");
+        if (generationId) headers["x-generation-id"] = generationId;
+        res.writeHead(response.status, headers);
+        res.flushHeaders();
+        await pipeline(Readable.fromWeb(response.body), res, { signal: cancel.signal });
+        return;
+      }
       const body = Buffer.from(await response.arrayBuffer());
       res.writeHead(response.status, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(body);
     } catch {
       if (!res.headersSent && !res.destroyed) fail(503, "guard_pilot_unavailable");
+      else if (!res.destroyed) res.destroy();
     }
   });
 }

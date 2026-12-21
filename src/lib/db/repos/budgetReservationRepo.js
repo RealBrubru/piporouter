@@ -103,8 +103,8 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
   }
 
   function reportedReceipt(attemptId) {
-    const row = db.get(`SELECT details FROM inferenceAttemptEvents WHERE attemptId=? AND kind='acknowledge'
-      ORDER BY version DESC LIMIT 1`, [attemptId]);
+    const row = db.get(`SELECT details FROM inferenceAttemptEvents WHERE attemptId=? AND kind IN ('acknowledge','finish')
+      AND json_extract(details,'$.providerReceipt.generationId') IS NOT NULL ORDER BY version DESC LIMIT 1`, [attemptId]);
     const receipt = row && JSON.parse(row.details).providerReceipt;
     return receipt?.attributable === true && receipt.byok === false ? receipt : null;
   }
@@ -343,7 +343,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       if (measured === null) return { state: row.state, reason: "measured_cost_unknown" };
       const reported = row.provider === "openrouter" ? reportedAmount(attemptId) : null;
       if (row.provider === "openrouter" && (reported === null || db.get(`SELECT 1 FROM budgetCommitments other
-        JOIN inferenceAttemptEvents e ON e.attemptId=other.attemptId AND e.kind='acknowledge'
+        JOIN inferenceAttemptEvents e ON e.attemptId=other.attemptId AND e.kind IN ('acknowledge','finish')
         WHERE other.provider='openrouter' AND other.state='measured' AND other.attemptId<>?
         AND json_extract(e.details,'$.providerReceipt.generationId')=? LIMIT 1`,
       [attemptId, reportedReceipt(attemptId)?.generationId]))) {
