@@ -220,8 +220,8 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         source: "transport", providerAccepted: "unknown", httpStatus: response.status,
         ...(providerReceipt ? { providerReceipt } : {}),
       });
-      async function finalize(json, outcome) {
-        const receipt = providerAdapter?.receipt(json, proof) ??
+      async function finalize(json, outcome, toolCompletion = false) {
+        const receipt = providerAdapter?.receipt(json, proof, toolCompletion) ??
           (!streamOpened ? providerAdapter?.receipt({ id: response.headers.get("x-generation-id") }, proof) : null);
         const observedReceipt = receipt && outcome !== "completed" ? { ...receipt, attributable: false } : receipt;
         if (!streamOpened) acknowledge(observedReceipt);
@@ -263,7 +263,12 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       const json = !redirect && /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
         ? await (providerAdapter ? response.clone().text().then(providerAdapter.parse) : response.clone().json()).catch(() => null)
         : null;
-      await finalize(json, response.ok && json && !streaming && !redirect ? "completed" : "provider_error");
+      const validCompletion = !providerAdapter || !json || !response.ok || streaming ||
+        providerAdapter.validateCompletion(json, finalBody);
+      const completed = response.ok && json && !streaming && !redirect && validCompletion;
+      await finalize(json, completed ? "completed" : "provider_error",
+        Boolean(completed && finalBody.tools && json.choices?.[0]?.finish_reason === "tool_calls"));
+      if (!validCompletion) return failure(502, "quota_only_unsupported_tool_response");
       if (redirect) return failure(502, "quota_only_redirect");
       if (response.ok && (streaming || !json)) return failure(502, "quota_only_unexpected_response");
       return response;
