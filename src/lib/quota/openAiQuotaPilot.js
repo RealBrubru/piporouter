@@ -84,7 +84,8 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       return failure(403, "quota_only_ineligible");
     }
     const body = await request.json().catch(() => null);
-    if (!validTextRequest(body, canonical)) return failure(400, "quota_only_unsupported_body");
+    const valid = providerAdapter ? providerAdapter.validateRequest(body) : validTextRequest(body, canonical);
+    if (!valid) return failure(400, "quota_only_unsupported_body");
 
     let stage = "no_attempt";
     const attemptId = randomUUID();

@@ -13,6 +13,19 @@ const validAt = (e, at) => Number.isSafeInteger(e?.observedAt) && Number.isSafeI
   e.observedAt <= at && at < e.validUntil && e.validUntil - e.observedAt <= 60_000;
 const categoryOrder = ["input", "cachedInput", "cacheWrite", "output", "reasoning"];
 const unavailable = reason => ({ snapshot: null, reason });
+const REASONING_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
+function parseOpenRouterTextRequest(input, canonical) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const { max_tokens: legacy, reasoning_effort: effort, ...body } = input;
+  if (Object.hasOwn(input, "max_tokens") &&
+      (!Number.isSafeInteger(legacy) || legacy <= 0 ||
+        (Object.hasOwn(body, "max_completion_tokens") && body.max_completion_tokens !== legacy))) return null;
+  if (Object.hasOwn(input, "reasoning_effort") && !REASONING_EFFORTS.has(effort)) return null;
+  const output = body.max_completion_tokens ?? legacy;
+  return validTextRequest({ ...body, max_completion_tokens: output }, canonical)
+    ? { output, effort, messages: body.messages } : null;
+}
 
 export function createOpenRouterEvidenceStore(db, { proofKey, administrative = false }) {
   const scope = administrative ? "openRouterFreeDiscovery" : "openRouterResourceEvidence";
@@ -72,12 +85,14 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
   function prepare(body, connectionId) {
     const at = now();
     const binding = bindings.resolve(connectionId, model, at);
-    if (binding.reason || !validTextRequest(body, canonical)) return null;
+    const input = parseOpenRouterTextRequest(body, canonical);
+    if (binding.reason || !input) return null;
     const observation = observe(connectionId, binding, at);
-    if (!observation || body.max_completion_tokens > binding.profile.maxCompletionTokens ||
-        body.max_completion_tokens > observation.endpoint.maxOutput) return null;
+    if (!observation || input.output > binding.profile.maxCompletionTokens || input.output > observation.endpoint.maxOutput ||
+        (input.effort !== undefined && !observation.endpoint.parameters.includes("reasoning"))) return null;
     const { rates } = observation;
-    return { model, messages: body.messages, max_tokens: body.max_completion_tokens, stream: false,
+    return { model, messages: input.messages, max_tokens: input.output, stream: false,
+      ...(input.effort !== undefined && { reasoning: { effort: input.effort } }),
       provider: { only: [binding.route.endpoint], order: [binding.route.endpoint], allow_fallbacks: false,
         require_parameters: true, max_price: { prompt: JSON.rawJSON(rates.input), completion: JSON.rawJSON(rates.output), request: 0, image: 0 } } };
   }
@@ -135,7 +150,7 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     let input;
     try { input = JSON.parse(Buffer.concat(parts)); }
     catch { return unavailable("unsupported_direct_request"); }
-    if (!validTextRequest(input, canonical)) return unavailable("unsupported_direct_request");
+    if (!parseOpenRouterTextRequest(input, canonical)) return unavailable("unsupported_direct_request");
     const key = request.headers.get("authorization").split(/[ \t]+/)[1];
     const comparisonKey = randomUUID(), at = now();
     const connectionIds = authorizedKey(key, expectedKeyId);
@@ -204,5 +219,6 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
       request: { model: canonical, access: { models: [canonical], connectionIds }, comparisonKey, policy: routing } } };
   }
 
-  return { id: "openrouter", url: OPENROUTER_CHAT, prepare, estimate, receipt, parse: parseOpenRouterJson, read };
+  return { id: "openrouter", url: OPENROUTER_CHAT, prepare, estimate, receipt, parse: parseOpenRouterJson,
+    validateRequest: input => Boolean(parseOpenRouterTextRequest(input, canonical)), read };
 }

@@ -163,3 +163,30 @@ connection, accept a tariff, refresh the protected execution store
 or substitute for its revalidation at dispatch. The monetary limit
 on a key and the account credit balance do not measure remaining
 free requests.
+
+## Hermes text client
+
+The OpenRouter protected text path accepts the legacy `max_tokens`
+spelling as an explicit output cap. If both cap fields are present,
+they must match. The adapter forwards one cap and enforces the
+approved profile and endpoint limits. An explicit
+`reasoning_effort` is mapped to OpenRouter's equivalent
+`reasoning.effort` only when the exact endpoint advertises
+`reasoning`. The parameter remains in the final serialized
+request, including in the reservation and dispatch checks.
+[OpenRouter Chat API](https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request)
+
+For this trial, use a clean Hermes profile with a custom Chat
+Completions base URL, a dedicated local gateway key, no tools,
+no fallbacks, no streaming, one client attempt and zero recovery
+cycles. Pass the output limit explicitly to the Hermes agent
+constructor. The configured model context must reflect the provider's
+catalog. Hermes may attempt metadata discovery separately. A bounded
+loopback trial can supply catalog context without exposing the
+protected gateway's inference route to an unrestricted client.
+
+The Hermes agent core and interactive CLI have separate startup
+requirements. Validate the latter's session gateway before using
+this configuration for everyday interaction. Streaming, tool
+calling, multi-turn tool execution and auxiliary routes remain
+outside the protected text contract.
