@@ -176,17 +176,7 @@ approved profile and endpoint limits. An explicit
 request, including in the reservation and dispatch checks.
 [OpenRouter Chat API](https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request)
 
-For this trial, use a clean Hermes profile with a custom Chat
-Completions base URL, a dedicated local gateway key, no tools,
-no fallbacks, no streaming, one client attempt and zero recovery
-cycles. Pass the output limit explicitly to the Hermes agent
-constructor. The configured model context must reflect the provider's
-catalog. Hermes may attempt metadata discovery separately. A bounded
-loopback trial can supply catalog context without exposing the
-protected gateway's inference route to an unrestricted client.
-
-The Hermes agent core and interactive CLI have separate startup
-requirements. Validate the latter's session gateway before using
-this configuration for everyday interaction. Streaming, tool
-calling, multi-turn tool execution and auxiliary routes remain
-outside the protected text contract.
+See [Hermes with the Protected Gateway](HERMES-PROTECTED-CLIENT.md) for
+the isolated interactive profile, context and session setup, and the
+remaining requirements for daily use. Streaming, tool calling and
+auxiliary routes remain outside the protected text contract.
