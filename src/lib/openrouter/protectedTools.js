@@ -14,12 +14,30 @@ function validDefinition(tool) {
     (!Object.hasOwn(fn, "strict") || typeof fn.strict === "boolean");
 }
 
-function validCall(call, names) {
+function validCall(call, names, position) {
   const fn = call?.function;
-  if (!only(call, ["id", "type", "function"]) || call.type !== "function" || !validCallId(call.id) ||
+  if (!only(call, ["id", "type", "function", "index"]) || call.type !== "function" || !validCallId(call.id) ||
+      (call.index !== undefined && call.index !== position) ||
       !only(fn, ["name", "arguments"]) || !names.has(fn.name) || typeof fn.arguments !== "string") return false;
   // Validate the envelope only. Forward the original argument string unchanged.
   try { return isObject(JSON.parse(fn.arguments)); } catch { return false; }
+}
+
+const REASONING_PAYLOAD = new Map([
+  ["reasoning.summary", "summary"], ["reasoning.encrypted", "data"], ["reasoning.text", "text"],
+]);
+
+export function validToolReasoningDetails(value) {
+  return Array.isArray(value) && value.every(detail => {
+    const payload = REASONING_PAYLOAD.get(detail?.type);
+    return payload !== undefined && only(detail, ["type", "id", "index", "format", payload,
+      ...(payload === "text" ? ["signature"] : [])]) &&
+      (typeof detail[payload] === "string" || (payload === "text" && detail.text == null)) &&
+      (detail.id == null || typeof detail.id === "string") &&
+      (detail.index === undefined || (Number.isSafeInteger(detail.index) && detail.index >= 0)) &&
+      (detail.format == null || typeof detail.format === "string") &&
+      (detail.signature == null || typeof detail.signature === "string");
+  });
 }
 
 export const PROTECTED_TOOL_FIELDS = ["tools", "tool_choice", "parallel_tool_calls"];
@@ -54,8 +72,8 @@ export function readProtectedToolHistory(messages, tools) {
     const calls = message.tool_calls;
     if (message.role !== "assistant" || !Array.isArray(calls) || !calls.length) return null;
     if (calls.length > 1) parallelHistory = true;
-    for (const call of calls) {
-      if (!validCall(call, tools.names) || seen.has(call.id)) return null;
+    for (const [position, call] of calls.entries()) {
+      if (!validCall(call, tools.names, position) || seen.has(call.id)) return null;
       seen.add(call.id);
       pending.add(call.id);
     }
@@ -86,13 +104,13 @@ export function validProtectedToolCompletion(json, wire) {
   }
 
   const tools = readProtectedTools(wire, wire.stream);
-  if (!tools || !tools.names.size || requested === "none" || choice.message.function_call != null ||
+  if (!tools || !tools.names.size || requested === "none" || choice.message.function_call != null || choice.message.refusal != null ||
       (choice.message.content != null && typeof choice.message.content !== "string") ||
       !Array.isArray(calls) || !calls.length || (calls.length > 1 && wire.parallel_tool_calls !== true)) return false;
   const history = readProtectedToolHistory(wire.messages, tools);
   if (!history) return false;
-  for (const call of calls) {
-    if (!validCall(call, tools.names) || history.seen.has(call.id) ||
+  for (const [position, call] of calls.entries()) {
+    if (!validCall(call, tools.names, position) || history.seen.has(call.id) ||
         (isObject(requested) && call.function.name !== requested.function.name)) return false;
     history.seen.add(call.id);
   }

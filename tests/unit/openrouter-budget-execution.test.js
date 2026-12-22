@@ -12,6 +12,7 @@ import { createOpenRouterBudgetProvider, createOpenRouterEvidenceStore } from "@
 import { createOpenRouterResourceClient } from "@/lib/openrouter/client.js";
 import { describeFreeDiscovery, readFreeExecutionObservation } from "@/lib/openrouter/freeDiscovery.js";
 import { readOpenRouterFreeAdmin } from "@/lib/openrouter/freeDiscoveryAdmin.js";
+import { describeToolPilotEnvelope } from "@/lib/openrouter/toolPilotDiagnostics.js";
 import { reconcileOpenRouterGeneration } from "@/lib/openrouter/generationReconciliation.js";
 import { exactOpenRouterModel, nanoUsd, normalizeOpenRouterEndpoints, openRouterTokenRates, parseOpenRouterJson } from "@/lib/modelCatalog/openRouterCatalog.js";
 import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
@@ -71,7 +72,7 @@ function discovery(variant, { endpoints = [endpoint(variant)], limit = "0.01", d
   } });
 }
 
-async function start({ variant = paid, approved = route, preferences = {}, cap = policy.dailyLimit, two = false, lookup, timeoutMs = 120 } = {}) {
+async function start({ variant = paid, approved = route, preferences = {}, cap = policy.dailyLimit, two = false, lookup, timeoutMs = 120, toolDiagnostics } = {}) {
   model = variant;
   repo.savePolicy({ ...policy, dailyLimit: cap });
   repo.saveTariff({ scopeId: policy.scopeId, model, provider: "openrouter", revision: "t1", currency: "USD", priceKind: "standard",
@@ -92,7 +93,7 @@ async function start({ variant = paid, approved = route, preferences = {}, cap =
   const store = createOpenRouterEvidenceStore(db, { proofKey });
   evidence = await store.refresh(id, model, discovery(model, lookup), credential(id));
   if (two) await store.refresh(alt, model, discovery(model, lookup), credential(alt));
-  provider = createOpenRouterBudgetProvider({ db, model, now, proofKey });
+  provider = createOpenRouterBudgetProvider({ db, model, now, proofKey, toolDiagnostics });
   runtime = createBudgetManagerExecution({ db, model, proofKey, expectedKeyId: "pilot", now, connectionIds: members,
     providerAdapter: provider, timeoutMs, loopbackOrigin: "http://127.0.0.1:" + upstream.address().port });
 }
@@ -712,7 +713,7 @@ const toolRequest = { tools:[addTool], tool_choice:namedChoice, messages:[toolUs
 const toolResult = (call = fixtureCall, content = '{"sum":7}') => ({ role:"tool", tool_call_id:call.id, content });
 const assistantCalls = (...calls) => ({ role:"assistant", content:null, tool_calls:calls });
 const toolFollowUp = (...messages) => ({ tools:[addTool], tool_choice:"none", messages:[toolUser,...messages] });
-const toolParams = ["max_tokens","tools","tool_choice","parallel_tool_calls"];
+const toolParams = ["max_tokens","tools","tool_choice","parallel_tool_calls","reasoning"];
 
 const toolLookup = (variant, options = {}) => ({
   catalog: modelCatalog.map(row => ({...row, supported_parameters:options.catalogParameters ?? toolParams})),
@@ -777,6 +778,7 @@ it.each([
   ["duplicate result",toolFollowUp(assistantCalls(fixtureCall),toolResult(),toolResult())],
   ["duplicate call",toolFollowUp(assistantCalls(fixtureCall,fixtureCall),toolResult())],
   ["missing result",toolFollowUp(assistantCalls(fixtureCall),{role:"user",content:"continue"})],
+  ["inconsistent tool position in history",toolFollowUp(assistantCalls({...fixtureCall,index:1}),toolResult())],
   ["undeclared function",{...toolRequest,tool_choice:{type:"function",function:{name:"unknown"}}}],
   ["invalid argument",toolFollowUp(assistantCalls({...fixtureCall,function:{...fixtureCall.function,arguments:"[1,2]"}}),toolResult())],
   ["server tool",{...toolRequest,tools:[{type:"openrouter:web_search"}]}],
@@ -831,12 +833,62 @@ it.each([
   ["parallel calls without explicit opt-in",toolRequest,assistantCalls(fixtureCall,{...fixtureCall,id:"call_second"})],
   ["inconsistent call IDs",toolRequest,assistantCalls(fixtureCall,fixtureCall)],
   ["invalid arguments",toolRequest,assistantCalls({...fixtureCall,function:{...fixtureCall.function,arguments:"broken"}})],
+  ["conflicting tool position",toolRequest,assistantCalls({...fixtureCall,index:1})],
 ])("preserves the commitment and rejects %s returned by the provider", async (_label, request, choice) => {
   await start({variant:free,lookup:toolLookup(free)});
   reply = res => toolReply(res,{choice});
   const result = await invoke(request);
   expect(result.status).toBe(502);
   expect(await result.json()).toMatchObject({error:{code:"budget_manager_unsupported_tool_response"}});
+  expect(records()).toMatchObject([{state:"dispatch_possible",measured:null}]);
+  expect(sent).toHaveLength(1);
+});
+
+const structuredReasoning = [
+  { type:"reasoning.text", id:null, index:0, text:null, signature:"synthetic signature", format:null },
+  { type:"reasoning.encrypted", id:"fixture-block", index:1, data:"synthetic opaque payload" },
+];
+
+it("accepts the observed indexed tool response and replays documented reasoning intact", async () => {
+  await start({variant:free,lookup:toolLookup(free)});
+  const indexedCall = {...fixtureCall,index:0};
+  const assistant = {...assistantCalls(indexedCall), reasoning_details:structuredReasoning, reasoning:null, refusal:null};
+  reply = res => toolReply(res,{choice:assistant,choiceIndex:{}});
+  const first = await invoke(toolRequest);
+  expect(first.status).toBe(200);
+  expect((await first.json()).choices[0].message).toEqual(assistant);
+  reply = res => toolReply(res,{choice:{role:"assistant",content:"7"},finish:"stop",generation:"gen-tool-followup"});
+  expect((await invoke(toolFollowUp(assistant,toolResult()))).status).toBe(200);
+  expect(sent[1].body.messages[1]).toEqual(assistant);
+  expect(records()).toMatchObject([{state:"measured"},{state:"measured"}]);
+});
+
+it.each([
+  ["unrecognized structures", toolParams, [{type:"fixture.unknown",data:"invalid"}]],
+  ["missing endpoint support", toolParams.filter(param => param !== "reasoning"), structuredReasoning],
+])("refuses structured reasoning with %s before submission", async (_reason,endpointParameters,details) => {
+  await start({variant:free,lookup:toolLookup(free,{endpointParameters})});
+  const assistant = {...assistantCalls(fixtureCall),reasoning_details:details};
+  expect((await invoke(toolFollowUp(assistant,toolResult()))).status).toBe(403);
+  expect(sent).toHaveLength(0);
+  expect(records()).toHaveLength(0);
+});
+
+it("captures only bounded structural diagnostics before rejecting an upstream envelope", async () => {
+  let shape;
+  await start({variant:free,lookup:toolLookup(free),toolDiagnostics:(body,wire,status) => {
+    shape = describeToolPilotEnvelope(body,wire,status);
+    // Failure of the isolated sink must not change the protected outcome.
+    throw new Error("synthetic sink failure");
+  }});
+  const call = {...fixtureCall,id:"fixture-confidential-id",extra_content:{fixturePrivateField:"fixture-private-value"},
+    function:{...fixtureCall.function,arguments:'{"secret":"fixture-private-argument"}'}};
+  reply = res => toolReply(res,{choice:{...assistantCalls(call),reasoning_details:structuredReasoning}});
+  const result = await invoke(toolRequest);
+  expect(result.status).toBe(502);
+  expect(shape).toMatchObject({status:200,finish:"tool_calls",choiceCount:1,callCount:1,reasoningDetailCount:2,
+    message:{content:"null"},calls:[{fields:{extra_content:"object"},argumentsShape:"json_object",matchesChoice:true}]});
+  expect(JSON.stringify(shape)).not.toMatch(/fixture|synthetic|secret/i);
   expect(records()).toMatchObject([{state:"dispatch_possible",measured:null}]);
   expect(sent).toHaveLength(1);
 });

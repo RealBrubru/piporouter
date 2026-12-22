@@ -6,7 +6,7 @@ import { createBudgetReservationRepository } from "../db/repos/budgetReservation
 import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { isDirectOpenAiConnection, hasProtectedOpenAiAuth, validTextRequest } from "../quota/openAiProtectedRequest.js";
 import { OPENROUTER_CHAT, decimalShift, exactOpenRouterModel, nanoUsd, openRouterTokenRates, parseOpenRouterJson } from "../modelCatalog/openRouterCatalog.js";
-import { PROTECTED_TOOL_FIELDS, readProtectedTools, readProtectedToolHistory, supportsProtectedTools, validProtectedToolCompletion } from "./protectedTools.js";
+import { PROTECTED_TOOL_FIELDS, readProtectedTools, readProtectedToolHistory, supportsProtectedTools, validProtectedToolCompletion, validToolReasoningDetails } from "./protectedTools.js";
 import { describeFreeDiscovery, readFreeExecutionObservation } from "./freeDiscovery.js";
 
 const receiptId = /^gen-[A-Za-z0-9_-]{1,150}$/;
@@ -41,13 +41,18 @@ function parseOpenRouterTextRequest(input, canonical) {
       wireMessages.push(message);
       continue;
     }
-    const { role, content, tool_calls: calls, ...metadata } = message;
+    const { role, content, tool_calls: calls, reasoning_details: details, refusal, ...metadata } = message;
+    if (Object.hasOwn(message, "refusal") && (!calls || refusal !== null)) return null;
+    if (Object.hasOwn(message, "reasoning_details")) {
+      if (role !== "assistant" || !calls || stream || !validToolReasoningDetails(details)) return null;
+      hasReasoningHistory = true;
+    }
     const fields = Object.keys(metadata);
     if (fields.length > 0) {
       if (role !== "assistant" || fields.some(field => !REASONING_HISTORY_FIELDS.includes(field) ||
-          typeof metadata[field] !== "string")) return null;
+          (typeof metadata[field] !== "string" && !(calls && metadata[field] === null)))) return null;
       if (fields.length === 2 && metadata.reasoning !== metadata.reasoning_content) return null;
-      hasReasoningHistory = true;
+      hasReasoningHistory ||= fields.some(field => typeof metadata[field] === "string");
     }
     textMessages.push({ role, content: calls && content == null ? "" : content });
     // OpenRouter defines these as aliases. Keep one copy when Hermes sends both.
@@ -92,7 +97,7 @@ export function createOpenRouterEvidenceStore(db, { proofKey, administrative = f
   };
 }
 
-export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date.now,
+export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date.now, toolDiagnostics,
   readEvidence = createOpenRouterEvidenceStore(db, { proofKey }).read }) {
   if (!exactOpenRouterModel(model)) throw new Error("OpenRouter budget requires an exact model variant");
   const canonical = "openrouter/" + model;
@@ -140,7 +145,9 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     const wire = JSON.parse(body);
     const tools = readProtectedTools(wire, wire.stream);
     const history = tools && readProtectedToolHistory(wire.messages, tools);
-    if (!history || !supportsProtectedTools(observation, tools, history)) {
+    if (!history || !supportsProtectedTools(observation, tools, history) ||
+        (wire.messages.some(message => Object.hasOwn(message, "reasoning_details")) &&
+          !observation.endpoint.parameters.includes("reasoning"))) {
       return { reason: "openrouter_route_or_pricing_unavailable" };
     }
     const output = wire.max_tokens;
@@ -264,5 +271,5 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
 
   return { id: "openrouter", url: OPENROUTER_CHAT, prepare, estimate, receipt, parse: parseOpenRouterJson,
     validateRequest: input => Boolean(parseOpenRouterTextRequest(input, canonical)),
-    validateCompletion: validProtectedToolCompletion, read };
+    validateCompletion: validProtectedToolCompletion, toolDiagnostics, read };
 }

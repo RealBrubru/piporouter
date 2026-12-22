@@ -34,9 +34,12 @@ attributable complete usage settles that submission before the client
 continues. A malformed or untrusted response keeps the ledger
 commitment outstanding after possible dispatch. The follow-up
 travels through the same checks, even when it comes immediately
-after a successful tool call. Server-side tools, plugins, assistant
-structured reasoning blocks, multimodal results and tools over SSE
-remain outside v1.
+after a successful tool call. Server-side tools, plugins, multimodal
+results and tools over SSE remain outside v1. A JSON tool round can
+carry OpenRouter's documented assistant `reasoning_details` back on the
+matching tool-call message. The gateway preserves block order and fields,
+checks endpoint reasoning support and includes those bytes in context and
+reservation estimates. The tool result and its ID are still mandatory.
 
 [OpenRouter client tool calling](https://openrouter.ai/docs/guides/features/tool-calling) ·
 [OpenRouter Chat Completions contract](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion)
@@ -69,3 +72,44 @@ not validate the completion for forwarding and returned HTTP 502.
 The original tool envelope was unavailable from the read-only metadata
 APIs. The pilot kept the commitment indeterminate and stopped after
 one submission. The complete live tool round trip is still pending.
+
+
+## Isolated pilot diagnostics
+
+For a dedicated Budget Manager pilot with a separate store, loopback listener
+and private container tmpfs, set `PIPOROUTER_ISOLATED_TOOL_PILOT_DIAGNOSTICS=1`
+for that process only. Before response validation the gateway records up to
+eight structural summaries in `/dev/shm/piporouter-tool-pilot.jsonl` (mode
+`0600`). It records field types, capped counts and comparisons with the
+declared functions and transcript. It stores no content, headers,
+credentials, argument values, identifiers, reasoning payloads or arbitrary
+field names. The file expires in 15 minutes, is removed on gateway shutdown
+and disappears when the disposable container is removed. Inspect or extract
+a sanitized conclusion before stopping the pilot. Do not archive the
+temporary capture. This opt-in is disabled in ordinary installations.
+
+The accounting comparison for the earlier real attempt matched the generation
+ID and native input and output counts. The administrative endpoint reported
+USD 0 but named a different snapshot from the requested route. The local
+receipt remains unattributed. The existing read-only comparison therefore
+does not promote that attempt to measured spend or a completed tool round.
+
+[OpenRouter reasoning details contract](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#reasoning-details-api-shape)
+
+## Compatibility follow-up
+
+The next isolated Hermes trial reproduced the gateway rejection on the
+same free NVIDIA route. The structural capture showed one valid
+function call with null content and a numeric `index` inside the tool
+call. The original validator's allowed fields excluded that index.
+The JSON gateway now accepts the optional index only when it equals
+the call's zero-based array position. It forwards the ID, arguments
+and optional index unchanged. A conflicting index remains invalid.
+
+The trial stopped after the first upstream submission. The generation
+lookup reported USD 0 and the gateway kept the commitment
+indeterminate. The index fix was verified with synthetic responses
+and an isolated Hermes tool round trip. The complete live tool round
+trip still needs validation. The Hermes test process opted into the
+OpenRouter reasoning carriers for its loopback custom URL. That
+isolated setting did not change the installed Hermes profiles.

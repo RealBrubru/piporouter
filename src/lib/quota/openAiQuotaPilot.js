@@ -263,6 +263,10 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       const json = !redirect && /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
         ? await (providerAdapter ? response.clone().text().then(providerAdapter.parse) : response.clone().json()).catch(() => null)
         : null;
+      if (!streaming && finalBody.tools && providerAdapter?.toolDiagnostics) {
+        try { providerAdapter.toolDiagnostics(json, finalBody, response.status); }
+        catch { /* Diagnostics never change admission or accounting. */ }
+      }
       const validCompletion = !providerAdapter || !json || !response.ok || streaming ||
         providerAdapter.validateCompletion(json, finalBody);
       const completed = response.ok && json && !streaming && !redirect && validCompletion;

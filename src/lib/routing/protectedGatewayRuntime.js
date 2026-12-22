@@ -21,16 +21,23 @@ async function initialize(dir, mode) {
   const { openQuotaPilotWriter } = await import("../quota/openAiQuotaPilot.js");
   const { createProtectedGateway } = await import("./protectedGateway.js");
   const db = await openQuotaPilotWriter(file, { manageSignals: false });
+  let diagnostics;
   try {
+    if (mode === "budget_manager" && process.env.PIPOROUTER_ISOLATED_TOOL_PILOT_DIAGNOSTICS === "1") {
+      if (process.env.HOSTNAME !== "127.0.0.1") throw new Error("Tool pilot diagnostics require a loopback listener");
+      const { openToolPilotDiagnostics } = await import("../openrouter/toolPilotDiagnostics.js");
+      diagnostics = openToolPilotDiagnostics();
+    }
     const gateway = await createProtectedGateway({
-      db, conventionalDb, mode, budgetProofKey, expectedKeyId: mode === "budget_manager" ? "budget-pilot-local" : "pilot-local",
+      db, conventionalDb, mode, budgetProofKey, toolDiagnostics: diagnostics?.record,
+      expectedKeyId: mode === "budget_manager" ? "budget-pilot-local" : "pilot-local",
     });
     return {
       handle: gateway.handle,
-      async close() { try { await gateway.close(); } finally { db.close(); } },
+      async close() { try { await gateway.close(); } finally { try { diagnostics?.close(); } finally { db.close(); } } },
     };
   } catch (error) {
-    db.close();
+    try { diagnostics?.close(); } finally { db.close(); }
     throw error;
   }
 }
