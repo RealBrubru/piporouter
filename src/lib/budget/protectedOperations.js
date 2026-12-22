@@ -12,6 +12,10 @@ const HISTORY_LIMIT = 50;
 const refusals = "protectedPlanningRefusals";
 const reasonCode = value => typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) ? value : null;
 const count = value => typeof value === "string" && /^(0|[1-9][0-9]{0,39})$/.test(value) ? value : null;
+const displayModel = value => {
+  const model = typeof value === "string" ? value.replace(/^openrouter\//, "") : null;
+  return exactOpenRouterModel(model) && !/(?:^|\/)(?:sk-|gh[pousr]_|github_pat_)/i.test(model) ? model : null;
+};
 
 function readRefusals(db, model) {
   return JSON.parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?", [refusals, model])?.value ?? "[]");
@@ -32,14 +36,15 @@ function recentAttempts(db) {
   return db.all(`SELECT q.receivedAt AS createdAt, a.dispatchAt, a.state, a.outcome, COALESCE(b.model,q.requestedModel) AS requested,
       a.connectionId, a.provider, b.state AS settlement,b.reserved,b.measured,
       json_extract(b.estimateInput,'$.priceEvidence.endpoint') AS endpoint,
-      json_extract(m.details,'$.returnedModel') AS returnedModel,
+      COALESCE(json_extract(m.details,'$.returnedModel'),json_extract(e.details,'$.returnedModel')) AS returnedModel,
       json_extract(u.details,'$.inputTokens') AS inputTokens, json_extract(u.details,'$.outputTokens') AS outputTokens,
       json_extract(u.details,'$.reasoningTokens') AS reasoningTokens,
       json_extract(e.details,'$.httpStatus') AS upstreamStatus,
       json_extract(r.details,'$.providerReceipt.reportedCostUsd') AS reportedUsd
     FROM inferenceAttempts a JOIN inferenceRequests q ON q.id=a.requestId
     LEFT JOIN budgetCommitments b ON b.attemptId=a.id
-    LEFT JOIN inferenceAttemptEvents m ON m.attemptId=a.id AND m.kind='returned_model'
+    LEFT JOIN inferenceAttemptEvents m ON m.rowid=(SELECT rowid FROM inferenceAttemptEvents
+      WHERE attemptId=a.id AND kind='returned_model' ORDER BY version DESC LIMIT 1)
     LEFT JOIN inferenceAttemptEvents e ON e.attemptId=a.id AND e.kind='acknowledge'
     LEFT JOIN inferenceAttemptEvents u ON u.rowid=(SELECT rowid FROM inferenceAttemptEvents WHERE attemptId=a.id AND kind='usage' ORDER BY version DESC LIMIT 1)
     LEFT JOIN inferenceAttemptEvents r ON r.rowid=(SELECT rowid FROM inferenceAttemptEvents WHERE attemptId=a.id
@@ -47,8 +52,7 @@ function recentAttempts(db) {
       AND json_extract(details,'$.providerReceipt.reportedCostUsd') IS NOT NULL ORDER BY version DESC LIMIT 1)
     WHERE a.provider='openrouter' ORDER BY q.receivedAt DESC,a.id DESC LIMIT ?`, [HISTORY_LIMIT]).map(row => ({
       at: row.createdAt, dispatchAt: row.dispatchAt, state: reasonCode(row.state), outcome: reasonCode(row.outcome),
-      model: exactOpenRouterModel(row.requested) ? row.requested : null,
-      returnedModel: exactOpenRouterModel(row.returnedModel) ? row.returnedModel : null,
+      model: displayModel(row.requested), returnedModel: displayModel(row.returnedModel),
       endpoint: exactOpenRouterEndpoint(row.endpoint) ? row.endpoint : null,
       connection: /^[a-f0-9-]{36}$/.test(row.connectionId) ? "OpenRouter · " + row.connectionId.slice(-8) : "OpenRouter",
       settlement: reasonCode(row.settlement), estimateNanoUsd: count(row.reserved), calculatedNanoUsd: count(row.measured),
