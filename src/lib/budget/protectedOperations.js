@@ -4,6 +4,7 @@ import { createBudgetReservationRepository } from "../db/repos/budgetReservation
 import { exactOpenRouterEndpoint, exactOpenRouterModel, decimalShift } from "../modelCatalog/openRouterCatalog.js";
 import { createOpenRouterEvidenceStore } from "../openrouter/budgetProvider.js";
 import { describeFreeDiscovery } from "../openrouter/freeDiscovery.js";
+import { createOpenRouterLifecycle } from "../openrouter/resourceLifecycle.js";
 import { privateGatewayFile, protectedGatewayFile } from "../routing/protectedGatewayStore.js";
 import { createBudgetExecutionBindings } from "./budgetSimulationBindings.js";
 import { BUDGET_EXECUTION_BINDINGS_SCOPE } from "./budgetExecutionConstants.js";
@@ -78,14 +79,10 @@ export function readProtectedOperations(db, { now = Date.now(), proofKey }) {
   const view = createBudgetReservationRepository(db, { now: () => now }).inspect(scope);
   const store = createOpenRouterEvidenceStore(db, { proofKey });
   const binding = createBudgetExecutionBindings(db, { provider: "openrouter", proofKey }).resolve(id, model, now);
-  const collectorConfig = db.get(`SELECT json_extract(value,'$.enabled') AS enabled,
-    json_extract(value,'$.intervalMinutes') AS intervalMinutes FROM kv WHERE scope='openRouterLifecycleConfig' AND key=?`, [id]);
   const observed = store.read(id, model);
   const discovery = describeFreeDiscovery(model, observed, now);
   const evidence = discovery.routes.find(route => route.tag === setting.route?.endpoint);
-  const collector = db.get(`SELECT json_extract(value,'$.lastAttempt.code') AS state,
-    json_extract(value,'$.lastSuccess') AS lastSuccess, json_extract(value,'$.nextAt') AS nextAt
-    FROM kv WHERE scope='openRouterLifecycleState' AND key=?`, [id]);
+  const collector = createOpenRouterLifecycle(db, { proofKey, now: () => now }).status(id);
   return {
     submissions: { day, used, limit, remaining: limit == null ? null : Math.max(0, limit - used),
       renewsAt: Date.parse(day + "T00:00:00Z") + 86_400_000 },
@@ -99,7 +96,9 @@ export function readProtectedOperations(db, { now = Date.now(), proofKey }) {
       endpointState: evidence?.availability ?? "indeterminate", validUntil: evidence?.evidence?.validUntil ?? null,
       keyRemainingUsd: discovery.keySpendLimit?.remainingUsd ?? null,
       refresh: store.refreshStatus(id, model)?.state ?? null },
-    collector: { enabled: collectorConfig ? collectorConfig.enabled === 1 : null, intervalMinutes: collectorConfig?.intervalMinutes ?? null, state: reasonCode(collector?.state), lastSuccess: collector?.lastSuccess ?? null, nextAt: collector?.nextAt ?? null },
+    collector: { enabled: collector?.enabled ?? null, intervalMinutes: collector?.intervalMinutes ?? null,
+      state: collector?.credentialChanged ? "credential_changed" : collector?.inProgress ? "collecting" : reasonCode(collector?.lastAttempt?.code),
+      lastSuccess: collector?.lastSuccess ?? null, nextAt: collector?.nextAt ?? null },
     attempts: recentAttempts(db), refusals: readRefusals(db, model), refusalCoverage: "planning_since_upgrade",
   };
 }

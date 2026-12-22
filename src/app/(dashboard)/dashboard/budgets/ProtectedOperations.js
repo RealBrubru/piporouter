@@ -12,7 +12,7 @@ const states = {
   owner_open: "Protected owner active", stopped: "Stopped", coverage_gap: "Coverage gap",
   zero_verified: "Verified zero tariff", price_changed: "Price changed", expired: "Expired",
   listed_active: "Listed active", endpoint_unavailable: "Endpoint unavailable", nonzero: "Nonzero tariff",
-  indeterminate: "Indeterminate", succeeded: "Succeeded", rate_limited: "Rate limited", refresh_failed: "Refresh failed",
+  indeterminate: "Indeterminate", credential_changed: "Credential changed", collecting: "Collecting", succeeded: "Succeeded", rate_limited: "Rate limited", refresh_failed: "Refresh failed",
 };
 const reasons = {
   openrouter_endpoint_unavailable: "Endpoint unavailable",

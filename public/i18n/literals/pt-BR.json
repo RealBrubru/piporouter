@@ -1727,5 +1727,6 @@
   "Expired": "Expirada",
   "Indeterminate": "Indeterminado",
   "Closed": "Encerrada",
-  "Calculated cost": "Custo calculado"
+  "Calculated cost": "Custo calculado",
+  "Credential changed": "Credencial alterada"
 }
