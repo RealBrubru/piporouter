@@ -1,3 +1,4 @@
+import { exactOpenRouterEndpoint, exactOpenRouterModel, validOpenRouterProviderName } from "../../modelCatalog/openRouterCatalog.js";
 import { randomUUID } from "node:crypto";
 import { fields, opaqueId, OPEN_STATES, PURPOSES, requireValue, textId, timestamp, tokenUsage, transition, usageRank } from "./attemptRegistryState.js";
 
@@ -275,13 +276,19 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
   }
 
   function normalizeProviderReceipt(attemptId, receipt) {
-    fields(receipt, ["generationId", "reportedCostUsd", "byok", "attributable"]);
-    const { generationId, reportedCostUsd, byok, attributable } = receipt;
+    fields(receipt, ["generationId", "reportedCostUsd", "byok", "attributable", "scope"]);
+    const { generationId, reportedCostUsd, byok, attributable, scope } = receipt;
     requireValue(getAttempt(attemptId)?.provider === "openrouter" && typeof generationId === "string" && /^gen-[A-Za-z0-9_-]{1,150}$/.test(generationId) &&
       (reportedCostUsd === null || (typeof reportedCostUsd === "string" && reportedCostUsd.length <= 80 &&
         /^\d+(?:\.\d+)?$/.test(reportedCostUsd))) &&
       (byok === null || typeof byok === "boolean") && typeof attributable === "boolean");
-    return { generationId, reportedCostUsd, byok, attributable };
+    if (scope !== undefined) {
+      fields(scope, ["bindingRevision", "model", "endpoint", "providerName"]);
+      opaqueId(scope.bindingRevision);
+      requireValue(exactOpenRouterModel(scope.model) && exactOpenRouterEndpoint(scope.endpoint));
+      requireValue(validOpenRouterProviderName(scope.providerName));
+    }
+    return { generationId, reportedCostUsd, byok, attributable, ...(scope ? { scope } : {}) };
   }
 
   function markInProgress(input) {
@@ -291,8 +298,13 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
   }
 
   function recordUsage(input) {
-    fields(input, [...EVENT_FIELDS, "usage"]);
-    return change(input, "usage", tokenUsage(input.usage));
+    fields(input, [...EVENT_FIELDS, "usage", "providerReceipt"]);
+    const usage = tokenUsage(input.usage);
+    if (input.providerReceipt === undefined) return change(input, "usage", usage);
+    const receipt = normalizeProviderReceipt(input.attemptId, input.providerReceipt);
+    requireValue(usage.quality === "measured" && usage.completeness === "complete" &&
+      usage.evidenceId && receipt.scope && receipt.attributable && receipt.byok === false);
+    return change(input, "usage", { ...usage, providerReceipt: receipt });
   }
 
   function observeReturnedModel(input) {

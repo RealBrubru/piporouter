@@ -215,16 +215,11 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         method: submission.method, body: submission.body, signal: submission.signal,
       }) : submission);
       const redirect = response.redirected || (response.status >= 300 && response.status < 400);
-      let streamOpened = false;
       const acknowledge = providerReceipt => write("acknowledge", {
         source: "transport", providerAccepted: "unknown", httpStatus: response.status,
         ...(providerReceipt ? { providerReceipt } : {}),
       });
-      async function finalize(json, outcome, toolCompletion = false) {
-        const receipt = providerAdapter?.receipt(json, proof, toolCompletion) ??
-          (!streamOpened ? providerAdapter?.receipt({ id: response.headers.get("x-generation-id") }, proof) : null);
-        const observedReceipt = receipt && outcome !== "completed" ? { ...receipt, attributable: false } : receipt;
-        if (!streamOpened) acknowledge(observedReceipt);
+      function observeAccounting(json, receipt, completeResponse) {
         if (!redirect && (isBudget || reviewedGuardResponses) && typeof json?.model === "string" &&
             (providerAdapter ? /^[a-z0-9][a-z0-9_.:/-]{0,199}$/i : /^[a-z0-9][a-z0-9_.:-]{0,199}$/i).test(json.model) &&
             !/^sk-/i.test(json.model)) write("observeReturnedModel", { returnedModel: json.model });
@@ -232,7 +227,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         const returnedModelMatches = json?.model === model ||
           ((!providerAdapter && (budgetNative || (mode === "quota_guard" && reviewedGuardResponses))) &&
             resolveReviewedModel("openai", json?.model)?.model === model);
-        const complete = outcome === "completed" && response.ok && returnedModelMatches &&
+        const complete = completeResponse && response.ok && returnedModelMatches &&
           (!providerAdapter || receipt?.attributable === true) &&
           Array.isArray(json.choices) && json.choices.length === 1 && Boolean(json.choices[0]?.finish_reason) &&
           usage?.inputTokens != null && usage.outputTokens != null;
@@ -243,35 +238,47 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
           version = usageEvent.version;
           usageEventId = usageEvent.eventId;
         }
+        return { complete, usageEventId, usage, financialReceipt: Boolean(receipt?.scope && receipt.attributable) };
+      }
+      async function finishAccounting(outcome, { complete, usageEventId, usage, financialReceipt }, providerReceipt) {
         const state = ["completed", "provider_error"].includes(outcome) ? "closed" : "uncertain";
-        write("finish", { state, outcome, ...(streamOpened && observedReceipt ? { providerReceipt: observedReceipt } : {}) });
+        write("finish", { state, outcome, ...(providerReceipt ? { providerReceipt } : {}) });
         stage = "done";
         if (complete) {
-          const attribution = await attestUsage({ attemptId, usageEventId, expectedWindow, usage });
+          const attribution = await attestUsage({ attemptId, usageEventId, expectedWindow, usage, financialReceipt });
           if (attribution) persist(() => enforcement.settle({ attemptId, attribution: { ...attribution, usageEventId } }));
         }
       }
+      async function finalizeStream(json, outcome) {
+        const receipt = providerAdapter.receipt(json, proof);
+        const terminal = receipt && outcome !== "completed" ? { ...receipt, attributable: false } : receipt;
+        await finishAccounting(outcome, observeAccounting(json, terminal, outcome === "completed"), terminal);
+      }
       if (streaming && response.status === 200 && !redirect && response.body &&
           /^text\/event-stream(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")) {
-        streamOpened = true;
         const initialReceipt = providerAdapter.receipt({ id: response.headers.get("x-generation-id") }, proof);
         acknowledge(initialReceipt);
         write("markInProgress", { mode: "stream" });
-        return relayOpenRouterSse(response, { signal: transportSignal, parse: providerAdapter.parse, finish: finalize,
+        return relayOpenRouterSse(response, { signal: transportSignal, parse: providerAdapter.parse, finish: finalizeStream,
           track: streamOwner.track });
       }
       const json = !redirect && /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
         ? await (providerAdapter ? response.clone().text().then(providerAdapter.parse) : response.clone().json()).catch(() => null)
         : null;
+      // Persist the response receipt and usage before interpreting tool or text output.
+      const receipt = providerAdapter && !redirect
+        ? providerAdapter.jsonReceipt(json, proof, streaming ? null : response.status, response.headers.get("x-generation-id"))
+        : null;
+      acknowledge(receipt);
+      const upstreamComplete = response.ok && Boolean(json) && !streaming && !redirect;
+      const accounting = observeAccounting(json, receipt, upstreamComplete);
       if (!streaming && finalBody.tools && providerAdapter?.toolDiagnostics) {
         try { providerAdapter.toolDiagnostics(json, finalBody, response.status); }
         catch { /* Diagnostics never change admission or accounting. */ }
       }
       const validCompletion = !providerAdapter || !json || !response.ok || streaming ||
         providerAdapter.validateCompletion(json, finalBody);
-      const completed = response.ok && json && !streaming && !redirect && validCompletion;
-      await finalize(json, completed ? "completed" : "provider_error",
-        Boolean(completed && finalBody.tools && json.choices?.[0]?.finish_reason === "tool_calls"));
+      await finishAccounting(upstreamComplete && validCompletion ? "completed" : "provider_error", accounting);
       if (!validCompletion) return failure(502, "quota_only_unsupported_tool_response");
       if (redirect) return failure(502, "quota_only_redirect");
       if (response.ok && (streaming || !json)) return failure(502, "quota_only_unexpected_response");

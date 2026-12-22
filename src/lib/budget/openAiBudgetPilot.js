@@ -64,9 +64,9 @@ function createBudgetPilot({ db, connectionId, model, now, bindings, prepareTran
         settle: repository.settle,
       };
     },
-    attestUsage: ({ attemptId, usageEventId, expectedWindow }) => {
+    attestUsage: ({ attemptId, usageEventId, expectedWindow, financialReceipt }) => {
       const facts = db.get(`SELECT a.dispatchAt, e.occurredAt AS finishedAt FROM inferenceAttempts a
-        JOIN inferenceAttemptEvents e ON e.attemptId=a.id AND e.kind='finish' WHERE a.id=? AND a.outcome='completed'`, [attemptId]);
+        JOIN inferenceAttemptEvents e ON e.attemptId=a.id AND e.kind='finish' WHERE a.id=? AND (a.outcome='completed' OR ?=1)`, [attemptId, Number(Boolean(providerAdapter && financialReceipt))]);
       if (!facts || facts.finishedAt < facts.dispatchAt ||
           [facts.dispatchAt, facts.finishedAt].some(at => dayAt(at, expectedWindow.timeZone) !== expectedWindow.day)) return null;
       return { day: expectedWindow.day, evidenceId: usageEventId };

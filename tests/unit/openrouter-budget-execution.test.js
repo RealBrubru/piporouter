@@ -1,3 +1,4 @@
+import indexedCompletion from "../fixtures/openrouter-indexed-tool-completion.json";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -834,13 +835,13 @@ it.each([
   ["inconsistent call IDs",toolRequest,assistantCalls(fixtureCall,fixtureCall)],
   ["invalid arguments",toolRequest,assistantCalls({...fixtureCall,function:{...fixtureCall.function,arguments:"broken"}})],
   ["conflicting tool position",toolRequest,assistantCalls({...fixtureCall,index:1})],
-])("preserves the commitment and rejects %s returned by the provider", async (_label, request, choice) => {
+])("rejects %s while settling an independently valid receipt", async (_label, request, choice) => {
   await start({variant:free,lookup:toolLookup(free)});
   reply = res => toolReply(res,{choice});
   const result = await invoke(request);
   expect(result.status).toBe(502);
   expect(await result.json()).toMatchObject({error:{code:"budget_manager_unsupported_tool_response"}});
-  expect(records()).toMatchObject([{state:"dispatch_possible",measured:null}]);
+  expect(records()).toMatchObject([{state:"measured",measured:"0"}]);
   expect(sent).toHaveLength(1);
 });
 
@@ -875,9 +876,10 @@ it.each([
 });
 
 it("captures only bounded structural diagnostics before rejecting an upstream envelope", async () => {
-  let shape;
+  let shape, captured;
   await start({variant:free,lookup:toolLookup(free),toolDiagnostics:(body,wire,status) => {
     shape = describeToolPilotEnvelope(body,wire,status);
+    captured = db.all("SELECT kind,details FROM inferenceAttemptEvents WHERE kind IN ('acknowledge','usage','finish') ORDER BY version");
     // Failure of the isolated sink must not change the protected outcome.
     throw new Error("synthetic sink failure");
   }});
@@ -889,6 +891,136 @@ it("captures only bounded structural diagnostics before rejecting an upstream en
   expect(shape).toMatchObject({status:200,finish:"tool_calls",choiceCount:1,callCount:1,reasoningDetailCount:2,
     message:{content:"null"},calls:[{fields:{extra_content:"object"},argumentsShape:"json_object",matchesChoice:true}]});
   expect(JSON.stringify(shape)).not.toMatch(/fixture|synthetic|secret/i);
-  expect(records()).toMatchObject([{state:"dispatch_possible",measured:null}]);
+  expect(captured.map(row => row.kind)).toEqual(["acknowledge","usage"]);
+  const receipt = JSON.parse(captured[0].details).providerReceipt;
+  expect(receipt).toMatchObject({generationId:"gen-tool-first",attributable:true,byok:false,reportedCostUsd:"0",
+    scope:{model:free,endpoint:tag,providerName:"Fixture Provider",bindingRevision:expect.any(String)}});
+  expect(JSON.stringify(captured)).not.toMatch(/private-argument|confidential-id|synthetic reasoning|fixture-provider-key/i);
+  expect(records()).toMatchObject([{state:"measured",measured:"0"}]);
   expect(sent).toHaveLength(1);
+});
+
+const administrativeReceipt = {
+  generationId:indexedCompletion.id, model:free, providerName:"Fixture Provider", byok:false, cancelled:false,
+  reportedCostUsd:"0", finishReason:"tool_calls", nativeUsage:{inputTokens:"20",outputTokens:"4",cachedInputTokens:"0",reasoningTokens:"1"},
+};
+const settleAttempt = (readGeneration, apply = true) => reconcileOpenRouterGeneration(db,
+  { attemptId:records()[0].attemptId, readGeneration, apply, now });
+
+function replyWithoutCharge(res, change = {}, headerId) {
+  res.writeHead(200, {"content-type":"application/json", ...(headerId ? {"x-generation-id":headerId} : {})});
+  const {cost: _cost, ...usage} = indexedCompletion.usage;
+  res.end(JSON.stringify({...indexedCompletion,usage,...change}));
+}
+
+it("delivers the response fixture over the protected gateway and settles each call independently", async () => {
+  await start({variant:free,lookup:toolLookup(free)});
+  await runtime.close();
+  const gatewayKey = "pr-protected-" + "a".repeat(64);
+  db.run("UPDATE apiKeys SET key=? WHERE id='pilot'",[gatewayKey]);
+  db.run("INSERT INTO kv(scope,key,value) VALUES ('budgetExecutionPilot','listener',?)",
+    [JSON.stringify({ provider:"openrouter",model,connectionIds:[id] })]);
+  const chat = overrides => routeProtectedGatewayRequest(new Request("http://127.0.0.1/v1/chat/completions", {
+    method:"POST", headers:{authorization:"Bearer "+gatewayKey,"content-type":"application/json"},
+    body:JSON.stringify({model:"openrouter/"+model,max_completion_tokens:32,...overrides}),
+  }), () => runtime);
+  runtime = await createProtectedGateway({ db, conventionalDb:{all:()=>[]}, mode:"budget_manager", expectedKeyId:"pilot",
+    budgetProofKey:proofKey, now, loopbackOrigin:"http://127.0.0.1:" + upstream.address().port });
+  reply = res => {
+    res.writeHead(200, {"content-type":"application/json","x-generation-id":indexedCompletion.id});
+    res.end(JSON.stringify(indexedCompletion));
+  };
+  const first = await chat(toolRequest);
+  expect(first.status).toBe(200);
+  const {message} = (await first.json()).choices[0];
+  expect(message).toEqual(indexedCompletion.choices[0].message);
+  reply = res => toolReply(res,{choice:{role:"assistant",content:"7"},finish:"stop",generation:"gen-fixture-final"});
+  const second = await chat(toolFollowUp(message,toolResult(message.tool_calls[0])));
+  expect((await second.json()).choices[0].message.content).toBe("7");
+  expect(records()).toMatchObject([{state:"measured",measured:"0"},{state:"measured",measured:"0"}]);
+  expect(dispatches()).toHaveLength(2);
+});
+
+it("reconciles a credential-scoped generation once without changing the functional outcome", async () => {
+  await start({variant:free,lookup:toolLookup(free)});
+  const response = structuredClone(indexedCompletion.choices);
+  response[0].message.tool_calls[0].index = 1;
+  reply = res => replyWithoutCharge(res,{choices:response});
+  expect((await invoke(toolRequest)).status).toBe(502);
+  expect(records()[0].state).toBe("dispatch_possible");
+  const lookup = vi.fn(async () => administrativeReceipt);
+  expect(await settleAttempt(lookup,false)).toMatchObject({state:"compared", settlement:"dispatch_possible"});
+  expect(await settleAttempt(lookup)).toMatchObject({state:"reconciled", settlement:"measured",
+    local:{functionalOutcome:"provider_error"}, accounting:{providerReportedCharge:"0"}});
+  expect(await settleAttempt(lookup)).toMatchObject({state:"already_settled", settlement:"measured"});
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(lookup).toHaveBeenCalledWith(expect.objectContaining({generationId:indexedCompletion.id,connectionId:id,endpoint:tag}));
+  expect(db.all("SELECT * FROM inferenceAttemptEvents WHERE kind='usage'")).toHaveLength(2);
+  expect(records()).toMatchObject([{state:"measured",measured:"0"}]);
+  expect(dispatches()).toHaveLength(1);
+});
+
+it.each([
+  ["a different snapshot", {model:"fixture/text-2026:free"}, "generation_scope_unverified"],
+  ["a different provider", {providerName:"Other"}, "generation_scope_unverified"],
+  ["BYOK", {byok:true}, "generation_scope_unverified"],
+  ["nonterminal lifecycle", {finishReason:null}, "generation_scope_unverified"],
+  ["missing native counts", {nativeUsage:{inputTokens:"20"}}, "generation_usage_or_cost_incomplete"],
+  ["conflicting counts", {nativeUsage:{inputTokens:"20",outputTokens:"5"}}, "generation_evidence_conflict"],
+])("preserves the commitment on %s in the generation lookup", async (_label, change, reason) => {
+  await start({variant:free,lookup:toolLookup(free)});
+  reply = res => replyWithoutCharge(res);
+  expect((await invoke(toolRequest)).status).toBe(200);
+  expect(await settleAttempt(async () => ({...administrativeReceipt,...change}))).toMatchObject({
+    state:"indeterminate", settlement:"dispatch_possible", reason });
+  expect(db.all("SELECT * FROM inferenceAttemptEvents WHERE kind='usage'")).toHaveLength(1);
+});
+
+it("does not restore attribution to an old receipt without trusted route scope", async () => {
+  await start({variant:free,lookup:toolLookup(free)});
+  reply = res => replyWithoutCharge(res,{model:"fixture/unknown:free"});
+  expect((await invoke(toolRequest)).status).toBe(200);
+  expect(await settleAttempt(async () => administrativeReceipt)).toMatchObject({
+    state:"indeterminate", reason:"receipt_scope_unavailable" });
+  expect(records()[0].state).toBe("dispatch_possible");
+});
+
+it("preserves conflicting header and body generation identities as indeterminate", async () => {
+  await start({variant:free,lookup:toolLookup(free)});
+  reply = res => replyWithoutCharge(res,{},"gen-different-header");
+  expect((await invoke(toolRequest)).status).toBe(200);
+  const lookup = vi.fn();
+  expect(await settleAttempt(lookup)).toMatchObject({state:"generation_unknown"});
+  expect(lookup).not.toHaveBeenCalled();
+  expect(records()[0].state).toBe("dispatch_possible");
+});
+
+it("does not settle the same generation on a second attempt by administrative lookup", async () => {
+  await start({variant:free,lookup:toolLookup(free)});
+  reply = res => {
+    res.writeHead(200,{"content-type":"application/json"});
+    res.end(JSON.stringify(indexedCompletion));
+  };
+  expect((await invoke(toolRequest)).status).toBe(200);
+  reply = res => replyWithoutCharge(res);
+  expect((await invoke(toolRequest)).status).toBe(200);
+  const second = records().find(row => row.state === "dispatch_possible");
+  expect(await reconcileOpenRouterGeneration(db,{attemptId:second.attemptId, now, apply:true,
+    readGeneration:async () => administrativeReceipt})).toMatchObject({
+    state:"indeterminate", reason:"generation_already_linked",
+  });
+  expect(records().filter(row => row.state === "measured")).toHaveLength(1);
+});
+
+it("does not move an administrative settlement into the dispatch day after the response crosses UTC midnight", async () => {
+  clock = Date.UTC(2026,5,1,23,59,59,900);
+  await start({variant:free,lookup:toolLookup(free)});
+  reply = res => {
+    clock += 200;
+    replyWithoutCharge(res);
+  };
+  expect((await invoke(toolRequest)).status).toBe(200);
+  expect(await settleAttempt(async () => administrativeReceipt)).toMatchObject({
+    state:"indeterminate", reason:"generation_window_unverified",
+  });
 });

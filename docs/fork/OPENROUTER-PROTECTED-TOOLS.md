@@ -113,3 +113,41 @@ and an isolated Hermes tool round trip. The complete live tool round
 trip still needs validation. The Hermes test process opted into the
 OpenRouter reasoning carriers for its loopback custom URL. That
 isolated setting did not change the installed Hermes profiles.
+
+## Response receipts and reconciliation
+
+The last real request in the compatibility follow-up used the build
+from before the positional-index correction. The next verification was
+in loopback. The regression fixture reconstructs that capture with
+synthetic values and checks the tool result, reasoning history and both
+settlements through the protected gateway.
+
+Protected JSON writes the response acknowledgment and usage before
+validating tool content. The attempt and commitment identify the
+connection, requested model and original scope. A scoped receipt ties
+the generation ID to the returned model, pinned endpoint and credential-
+bound authorization revision. No secret, prompt, response content or
+tool arguments enter the receipt. A functional rejection can return
+HTTP 502 and still settle against complete, attributable financial
+evidence. HTTP status, functional outcome, usage completeness and
+ledger state remain separate.
+
+Use `scripts/budget-manager-pilot.mjs reconcile <directory> <attempt-id>`
+with the isolated pilot's verified credential for a read-only
+comparison. Use `reconcile-apply` with the same arguments to take the
+offline owner lock and apply sufficient evidence. The authenticated
+generation must match the scoped response ID, exact model, provider,
+credential-bound authorization and endpoint. The original response
+must fall in the dispatch accounting window. The lookup must confirm a terminal, non-cancelled generation and supply
+usable native counts and a reported charge without conflicting with
+the response or another attempt. The original pinned tariff is used
+for calculation and the provider charge remains separate. The ledger
+uses one commitment per attempt and one settlement per generation,
+including when reconciliation resumes after the usage event commits.
+
+The apply path currently covers scoped JSON receipts. Older receipts,
+header-only IDs, route or snapshot mismatches, changed credentials,
+ambiguous generations and missing or conflicting evidence stay
+indeterminate. Cost or token equality helps compare evidence after the
+identity check. It is insufficient to establish identity. The lookup
+cannot retroactively make a tool response successful.
