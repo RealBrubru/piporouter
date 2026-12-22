@@ -94,7 +94,7 @@ export async function reconcileOpenRouterGeneration(db, { attemptId, readGenerat
     recorded = createAttemptRegistryRepository(db, { now }).recordUsage({
       attemptId, expectedVersion: current.version, eventId: randomUUID(), occurredAt: at, knownAt: at,
       usage: { quality: "measured", source: "provider", completeness: "complete", ...generation.nativeUsage, evidenceId },
-      providerReceipt: { ...receipt, attributable: true, byok: false, reportedCostUsd: generation.reportedCostUsd },
+      providerReceipt: { ...receipt, attributable: true, byok: false, measuredUsageComplete: true, reportedCostUsd: generation.reportedCostUsd },
     });
   }
   const settlement = createBudgetReservationRepository(db, { now }).settle({

@@ -949,7 +949,8 @@ it("reconciles a credential-scoped generation once without changing the function
   expect((await invoke(toolRequest)).status).toBe(502);
   expect(records()[0].state).toBe("dispatch_possible");
   const lookup = vi.fn(async () => administrativeReceipt);
-  expect(await settleAttempt(lookup,false)).toMatchObject({state:"compared", settlement:"dispatch_possible"});
+  expect(await settleAttempt(lookup,false)).toMatchObject({state:"compared", settlement:"dispatch_possible",
+    local:{ usage:{completeness:"complete"}, receipt:{attributable:false, measuredUsageComplete:true, reportedCostUsd:null} }});
   expect(await settleAttempt(lookup)).toMatchObject({state:"reconciled", settlement:"measured",
     local:{functionalOutcome:"provider_error"}, accounting:{providerReportedCharge:"0"}});
   expect(await settleAttempt(lookup)).toMatchObject({state:"already_settled", settlement:"measured"});

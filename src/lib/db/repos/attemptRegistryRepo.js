@@ -276,8 +276,8 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
   }
 
   function normalizeProviderReceipt(attemptId, receipt) {
-    fields(receipt, ["generationId", "reportedCostUsd", "byok", "attributable", "scope"]);
-    const { generationId, reportedCostUsd, byok, attributable, scope } = receipt;
+    fields(receipt, ["generationId", "reportedCostUsd", "byok", "attributable", "scope", "measuredUsageComplete"]);
+    const { generationId, reportedCostUsd, byok, attributable, scope, measuredUsageComplete } = receipt;
     requireValue(getAttempt(attemptId)?.provider === "openrouter" && typeof generationId === "string" && /^gen-[A-Za-z0-9_-]{1,150}$/.test(generationId) &&
       (reportedCostUsd === null || (typeof reportedCostUsd === "string" && reportedCostUsd.length <= 80 &&
         /^\d+(?:\.\d+)?$/.test(reportedCostUsd))) &&
@@ -285,10 +285,11 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
     if (scope !== undefined) {
       fields(scope, ["bindingRevision", "model", "endpoint", "providerName"]);
       opaqueId(scope.bindingRevision);
+      requireValue(typeof measuredUsageComplete === "boolean");
       requireValue(exactOpenRouterModel(scope.model) && exactOpenRouterEndpoint(scope.endpoint));
       requireValue(validOpenRouterProviderName(scope.providerName));
     }
-    return { generationId, reportedCostUsd, byok, attributable, ...(scope ? { scope } : {}) };
+    return { generationId, reportedCostUsd, byok, attributable, ...(scope ? { scope, measuredUsageComplete } : {}) };
   }
 
   function markInProgress(input) {

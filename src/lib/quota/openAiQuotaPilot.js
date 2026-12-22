@@ -217,6 +217,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       const redirect = response.redirected || (response.status >= 300 && response.status < 400);
       const acknowledge = providerReceipt => write("acknowledge", {
         source: "transport", providerAccepted: "unknown", httpStatus: response.status,
+        ...(providerReceipt?.scope ? { returnedModel: providerReceipt.scope.model } : {}),
         ...(providerReceipt ? { providerReceipt } : {}),
       });
       function observeAccounting(json, receipt, completeResponse) {
@@ -228,7 +229,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
           ((!providerAdapter && (budgetNative || (mode === "quota_guard" && reviewedGuardResponses))) &&
             resolveReviewedModel("openai", json?.model)?.model === model);
         const complete = completeResponse && response.ok && returnedModelMatches &&
-          (!providerAdapter || receipt?.attributable === true) &&
+          (!providerAdapter || (receipt?.scope ? receipt.measuredUsageComplete : receipt?.attributable === true)) &&
           Array.isArray(json.choices) && json.choices.length === 1 && Boolean(json.choices[0]?.finish_reason) &&
           usage?.inputTokens != null && usage.outputTokens != null;
         let usageEventId;

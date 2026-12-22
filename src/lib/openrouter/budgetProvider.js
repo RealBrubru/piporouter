@@ -19,6 +19,12 @@ const hasUnsupportedUsage = usage => usage?.deferred_tools_details || usage?.ser
   usage?.cost_details?.server_tool_cost || usage?.prompt_tokens_details?.cache_write_tokens ||
   usage?.prompt_tokens_details?.audio_tokens || usage?.prompt_tokens_details?.video_tokens ||
   usage?.completion_tokens_details?.audio_tokens || usage?.completion_tokens_details?.image_tokens;
+const hasCompleteUsage = usage => usage?.estimated !== true &&
+  [usage?.prompt_tokens, usage?.completion_tokens, usage?.total_tokens].every(n => Number.isSafeInteger(n) && n >= 0) &&
+  usage.prompt_tokens + usage.completion_tokens === usage.total_tokens && !hasUnsupportedUsage(usage);
+const hasTerminalUsage = (json, allowTools) => Array.isArray(json.choices) && json.choices.length === 1 &&
+  (["stop", "length"].includes(json.choices[0]?.finish_reason) ||
+    (allowTools && json.choices[0]?.finish_reason === "tool_calls")) && hasCompleteUsage(json.usage);
 const REASONING_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 function parseOpenRouterTextRequest(input, canonical) {
@@ -170,14 +176,9 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     const usage = json?.usage;
     const byok = typeof usage?.is_byok === "boolean" ? usage.is_byok : null;
     const reportedCostUsd = decimalShift(usage?.cost);
-    const validCounts = [usage?.prompt_tokens, usage?.completion_tokens, usage?.total_tokens].every(n => Number.isSafeInteger(n) && n >= 0) &&
-      usage.prompt_tokens + usage.completion_tokens === usage.total_tokens;
     const routeMatches = !json.error && json.model === model && json.provider === proof.endpoint?.providerName;
-    const attributable = routeMatches && byok === false &&
-      Array.isArray(json.choices) && json.choices.length === 1 && (["stop", "length"].includes(json.choices[0]?.finish_reason) ||
-        (toolCompletion && json.choices[0]?.finish_reason === "tool_calls")) &&
-      reportedCostUsd !== null && reportedCostUsd.length <= 80 && nanoUsd(reportedCostUsd) !== null && validCounts &&
-      !hasUnsupportedUsage(usage);
+    const attributable = routeMatches && byok === false && hasTerminalUsage(json, toolCompletion) &&
+      reportedCostUsd !== null && reportedCostUsd.length <= 80 && nanoUsd(reportedCostUsd) !== null;
     return { generationId: json.id, reportedCostUsd: reportedCostUsd?.length <= 80 ? reportedCostUsd : null, byok, attributable };
   }
 
@@ -187,7 +188,7 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     if (!evidence) return json?.id == null ? receipt({ id: headerId }, proof) : null;
     if (status !== 200 || json.error || json.model !== model || json.provider !== proof.endpoint?.providerName ||
         evidence.byok === true || hasUnsupportedUsage(json.usage)) return { ...evidence, attributable: false };
-    return { ...evidence, scope: { bindingRevision: proof.bindingRevision, model,
+    return { ...evidence, measuredUsageComplete: hasTerminalUsage(json, true), scope: { bindingRevision: proof.bindingRevision, model,
       endpoint: proof.endpoint.tag, providerName: proof.endpoint.providerName } };
   }
 

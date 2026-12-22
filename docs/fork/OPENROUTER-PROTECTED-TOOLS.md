@@ -130,9 +130,10 @@ bound authorization revision. No secret, prompt, response content or
 tool arguments enter the receipt. A functional rejection can return
 HTTP 502 and still settle against complete, attributable financial
 evidence. HTTP status, functional outcome, usage completeness and
-ledger state remain separate.
+ledger state remain separate. Complete token counts can be recorded while the
+reported charge and financial settlement remain unknown.
 
-Use `scripts/budget-manager-pilot.mjs reconcile <directory> <attempt-id>`
+Use `node scripts/budget-manager-pilot.mjs reconcile <directory> <attempt-id>`
 with the isolated pilot's verified credential for a read-only
 comparison. Use `reconcile-apply` with the same arguments to take the
 offline owner lock and apply sufficient evidence. The authenticated
