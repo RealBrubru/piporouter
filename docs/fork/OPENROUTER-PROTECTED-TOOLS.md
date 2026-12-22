@@ -71,7 +71,7 @@ generation metadata reported `tool_calls` and USD 0. The gateway could
 not validate the completion for forwarding and returned HTTP 502.
 The original tool envelope was unavailable from the read-only metadata
 APIs. The pilot kept the commitment indeterminate and stopped after
-one submission. The complete live tool round trip is still pending.
+one submission. That trial left the complete live tool round trip pending.
 
 
 ## Isolated pilot diagnostics
@@ -152,3 +152,14 @@ ambiguous generations and missing or conflicting evidence stay
 indeterminate. Cost or token equality helps compare evidence after the
 identity check. It is insufficient to establish identity. The lookup
 cannot retroactively make a tool response successful.
+
+
+The subsequent isolated Hermes trial completed the JSON round trip on
+the exact free NVIDIA endpoint. The tool executed once and the final
+answer was `7`. The two submissions had separate certified dispatch
+barriers, complete usage and measured zero-USD commitments. The
+read-only generation records confirmed USD 0 for both and matched the
+recorded native counts. They reported a versioned snapshot, which is
+retained separately from the model in each live receipt. Applying
+reconciliation again returned already settled for both commitments and
+left the ledger unchanged. No automatic retry or fallback occurred.

@@ -105,7 +105,7 @@ async function main() {
   }
   let db;
   const applyReconciliation = command === "reconcile-apply";
-  const releaseOwner = applyReconciliation ? claimGuardPilotOwner(file) : null;
+  let releaseOwner;
   if (command === "reconcile") {
     const { DatabaseSync } = await import("node:sqlite");
     const reader = new DatabaseSync(file, { readOnly: true });
@@ -116,6 +116,7 @@ async function main() {
     };
   } else {
     const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
+    if (applyReconciliation) releaseOwner = claimGuardPilotOwner(file);
     try { db = await openQuotaPilotWriter(file, { manageSignals: false }); }
     catch (error) { releaseOwner?.(); throw error; }
   }
