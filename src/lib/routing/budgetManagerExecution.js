@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BUDGET_EXECUTION_BINDINGS_SCOPE, BUDGET_NATIVE_LIVE_EPOCH,
   BUDGET_NATIVE_LOOPBACK_EPOCH, OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH } from "../budget/budgetExecutionConstants.js";
+import { recordProtectedPlanningRefusal } from "../budget/protectedOperations.js";
 import { createOpenAiNativeBudgetPilot } from "../budget/openAiBudgetPilot.js";
 import { createAttemptRegistryRepository } from "../db/repos/attemptRegistryRepo.js";
 import { assertQuotaEnforcementStorage } from "../db/repos/reservationTransaction.js";
@@ -75,6 +76,14 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     throw error;
   }
 
+  function refusePlanning(status, code) {
+    if (providerAdapter?.id === "openrouter") {
+      try { recordProtectedPlanningRefusal(db, model, { at: now(), status, code }); }
+      catch { /* Advisory history cannot change a financial decision. */ }
+    }
+    return refuse(status, code);
+  }
+
   async function route(request) {
     if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions") {
       return refuse(404, "budget_execution_route_unavailable");
@@ -85,7 +94,7 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     const result = await adapter.read(request.clone(), { strategy, priorityOrder, allowMonetarySpend,
       zeroAdditionalChargesRequired, allowColdStart,
       allowedModes: preferences.allowedModes.includes("budget_manager") ? ["budget_manager"] : [] }, expectedKeyId);
-    if (!result.snapshot) return refuse(403, result.reason);
+    if (!result.snapshot) return refusePlanning(403, result.reason);
     const candidates = result.snapshot.candidates.filter(candidate => ids.has(candidate.connectionId) && candidate.mode === "budget_manager");
     const plan = planSmartRoute({ ...result.snapshot, candidates });
     if (plan.state !== "planned") {
@@ -96,9 +105,9 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
           "openrouter_rate_limited", "openrouter_evidence_missing", "openrouter_evidence_expired", "openrouter_evidence_refresh_failed",
           "openrouter_tariff_changed", "openrouter_tariff_unverified", "openrouter_route_not_approved", "openrouter_parameters_unsupported",
           "daily_submission_limit_reached"].find(allBlockedBy);
-        if (reason) return refuse(reason === "openrouter_rate_limited" || reason === "daily_submission_limit_reached" ? 429 : 403, reason);
+        if (reason) return refusePlanning(reason === "openrouter_rate_limited" || reason === "daily_submission_limit_reached" ? 429 : 403, reason);
       }
-      return refuse(403, plan.state);
+      return refusePlanning(403, plan.state);
     }
     const id = plan.order[0];
     const selection = result.budgetSelections.get(id);

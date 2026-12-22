@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readProtectedOperations } from "@/lib/budget/protectedOperations.js";
 import { createBudgetExecutionBindings } from "@/lib/budget/budgetSimulationBindings.js";
 import { BUDGET_EXECUTION_RISK_VERSION, OPENROUTER_BUDGET_LIVE_EPOCH } from "@/lib/budget/budgetExecutionConstants.js";
 import { MIGRATIONS } from "@/lib/db/migrations/index.js";
@@ -1143,4 +1144,25 @@ it.each([
   expect(await response.json()).toEqual({ error: { code: reason } });
   expect(dispatches()).toHaveLength(0);
   expect(sent).toHaveLength(0);
+});
+
+it("reads protected operations with exact zero, withheld dispatch and daily renewal kept separate", async () => {
+  await start({ variant: free });
+  db.run("INSERT INTO kv(scope,key,value) VALUES ('budgetExecutionPilot','listener',?)",
+    [JSON.stringify({ provider: "openrouter", model, connectionIds: [id] })]);
+  repo.configureDailySubmissionLimit(policy.scopeId, 1);
+  reply = res => completion(res, { cost: "0" });
+  expect((await invoke()).status).toBe(200);
+  expect((await invoke()).status).toBe(429);
+  const operations = readProtectedOperations(db, { now: clock, proofKey });
+  expect(operations).toMatchObject({
+    submissions: { day: "2026-06-01", used: 1, limit: 1, remaining: 0, renewsAt: Date.UTC(2026, 5, 2) },
+    pending: 0, route: { model: free, endpoint: tag, pricing: "zero_verified", freeAdvertised: true, maxOutputTokens: 32 },
+    attempts: [{ endpoint: tag, inputTokens: "12", outputTokens: "4", reasoningTokens: "1",
+      settlement: "measured", estimateNanoUsd: "0", calculatedNanoUsd: "0", reportedUsd: "0" }],
+    refusals: [{ at: clock, status: 429, code: "daily_submission_limit_reached" }],
+  });
+  expect(JSON.stringify(operations)).not.toContain(credential(id));
+  expect(JSON.stringify(operations)).not.toContain(key);
+  expect(dispatches()).toHaveLength(1);
 });

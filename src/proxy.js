@@ -14,8 +14,22 @@ import {
   originOf,
 } from "./lib/mimoLoginSession";
 
+const protectedReadPages = new Set(["/", "/login", "/dashboard/budgets", "/api/health",
+  "/api/auth/status", "/api/settings/require-login", "/api/budgets/protected"]);
+const protectedSignIn = new Set(["/api/auth/login", "/api/auth/logout"]);
+
 export default async function proxy(request) {
   const { pathname } = request.nextUrl;
+  if (process.env.PIPOROUTER_PROTECTED_READ_DIR) {
+    const read = request.method === "GET" || request.method === "HEAD";
+    if (read && pathname === "/dashboard") return NextResponse.redirect(new URL("/dashboard/budgets", request.url));
+    if ((read && (protectedReadPages.has(pathname) || pathname.startsWith("/i18n/literals/") ||
+         pathname === "/logo.png" || pathname === "/logo-dark.png")) ||
+        (request.method === "POST" && protectedSignIn.has(pathname))) {
+      return dashboardProxy(request);
+    }
+    return NextResponse.json({ code: "protected_operations_read_only" }, { status: 404 });
+  }
   if (usesProtectedGatewayKey(request)) {
     return isProtectedGatewayChat(request) ? NextResponse.next() : protectedGatewayError(403, "protected_route_unsupported");
   }
