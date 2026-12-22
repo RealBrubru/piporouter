@@ -31,7 +31,7 @@ function getToastStyle(type) {
   };
 }
 
-export default function DashboardLayout({ children }) {
+export default function DashboardLayout({ children, protectedReadOnly = false }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const pathname = usePathname();
   const notifications = useNotificationStore((state) => state.notifications);
@@ -39,6 +39,7 @@ export default function DashboardLayout({ children }) {
 
   // Preload heavy usage charts in background when browser is idle
   useEffect(() => {
+    if (protectedReadOnly) return;
     const preload = () => {
       import("@/shared/components/UsageStats").catch(() => {});
       import("@/app/(dashboard)/dashboard/usage/components/UsageChart").catch(() => {});
@@ -53,7 +54,7 @@ export default function DashboardLayout({ children }) {
       const timer = setTimeout(preload, 2500);
       return () => clearTimeout(timer);
     }
-  }, []);
+  }, [protectedReadOnly]);
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-bg">
@@ -95,24 +96,24 @@ export default function DashboardLayout({ children }) {
       )}
 
       {/* Sidebar - Desktop */}
-      <div className="hidden lg:flex">
+      {!protectedReadOnly && <div className="hidden lg:flex">
         <Sidebar />
-      </div>
+      </div>}
 
       {/* Sidebar - Mobile */}
-      <div
+      {!protectedReadOnly && <div
         className={`fixed inset-y-0 left-0 z-50 transform lg:hidden transition-transform duration-300 ease-in-out ${
           sidebarOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
         <Sidebar onClose={() => setSidebarOpen(false)} />
-      </div>
+      </div>}
 
       {/* Main content */}
       <main className="flex flex-col flex-1 h-full min-w-0 relative transition-colors duration-300 isolate">
         {/* Faint grid background */}
         <div className="landing-grid absolute inset-0 pointer-events-none -z-10" aria-hidden="true" />
-        <Header key={pathname} onMenuClick={() => setSidebarOpen(true)} />
+        <Header key={pathname} onMenuClick={() => setSidebarOpen(true)} showMenuButton={!protectedReadOnly} protectedReadOnly={protectedReadOnly} />
         <div className={`flex-1 overflow-y-auto custom-scrollbar ${pathname === "/dashboard/basic-chat" ? "" : "p-6 lg:p-10"} ${pathname === "/dashboard/basic-chat" ? "flex flex-col overflow-hidden" : ""}`}>
           <div className={`${pathname === "/dashboard/basic-chat" ? "flex-1 w-full h-full flex flex-col" : "max-w-7xl mx-auto"}`}>{children}</div>
         </div>

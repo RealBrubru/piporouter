@@ -4,13 +4,13 @@ import { getSettings } from "@/lib/localDb";
 import { isOidcConfigured } from "@/lib/auth/oidc";
 import { isSamlConfigured } from "@/lib/auth/saml.js";
 import { usesDefaultPassword } from "@/lib/auth/initialPassword.js";
-import { getDashboardAuthSession } from "@/lib/auth/dashboardSession";
+import { dashboardAuthCookieName, getDashboardAuthSession } from "@/lib/auth/dashboardSession";
 
 export async function GET() {
   try {
     const settings = await getSettings();
     const cookieStore = await cookies();
-    const session = await getDashboardAuthSession(cookieStore.get("auth_token")?.value);
+    const session = await getDashboardAuthSession(cookieStore.get(dashboardAuthCookieName())?.value);
     const requireLogin = settings.requireLogin !== false;
     const authMode = settings.authMode || "password";
     const ssoType = settings.ssoType || "oidc";

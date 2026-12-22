@@ -207,7 +207,7 @@ const getPageInfo = (pathname) => {
   return { title: "", description: "", breadcrumbs: [] };
 };
 
-export default function Header({ onMenuClick, showMenuButton = true }) {
+export default function Header({ onMenuClick, showMenuButton = true, protectedReadOnly = false }) {
   const pathname = usePathname();
   const [displayName, setDisplayName] = useState("");
   const [loginMethod, setLoginMethod] = useState("");
@@ -346,10 +346,13 @@ export default function Header({ onMenuClick, showMenuButton = true }) {
             </span>
           </div>
         )}
-        <HeaderSearch />
+        {!protectedReadOnly && <HeaderSearch />}
         <ThemeToggle />
         <HeaderLanguage />
-        <HeaderMenu onLogout={handleLogout} />
+        {protectedReadOnly ? <button type="button" onClick={handleLogout}
+          className="rounded-lg p-2 text-text-muted hover:text-text-main" title={translate("Logout")} aria-label={translate("Logout")}>
+          <span className="material-symbols-outlined" aria-hidden="true">logout</span>
+        </button> : <HeaderMenu onLogout={handleLogout} />}
       </div>
     </header>
   );

@@ -63,9 +63,13 @@ export async function getDashboardAuthSession(token) {
   }
 }
 
+export function dashboardAuthCookieName() {
+  return process.env.PIPOROUTER_PROTECTED_READ_DIR ? "protected_ops_auth_token" : "auth_token";
+}
+
 export async function setDashboardAuthCookie(cookieStore, request, claims = {}) {
   const token = await createDashboardAuthToken(claims);
-  cookieStore.set("auth_token", token, {
+  cookieStore.set(dashboardAuthCookieName(), token, {
     httpOnly: true,
     secure: shouldUseSecureCookie(request),
     sameSite: "lax",
@@ -75,7 +79,7 @@ export async function setDashboardAuthCookie(cookieStore, request, claims = {}) 
 }
 
 export function clearDashboardAuthCookie(cookieStore) {
-  cookieStore.delete("auth_token");
+  cookieStore.delete(dashboardAuthCookieName());
 }
 
 // Verify the current dashboard password (re-auth for sensitive actions).
