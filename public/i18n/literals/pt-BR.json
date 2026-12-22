@@ -1720,5 +1720,12 @@
   "Daily submission limit reached.": "Limite diário de submissões atingido.",
   "Unsupported request contract.": "Formato de requisição incompatível.",
   "Periodic discovery": "Descoberta periódica",
-  "Discovery interval (minutes)": "Intervalo de descoberta (minutos)"
+  "Discovery interval (minutes)": "Intervalo de descoberta (minutos)",
+  "Reasoning tokens": "Tokens de raciocínio",
+  "Completed": "Concluída",
+  "Succeeded": "Bem-sucedida",
+  "Expired": "Expirada",
+  "Indeterminate": "Indeterminado",
+  "Closed": "Encerrada",
+  "Calculated cost": "Custo calculado"
 }
