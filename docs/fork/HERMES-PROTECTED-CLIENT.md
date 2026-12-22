@@ -164,7 +164,7 @@ remains to be validated in a separate trial.
 2. Exercise cancellation and interrupted usage with each new endpoint.
    The gateway propagates disconnects and retains the commitment after
    possible send when terminal evidence is incomplete.
-3. Enable tool calling behind explicit client and tool policy. Require
+3. Use [Protected Tool Calling](OPENROUTER-PROTECTED-TOOLS.md) for JSON client tools. Require
    independent planning, reservation, dispatch barrier, and settlement
    for every model round trip, including after a tool response. Keep
    tasks bounded by both a submission limit and the financial ledger.

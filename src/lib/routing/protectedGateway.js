@@ -12,7 +12,7 @@ const refuse = protectedGatewayError;
 const MODES = new Set(["quota_guard", "budget_manager", "unified"]);
 
 export async function createProtectedGateway({ db, conventionalDb, mode, expectedKeyId, budgetProofKey,
-  now = Date.now, loopbackOrigin, timeoutMs }) {
+  now = Date.now, loopbackOrigin, timeoutMs, toolDiagnostics }) {
   if (!MODES.has(mode)) throw new Error("Invalid protected gateway mode");
   const key = db.get("SELECT key FROM apiKeys WHERE id=?", [expectedKeyId])?.key;
   if (!validProtectedGatewayKey(key)) throw new Error("Provision a protected gateway local key");
@@ -41,7 +41,7 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
 
   const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs, isGatewayCurrent: allowed };
   const providerAdapter = provider === "openrouter"
-    ? createOpenRouterBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now }) : undefined;
+    ? createOpenRouterBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now, toolDiagnostics }) : undefined;
   const executor = budgetMode ? createBudgetManagerExecution({ ...options, model: config.model, proofKey: budgetProofKey,
     connectionIds: config.connectionIds, providerAdapter }) : mode === "unified"
     ? createUnifiedResourceRouting({ ...options, model: config.profile.model, profile: config.profile, budgetProofKey, resealBeforeWindow: true,

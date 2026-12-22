@@ -22,4 +22,7 @@ One separately authorized live stream passed through the same protected gateway 
 
 The isolated Hermes profile can request streaming for this text contract. Disable tools, retries, fallback, background review, compression and automatic titles in the trial. Keep provider secrets in PipoRouter. Client metadata probes can use local fixture metadata; the Hermes process requires only loopback access.
 
-Protected Tool Calling needs an explicit policy for tools and follow-up submissions, including tool identifiers and arguments, per-task limits and independent admission, reservation, persistent barrier, usage and receipt for each model request. Server-side tools and tool-driven retries or routing remain outside this streaming contract. SSE completion is independent from completion of a multi-step task.
+[Protected Tool Calling v1](OPENROUTER-PROTECTED-TOOLS.md) supports JSON
+client tools. Streaming tools will need bounded fragment assembly,
+explicit client execution policy and separate admission for each
+follow-up. Server-side tools remain outside this protected contract.

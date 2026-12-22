@@ -45,6 +45,7 @@ const discountMetadata = value => {
 };
 const pricingUnits = { prompt: "usd_per_token", completion: "usd_per_token", input_cache_read: "usd_per_token",
   input_cache_write: "usd_per_token", internal_reasoning: "usd_per_token", request: "usd_per_request", image: "usd_per_image" };
+const supportedParameters = values => Array.isArray(values) ? values.filter(p => /^[a-z_]{1,48}$/.test(p)) : [];
 const tokens = v => Number.isSafeInteger(v) && v > 0 ? v : null;
 const expirationDate = value => {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -62,6 +63,7 @@ export function normalizeOpenRouterModels(payload, observedAt, authenticated = f
     textOnly: Array.isArray(item.architecture?.input_modalities) && item.architecture.input_modalities.join(",") === "text" &&
       Array.isArray(item.architecture?.output_modalities) && item.architecture.output_modalities.join(",") === "text",
     pricing: pricing(item.pricing), pricingUnits, ...discountMetadata(item.pricing), contextLength: tokens(item.context_length),
+    parameters: supportedParameters(item.supported_parameters),
     provenance: openRouterProvenance(authenticated ? "/api/v1/models/user" : "/api/v1/models", observedAt,
       authenticated ? "credential_catalog" : "catalog_reference"),
   }));
@@ -76,7 +78,7 @@ export function normalizeOpenRouterEndpoints(payload, model, observedAt) {
     providerName: typeof item?.provider_name === "string" && /^[a-z0-9][a-z0-9 .&()_/-]{0,99}$/i.test(item.provider_name)
       ? item.provider_name : null,
     status: Number.isSafeInteger(item?.status) ? item.status : null,
-    parameters: Array.isArray(item?.supported_parameters) ? item.supported_parameters.filter(p => /^[a-z_]{1,48}$/.test(p)) : [],
+    parameters: supportedParameters(item?.supported_parameters),
     contextLength: tokens(item?.context_length), maxInput: tokens(item?.max_prompt_tokens),
     maxOutput: tokens(item?.max_completion_tokens), pricing: pricing(item?.pricing), pricingUnits, ...discountMetadata(item?.pricing),
     tiered: Boolean((item?.variable_pricings != null &&

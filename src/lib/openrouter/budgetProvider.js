@@ -6,6 +6,7 @@ import { createBudgetReservationRepository } from "../db/repos/budgetReservation
 import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { isDirectOpenAiConnection, hasProtectedOpenAiAuth, validTextRequest } from "../quota/openAiProtectedRequest.js";
 import { OPENROUTER_CHAT, decimalShift, exactOpenRouterModel, nanoUsd, openRouterTokenRates, parseOpenRouterJson } from "../modelCatalog/openRouterCatalog.js";
+import { PROTECTED_TOOL_FIELDS, readProtectedTools, readProtectedToolHistory, supportsProtectedTools, validProtectedToolCompletion, validToolReasoningDetails } from "./protectedTools.js";
 import { describeFreeDiscovery, readFreeExecutionObservation } from "./freeDiscovery.js";
 
 const receiptId = /^gen-[A-Za-z0-9_-]{1,150}$/;
@@ -27,25 +28,40 @@ function parseOpenRouterTextRequest(input, canonical) {
   if (streamOptions !== undefined && (stream !== true || streamOptions?.include_usage !== true ||
       Object.keys(streamOptions).length !== 1)) return null;
   if (!Array.isArray(messages)) return null;
+  const tools = readProtectedTools(body, stream);
+  const history = tools && readProtectedToolHistory(messages, tools);
+  if (!history) return null;
+  for (const field of PROTECTED_TOOL_FIELDS) delete body[field];
   const textMessages = [], wireMessages = [];
   let hasReasoningHistory = false;
   for (const message of messages) {
     if (!message || typeof message !== "object" || Array.isArray(message)) return null;
-    const { role, content, ...metadata } = message;
+    if (message.role === "tool") {
+      textMessages.push({ role: "user", content: message.content });
+      wireMessages.push(message);
+      continue;
+    }
+    const { role, content, tool_calls: calls, reasoning_details: details, refusal, ...metadata } = message;
+    if (Object.hasOwn(message, "refusal") && (!calls || refusal !== null)) return null;
+    if (Object.hasOwn(message, "reasoning_details")) {
+      if (role !== "assistant" || !calls || stream || !validToolReasoningDetails(details)) return null;
+      hasReasoningHistory = true;
+    }
     const fields = Object.keys(metadata);
     if (fields.length > 0) {
       if (role !== "assistant" || fields.some(field => !REASONING_HISTORY_FIELDS.includes(field) ||
-          typeof metadata[field] !== "string")) return null;
+          (typeof metadata[field] !== "string" && !(calls && metadata[field] === null)))) return null;
       if (fields.length === 2 && metadata.reasoning !== metadata.reasoning_content) return null;
-      hasReasoningHistory = true;
+      hasReasoningHistory ||= fields.some(field => typeof metadata[field] === "string");
     }
-    textMessages.push({ role, content });
+    textMessages.push({ role, content: calls && content == null ? "" : content });
     // OpenRouter defines these as aliases. Keep one copy when Hermes sends both.
-    wireMessages.push(fields.length === 2 ? { role, content, reasoning: metadata.reasoning } : message);
+    const { reasoning_content: _alias, ...canonicalMessage } = message;
+    wireMessages.push(fields.length === 2 ? canonicalMessage : message);
   }
   const output = body.max_completion_tokens ?? legacy;
   return validTextRequest({ ...body, messages: textMessages, max_completion_tokens: output }, canonical,
-    { allowAssistantHistory: true }) ? { output, effort, hasReasoningHistory, stream: stream === true, messages: wireMessages } : null;
+    { allowAssistantHistory: true }) ? { output, effort, hasReasoningHistory, stream: stream === true, tools, history, messages: wireMessages } : null;
 }
 
 export function createOpenRouterEvidenceStore(db, { proofKey, administrative = false }) {
@@ -81,7 +97,7 @@ export function createOpenRouterEvidenceStore(db, { proofKey, administrative = f
   };
 }
 
-export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date.now,
+export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date.now, toolDiagnostics,
   readEvidence = createOpenRouterEvidenceStore(db, { proofKey }).read }) {
   if (!exactOpenRouterModel(model)) throw new Error("OpenRouter budget requires an exact model variant");
   const canonical = "openrouter/" + model;
@@ -102,7 +118,7 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
         binding.tariff.priceKind !== "standard" || (model.endsWith(":free") && Object.values(rates).some(rate => rate !== "0"))) return null;
     const contextLength = row.contextLength === null || row.contextLength === undefined
       ? endpoint.contextLength : Math.min(row.contextLength, endpoint.contextLength);
-    return { endpoint, rates, key, contextLength };
+    return { endpoint, rates, key, contextLength, modelParameters: row.parameters };
   }
 
   function prepare(body, connectionId) {
@@ -113,8 +129,9 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     const observation = observe(connectionId, binding, at);
     if (!observation || input.output > binding.profile.maxCompletionTokens || input.output > observation.endpoint.maxOutput ||
         ((input.effort !== undefined || input.hasReasoningHistory) && !observation.endpoint.parameters.includes("reasoning"))) return null;
+    if (!supportsProtectedTools(observation, input.tools, input.history)) return null;
     const { rates } = observation;
-    return { model, messages: input.messages, max_tokens: input.output, stream: input.stream,
+    return { model, messages: input.messages, max_tokens: input.output, stream: input.stream, ...input.tools.fields,
       ...(input.effort !== undefined && { reasoning: { effort: input.effort } }),
       provider: { only: [binding.route.endpoint], order: [binding.route.endpoint], allow_fallbacks: false,
         require_parameters: true, max_price: { prompt: JSON.rawJSON(rates.input), completion: JSON.rawJSON(rates.output), request: 0, image: 0 } } };
@@ -125,7 +142,15 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     const inputBytes = Buffer.byteLength(body);
     if (!observation) return { reason: "openrouter_route_or_pricing_unavailable" };
     if (inputBytes > binding.profile.maxBodyBytes) return { reason: "openrouter_context_unavailable" };
-    const output = JSON.parse(body).max_tokens;
+    const wire = JSON.parse(body);
+    const tools = readProtectedTools(wire, wire.stream);
+    const history = tools && readProtectedToolHistory(wire.messages, tools);
+    if (!history || !supportsProtectedTools(observation, tools, history) ||
+        (wire.messages.some(message => Object.hasOwn(message, "reasoning_details")) &&
+          !observation.endpoint.parameters.includes("reasoning"))) {
+      return { reason: "openrouter_route_or_pricing_unavailable" };
+    }
+    const output = wire.max_tokens;
     const input = (BigInt(inputBytes) * BigInt(binding.profile.inputPaddingPercent) + 99n) / 100n;
     const endpoint = observation.endpoint;
     if (input + BigInt(output) > BigInt(observation.contextLength) || (endpoint.maxInput !== null && input > BigInt(endpoint.maxInput))) {
@@ -136,7 +161,7 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
       observedAt: endpoint.provenance.observedAt, validUntil: endpoint.provenance.validUntil };
   }
 
-  function receipt(json, proof) {
+  function receipt(json, proof, toolCompletion = false) {
     if (typeof json?.id !== "string" || !receiptId.test(json.id)) return null;
     const usage = json?.usage;
     const byok = typeof usage?.is_byok === "boolean" ? usage.is_byok : null;
@@ -144,7 +169,8 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     const validCounts = [usage?.prompt_tokens, usage?.completion_tokens, usage?.total_tokens].every(n => Number.isSafeInteger(n) && n >= 0) &&
       usage.prompt_tokens + usage.completion_tokens === usage.total_tokens;
     const attributable = !json.error && json.model === model && json.provider === proof.endpoint?.providerName && byok === false &&
-      Array.isArray(json.choices) && json.choices.length === 1 && ["stop", "length"].includes(json.choices[0]?.finish_reason) &&
+      Array.isArray(json.choices) && json.choices.length === 1 && (["stop", "length"].includes(json.choices[0]?.finish_reason) ||
+        (toolCompletion && json.choices[0]?.finish_reason === "tool_calls")) &&
       reportedCostUsd !== null && reportedCostUsd.length <= 80 && nanoUsd(reportedCostUsd) !== null && validCounts &&
       !usage.deferred_tools_details && !usage.server_tool_use && !usage.prompt_tokens_details?.cache_write_tokens &&
       !usage.prompt_tokens_details?.audio_tokens && !usage.completion_tokens_details?.audio_tokens;
@@ -244,5 +270,6 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
   }
 
   return { id: "openrouter", url: OPENROUTER_CHAT, prepare, estimate, receipt, parse: parseOpenRouterJson,
-    validateRequest: input => Boolean(parseOpenRouterTextRequest(input, canonical)), read };
+    validateRequest: input => Boolean(parseOpenRouterTextRequest(input, canonical)),
+    validateCompletion: validProtectedToolCompletion, toolDiagnostics, read };
 }
