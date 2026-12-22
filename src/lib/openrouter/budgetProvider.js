@@ -6,7 +6,7 @@ import { createBudgetReservationRepository } from "../db/repos/budgetReservation
 import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { isDirectOpenAiConnection, hasProtectedOpenAiAuth, validTextRequest } from "../quota/openAiProtectedRequest.js";
 import { OPENROUTER_CHAT, decimalShift, exactOpenRouterModel, nanoUsd, openRouterTokenRates, parseOpenRouterJson } from "../modelCatalog/openRouterCatalog.js";
-import { PROTECTED_TOOL_FIELDS, readProtectedTools, readProtectedToolHistory, supportsProtectedTools, validProtectedToolCompletion, validToolReasoningDetails } from "./protectedTools.js";
+import { PROTECTED_TOOL_FIELDS, readProtectedTools, readProtectedToolHistory, supportsProtectedTools, validProtectedToolCompletion, validOpenRouterReasoningDetails } from "./protectedTools.js";
 import { describeFreeDiscovery, readFreeExecutionObservation } from "./freeDiscovery.js";
 
 const receiptId = /^gen-[A-Za-z0-9_-]{1,150}$/;
@@ -54,7 +54,7 @@ function parseOpenRouterTextRequest(input, canonical) {
     const { role, content, tool_calls: calls, reasoning_details: details, refusal, ...metadata } = message;
     if (Object.hasOwn(message, "refusal") && (!calls || refusal !== null)) return null;
     if (Object.hasOwn(message, "reasoning_details")) {
-      if (role !== "assistant" || !calls || stream || !validToolReasoningDetails(details)) return null;
+      if (role !== "assistant" || stream || !validOpenRouterReasoningDetails(details)) return null;
       hasReasoningHistory = true;
     }
     const fields = Object.keys(metadata);

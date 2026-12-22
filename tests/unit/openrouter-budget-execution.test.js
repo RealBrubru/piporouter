@@ -1025,3 +1025,51 @@ it("does not move an administrative settlement into the dispatch day after the r
     state:"indeterminate", reason:"generation_window_unverified",
   });
 });
+
+const assistantReasoningHistory = {
+  role: "assistant", content: "OK", reasoning: "Fixture text reasoning", reasoning_content: "Fixture text reasoning",
+  reasoning_details: structuredReasoning,
+};
+const secondTextTurn = assistant => ({ messages: [toolUser, assistant, {role:"user",content:"Continue"}] });
+
+it("replays a Hermes text answer with structured reasoning on the next protected JSON turn", async () => {
+  await start({variant:free,lookup:toolLookup(free)});
+  reply = res => toolReply(res, {choice:assistantReasoningHistory,finish:"stop",generation:"gen-hermes-text-first"});
+  const first = await invoke({tools:[addTool],reasoning_effort:"low",messages:[toolUser]});
+  expect(first.status).toBe(200);
+  const prior = (await first.json()).choices[0].message;
+  reply = res => toolReply(res, {choice:{role:"assistant",content:"SECOND OK"},finish:"stop",generation:"gen-hermes-text-second"});
+
+  const second = await invoke({tools:[addTool],reasoning_effort:"low",...secondTextTurn(prior)});
+  expect(second.status).toBe(200);
+  expect((await second.json()).choices[0].message.content).toBe("SECOND OK");
+  const {reasoning_content: _alias, ...expected} = assistantReasoningHistory;
+  expect(sent[1].body.messages[1]).toEqual(expected);
+  expect(sent[1].body.provider).toMatchObject({only:[tag],allow_fallbacks:false,require_parameters:true});
+  expect(records()).toMatchObject([{state:"measured",measured:"0"},{state:"measured",measured:"0"}]);
+  expect(dispatches()).toHaveLength(2);
+});
+
+it.each([
+  ["a provider-internal reasoning detail", {reasoning_details:[{type:"provider.native_assistant",data:"opaque"}]}, {}, {}, 403],
+  ["reasoning details on a user message", {role:"user"}, {}, {}, 403],
+  ["conflicting plaintext aliases", {reasoning_content:"Different fixture"}, {}, {}, 403],
+  ["a streaming request", {}, {stream:true}, {}, 403],
+  ["an endpoint without reasoning capability", {}, {}, {endpointParameters:["max_tokens"]}, 403],
+])("continues to reject %s before protected dispatch", async (_label, patch, body, evidence, status) => {
+  await start({variant:free,lookup:toolLookup(free,evidence)});
+  expect((await invoke({...secondTextTurn({...assistantReasoningHistory,...patch}),...body})).status).toBe(status);
+  expect(sent).toHaveLength(0);
+  expect(records()).toHaveLength(0);
+});
+
+it("counts structured reasoning on a plain assistant message against the context and body limit", async () => {
+  await start({variant:free,lookup:toolLookup(free)});
+  const prior = {...assistantReasoningHistory,
+    reasoning_details:[{type:"reasoning.text",text:"x".repeat(1900)}]};
+  const result = await invoke(secondTextTurn(prior));
+  expect(result.status).toBe(403);
+  expect((await result.json()).error.code).toBe("openrouter_context_unavailable");
+  expect(records()).toHaveLength(0);
+  expect(dispatches()).toHaveLength(0);
+});

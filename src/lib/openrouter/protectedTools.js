@@ -27,7 +27,7 @@ const REASONING_PAYLOAD = new Map([
   ["reasoning.summary", "summary"], ["reasoning.encrypted", "data"], ["reasoning.text", "text"],
 ]);
 
-export function validToolReasoningDetails(value) {
+export function validOpenRouterReasoningDetails(value) {
   return Array.isArray(value) && value.every(detail => {
     const payload = REASONING_PAYLOAD.get(detail?.type);
     return payload !== undefined && only(detail, ["type", "id", "index", "format", payload,

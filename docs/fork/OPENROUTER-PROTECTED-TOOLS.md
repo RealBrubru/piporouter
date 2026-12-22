@@ -35,11 +35,11 @@ continues. A malformed or untrusted response keeps the ledger
 commitment outstanding after possible dispatch. The follow-up
 travels through the same checks, even when it comes immediately
 after a successful tool call. Server-side tools, plugins, multimodal
-results and tools over SSE remain outside v1. A JSON tool round can
-carry OpenRouter's documented assistant `reasoning_details` back on the
-matching tool-call message. The gateway preserves block order and fields,
+results and tools over SSE remain outside v1. Protected JSON accepts documented OpenRouter assistant `reasoning_details`
+in ordinary text history and in tool-call history. The gateway preserves block order and fields,
 checks endpoint reasoning support and includes those bytes in context and
-reservation estimates. The tool result and its ID are still mandatory.
+reservation estimates. Tool-call messages still require the corresponding
+tool results and IDs. Streaming and undocumented reasoning blocks are refused.
 
 [OpenRouter client tool calling](https://openrouter.ai/docs/guides/features/tool-calling) ·
 [OpenRouter Chat Completions contract](https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion)
