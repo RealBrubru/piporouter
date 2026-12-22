@@ -30,6 +30,7 @@ vi.mock("@/shared/utils/machineId", () => ({
 }));
 
 vi.mock("@/lib/auth/dashboardSession", () => ({
+  dashboardAuthCookieName: () => "auth_token",
   verifyDashboardAuthToken: mocks.verifyDashboardAuthToken,
 }));
 
