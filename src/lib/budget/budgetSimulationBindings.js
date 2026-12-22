@@ -85,7 +85,8 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
     } else textId(model, LABEL);
     fields(profile, ["inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens"]);
     const estimateProfile = { ...profile, model };
-    requireValue(isOpenAiGuardProfile(openrouter ? { ...estimateProfile, model: "text-model" } : estimateProfile), "invalid_budget_estimator");
+    requireValue(isOpenAiGuardProfile(openrouter ? { ...estimateProfile, model: "text-model" } : estimateProfile,
+      openrouter ? { maxOutputTokens: 1024 } : undefined), "invalid_budget_estimator");
     const apiKey = credential(connectionId);
     const policy = decodePolicy(scopeId);
     const tariff = readTariff(scopeId, model);

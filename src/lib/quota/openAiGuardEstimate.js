@@ -5,11 +5,11 @@ const FIELDS = ["model", "messages", "max_completion_tokens", "n", "stream"];
 const ROLES = ["system", "user"];
 export const OPENAI_GUARD_ESTIMATE_METHOD = "openai-json-utf8-v1";
 
-export function isOpenAiGuardProfile(profile) {
+export function isOpenAiGuardProfile(profile, { maxOutputTokens = 256 } = {}) {
   return typeof profile?.model === "string" && /^[a-z0-9][a-z0-9_.:-]{0,100}$/i.test(profile.model) &&
     Number.isSafeInteger(profile.inputPaddingPercent) && profile.inputPaddingPercent >= 100 && profile.inputPaddingPercent <= 1000 &&
     Number.isSafeInteger(profile.maxBodyBytes) && profile.maxBodyBytes >= 256 && profile.maxBodyBytes <= 65536 &&
-    Number.isSafeInteger(profile.maxCompletionTokens) && profile.maxCompletionTokens >= 1 && profile.maxCompletionTokens <= 256;
+    Number.isSafeInteger(profile.maxCompletionTokens) && profile.maxCompletionTokens >= 1 && profile.maxCompletionTokens <= maxOutputTokens;
 }
 
 /** Estimates exposure from the final serialized request. The profile belongs to the administrator. */

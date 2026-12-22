@@ -171,6 +171,27 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       blocker: unresolved ? "unsettled_usage_evidence" : earlierUncertain ? "prior_period_unresolved_dispatch" : null };
   }
 
+  function configureDailySubmissionLimit(scopeId, limit) {
+    textId(scopeId, LABEL);
+    requireValue(limit === null || (Number.isSafeInteger(limit) && limit > 0 && limit <= 100_000), "invalid_daily_submission_limit");
+    return write(() => {
+      requireValue(policyRow(scopeId), "budget_policy_unavailable");
+      if (limit === null) db.run("DELETE FROM kv WHERE scope='budgetDailySubmissionLimits' AND key=?", [scopeId]);
+      else db.run(`INSERT INTO kv(scope,key,value) VALUES ('budgetDailySubmissionLimits',?,?)
+        ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`, [scopeId, JSON.stringify(limit)]);
+    });
+  }
+
+  function dailySubmissions(scopeId, day) {
+    const config = db.get("SELECT value FROM kv WHERE scope='budgetDailySubmissionLimits' AND key=?", [scopeId]);
+    if (!config) return null;
+    const limit = JSON.parse(config.value);
+    requireValue(Number.isSafeInteger(limit) && limit > 0 && limit <= 100_000, "invalid_daily_submission_limit");
+    const used = db.get(`SELECT COUNT(*) AS used FROM budgetCommitments
+      WHERE scopeId=? AND day=? AND barrierEventId IS NOT NULL`, [scopeId, day]).used;
+    return { day, limit, used };
+  }
+
   function context(scopeId, at, tariff = null) {
     const active = policyRow(scopeId);
     if (!active) return { reason: "budget_policy_unavailable" };
@@ -190,7 +211,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     if (saved?.capturedAt > at) return { reason: "invalid_time_order" };
     const opening = saved && { scopeId, currency: policy.currency, period: saved.period, day: saved.day,
       policyRevision: saved.policyRevision, monthly: { spent: saved.spent, pending: saved.pending } };
-    return { at, policy, calendar, ledger, earlierUncertain, blocker, saved, opening };
+    return { at, policy, calendar, ledger, earlierUncertain, blocker, saved, opening, submissions: dailySubmissions(scopeId, calendar.day) };
   }
 
   function assess(ctx, quote) {
@@ -201,7 +222,11 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     if (ctx.saved && ctx.calendar.eligible && (view.daily?.allocation ?? null) !== ctx.saved.allocation) {
       return { ...view, state: "paused", capacity: null, fits: null, reasons: ["opening_allocation_mismatch"] };
     }
-    return view;
+    const submissions = ctx.submissions;
+    if (submissions && submissions.used >= submissions.limit) {
+      return { ...view, state: "limited", fits: false, reasons: ["daily_submission_limit_reached"], submissions };
+    }
+    return submissions ? { ...view, submissions } : view;
   }
 
   function openingAt(ctx) {
@@ -298,6 +323,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       if (ctx.calendar.day !== row.day || ctx.calendar.period !== row.period) return blocked("budget_window_changed");
       const { bindingRevision, priceEvidence } = JSON.parse(row.estimateInput);
       if (row.provider === "openrouter" && (!priceEvidence || at >= priceEvidence.validUntil)) return blocked("price_evidence_expired");
+      if (ctx.submissions && ctx.submissions.used >= ctx.submissions.limit) return blocked("daily_submission_limit_reached");
       if (!checkSubmission({ ...row, attempt, bindingRevision }, at)) return blocked("submission_changed");
       const view = assess(ctx);
       if (view.capacity === null || !ctx.calendar.eligible ||
@@ -391,5 +417,5 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     });
   }
 
-  return { savePolicy, saveTariff, openDay, inspect, inspectSubmission, reserve, arm, settle };
+  return { savePolicy, saveTariff, configureDailySubmissionLimit, openDay, inspect, inspectSubmission, reserve, arm, settle };
 }

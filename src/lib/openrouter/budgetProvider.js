@@ -83,86 +83,130 @@ export function createOpenRouterEvidenceStore(db, { proofKey, administrative = f
   const digest = (key, id, model, payload) => createHmac("sha256", proofKey)
     .update(JSON.stringify([key, id, model, payload])).digest();
   const recordKey = (id, model) => id + "/" + model;
+  const statusScope = "openRouterResourceRefreshStatus";
+  function writeEvidence(scope, id, model, key, payload) {
+    db.run(`INSERT INTO kv(scope,key,value) VALUES (?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`,
+      [scope, recordKey(id, model), JSON.stringify({ payload, mac: digest(key, id, model, payload).toString("hex") })]);
+  }
+  function readScoped(scope, id, model) {
+    const key = credential(id);
+    const row = db.get("SELECT value FROM kv WHERE scope=? AND key=?", [scope, recordKey(id, model)]);
+    if (!key || !row) return null;
+    const { payload, mac } = JSON.parse(row.value);
+    const signature = Buffer.from(mac ?? "", "hex");
+    return signature.length === 32 && timingSafeEqual(signature, digest(key, id, model, payload)) ? payload : null;
+  }
   return {
     async refresh(id, model, client, apiKey) {
       if (!apiKey || apiKey !== credential(id) || !exactOpenRouterModel(model)) throw new Error("OpenRouter credential scope changed");
-      const payload = await client.inspect({ model, apiKey });
+      let payload;
+      try {
+        payload = await client.inspect({ model, apiKey });
+      } catch (error) {
+        if (!administrative) db.transaction(() => {
+          if (apiKey === credential(id)) writeEvidence(statusScope, id, model, apiKey, {
+            state: error?.code === "rate_limited" ? "rate_limited" : "refresh_failed",
+          });
+        });
+        throw error;
+      }
       db.transaction(() => {
         if (apiKey !== credential(id)) throw new Error("OpenRouter credential scope changed");
         const previous = administrative ? db.get("SELECT value FROM kv WHERE scope=? AND key=?", [scope, recordKey(id, model)]) : null;
         if (previous && JSON.parse(previous.value).payload.catalog?.observedAt > payload.catalog?.observedAt) return;
-        db.run(`INSERT INTO kv(scope,key,value) VALUES (?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`,
-          [scope, recordKey(id, model), JSON.stringify({ payload, mac: digest(apiKey, id, model, payload).toString("hex") })]);
+        writeEvidence(scope, id, model, apiKey, payload);
+        if (!administrative) db.run("DELETE FROM kv WHERE scope=? AND key=?", [statusScope, recordKey(id, model)]);
       });
       return payload;
     },
-    read(id, model) {
-      const key = credential(id);
-      const row = db.get("SELECT value FROM kv WHERE scope=? AND key=?", [scope, recordKey(id, model)]);
-      if (!key || !row) return null;
-      const { payload, mac } = JSON.parse(row.value);
-      const signature = Buffer.from(mac ?? "", "hex");
-      return signature.length === 32 && timingSafeEqual(signature, digest(key, id, model, payload)) ? payload : null;
-    },
+    read: (id, model) => readScoped(scope, id, model),
+    refreshStatus: (id, model) => readScoped(statusScope, id, model),
   };
 }
 
 export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date.now, toolDiagnostics,
-  readEvidence = createOpenRouterEvidenceStore(db, { proofKey }).read }) {
+  evidenceStore = createOpenRouterEvidenceStore(db, { proofKey }), readEvidence = evidenceStore.read }) {
   if (!exactOpenRouterModel(model)) throw new Error("OpenRouter budget requires an exact model variant");
   const canonical = "openrouter/" + model;
   const bindings = createBudgetExecutionBindings(db, { proofKey, now, provider: "openrouter" });
+  function unavailableEvidence(connectionId, fallback) {
+    const last = evidenceStore.refreshStatus(connectionId, model)?.state;
+    return { reason: last === "rate_limited" ? "openrouter_rate_limited" :
+      last === "refresh_failed" ? "openrouter_evidence_refresh_failed" : fallback };
+  }
+
   function observe(connectionId, binding, at) {
     const evidence = readEvidence(connectionId, model);
-    const { model: row, endpoints, key } = evidence ?? {};
-    if (row?.id !== model || !row.exactSelection || !row.textOnly || row.provenance?.scope !== "credential_catalog" || !validAt(row.provenance, at) || !validAt(key?.evidence, at)) return null;
+    if (!evidence) return unavailableEvidence(connectionId, "openrouter_evidence_missing");
+    const { model: row, endpoints, key } = evidence;
+    if (!row || row.id !== model || !row.exactSelection || !row.textOnly || row.provenance?.scope !== "credential_catalog") {
+      return { reason: "openrouter_endpoint_unavailable" };
+    }
+    if (!key?.evidence) return unavailableEvidence(connectionId, "openrouter_evidence_missing");
+    if (!validAt(row.provenance, at) || !validAt(key.evidence, at)) {
+      return unavailableEvidence(connectionId, "openrouter_evidence_expired");
+    }
     const matched = endpoints.filter(endpoint => endpoint.tag === binding.route.endpoint ||
       endpoint.tag?.startsWith(binding.route.endpoint + "/"));
     const [endpoint] = matched;
-    if (matched.length !== 1 || endpoints.some(endpoint => endpoint.tag === null) || endpoint.tag !== binding.route.endpoint ||
-        !validAt(endpoint.provenance, at) || endpoint.provenance.scope !== model ||
-        endpoint.status !== 0 || !endpoint.providerName || !endpoint.contextLength ||
-        !endpoint.maxOutput || !endpoint.parameters.includes("max_tokens")) return null;
+    if (matched.length !== 1 || endpoints.some(item => item.tag === null) || endpoint.tag !== binding.route.endpoint ||
+        endpoint.provenance.scope !== model) return { reason: "openrouter_endpoint_unavailable" };
+    if (!validAt(endpoint.provenance, at)) return unavailableEvidence(connectionId, "openrouter_evidence_expired");
+    if (endpoint.status !== 0 || !endpoint.providerName || !endpoint.contextLength ||
+        !endpoint.maxOutput || !endpoint.parameters.includes("max_tokens")) return { reason: "openrouter_endpoint_unavailable" };
     const rates = openRouterTokenRates(endpoint);
-    if (!rates || categoryOrder.some(category => decimalBudgetRate(rates[category]) !== decimalBudgetRate(binding.tariff.rates[category])) ||
-        binding.tariff.priceKind !== "standard" || (model.endsWith(":free") && Object.values(rates).some(rate => rate !== "0"))) return null;
-    const contextLength = row.contextLength === null || row.contextLength === undefined
-      ? endpoint.contextLength : Math.min(row.contextLength, endpoint.contextLength);
+    if (!rates) return { reason: "openrouter_tariff_unverified" };
+    if (categoryOrder.some(category => decimalBudgetRate(rates[category]) !== decimalBudgetRate(binding.tariff.rates[category])) ||
+        binding.tariff.priceKind !== "standard" || (model.endsWith(":free") && Object.values(rates).some(rate => rate !== "0"))) {
+      return { reason: "openrouter_tariff_changed" };
+    }
+    const contextLength = Math.min(row.contextLength ?? endpoint.contextLength, endpoint.contextLength);
     return { endpoint, rates, key, contextLength, modelParameters: row.parameters };
+  }
+
+  function prepareWire(body, connectionId, binding, at) {
+    if (binding.reason) return { reason: "openrouter_route_not_approved" };
+    const input = parseOpenRouterTextRequest(body, canonical);
+    if (!input) return { reason: "unsupported_direct_request" };
+    const observation = observe(connectionId, binding, at);
+    if (observation.reason) return observation;
+    if (input.output > binding.profile.maxCompletionTokens || input.output > observation.endpoint.maxOutput) {
+      return { reason: "openrouter_output_limit_exceeded" };
+    }
+    if (((input.effort !== undefined || input.hasReasoningHistory) && !observation.endpoint.parameters.includes("reasoning")) ||
+        !supportsProtectedTools(observation, input.tools, input.history)) return { reason: "openrouter_parameters_unsupported" };
+    const { rates } = observation;
+    return { wire: { model, messages: input.messages, max_tokens: input.output, stream: input.stream, ...input.tools.fields,
+      ...(input.effort !== undefined && { reasoning: { effort: input.effort } }),
+      provider: { only: [binding.route.endpoint], order: [binding.route.endpoint], allow_fallbacks: false,
+        require_parameters: true, max_price: { prompt: JSON.rawJSON(rates.input), completion: JSON.rawJSON(rates.output), request: 0, image: 0 } } } };
   }
 
   function prepare(body, connectionId) {
     const at = now();
-    const binding = bindings.resolve(connectionId, model, at);
-    const input = parseOpenRouterTextRequest(body, canonical);
-    if (binding.reason || !input) return null;
-    const observation = observe(connectionId, binding, at);
-    if (!observation || input.output > binding.profile.maxCompletionTokens || input.output > observation.endpoint.maxOutput ||
-        ((input.effort !== undefined || input.hasReasoningHistory) && !observation.endpoint.parameters.includes("reasoning"))) return null;
-    if (!supportsProtectedTools(observation, input.tools, input.history)) return null;
-    const { rates } = observation;
-    return { model, messages: input.messages, max_tokens: input.output, stream: input.stream, ...input.tools.fields,
-      ...(input.effort !== undefined && { reasoning: { effort: input.effort } }),
-      provider: { only: [binding.route.endpoint], order: [binding.route.endpoint], allow_fallbacks: false,
-        require_parameters: true, max_price: { prompt: JSON.rawJSON(rates.input), completion: JSON.rawJSON(rates.output), request: 0, image: 0 } } };
+    return prepareWire(body, connectionId, bindings.resolve(connectionId, model, at), at).wire ?? null;
   }
 
   function estimate(body, binding, connectionId, at) {
     const observation = observe(connectionId, binding, at);
     const inputBytes = Buffer.byteLength(body);
-    if (!observation) return { reason: "openrouter_route_or_pricing_unavailable" };
+    if (observation.reason) return observation;
     if (inputBytes > binding.profile.maxBodyBytes) return { reason: "openrouter_context_unavailable" };
     const wire = JSON.parse(body);
     const tools = readProtectedTools(wire, wire.stream);
     const history = tools && readProtectedToolHistory(wire.messages, tools);
     if (!history || !supportsProtectedTools(observation, tools, history) ||
-        (wire.messages.some(message => Object.hasOwn(message, "reasoning_details")) &&
+        ((wire.reasoning !== undefined || wire.messages.some(message => Object.hasOwn(message, "reasoning_details") ||
+          Object.hasOwn(message, "reasoning") || Object.hasOwn(message,"reasoning_content"))) &&
           !observation.endpoint.parameters.includes("reasoning"))) {
-      return { reason: "openrouter_route_or_pricing_unavailable" };
+      return { reason: "openrouter_parameters_unsupported" };
     }
     const output = wire.max_tokens;
-    const input = (BigInt(inputBytes) * BigInt(binding.profile.inputPaddingPercent) + 99n) / 100n;
     const endpoint = observation.endpoint;
+    if (!Number.isSafeInteger(output) || output < 1 || output > binding.profile.maxCompletionTokens || output > endpoint.maxOutput) {
+      return { reason: "openrouter_output_limit_exceeded" };
+    }
+    const input = (BigInt(inputBytes) * BigInt(binding.profile.inputPaddingPercent) + 99n) / 100n;
     if (input + BigInt(output) > BigInt(observation.contextLength) || (endpoint.maxInput !== null && input > BigInt(endpoint.maxInput))) {
       return { reason: "openrouter_context_unavailable" };
     }
@@ -221,15 +265,17 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     const connectionIds = authorizedKey(key, expectedKeyId);
     if (!connectionIds) return unavailable("local_key_policy_unavailable");
     const budgetSelections = new Map(), diagnostics = [];
-    function quote(connectionId) {
-      const binding = bindings.resolve(connectionId, model, now());
-      const wire = !binding.reason && prepare(input, connectionId);
-      if (!wire) return null;
+    function quote(connectionId, checkDailyLimit = true) {
+      const evaluatedAt = now();
+      const binding = bindings.resolve(connectionId, model, evaluatedAt);
+      const { wire, reason } = prepareWire(input, connectionId, binding, evaluatedAt);
+      if (reason) return { reason };
       const serialized = JSON.stringify(wire);
       const estimateResult = estimate(serialized, binding, connectionId, now());
       if (!estimateResult.usage) return { reason: estimateResult.reason };
       const view = createBudgetReservationRepository(db, { now }).inspectSubmission({ scopeId: binding.scopeId,
         provider: "openrouter", model, tariffRevision: binding.tariff.revision, usage: estimateResult.usage, previewOpening: true });
+      if (checkDailyLimit && view.reasons?.includes("daily_submission_limit_reached")) return { reason: "daily_submission_limit_reached" };
       const shifted = decimalShift(estimateResult.keyRemaining, 9);
       const remaining = shifted?.split(".")[0] ?? null;
       const fitsKey = remaining === null || (view.estimatedAmount != null && BigInt(remaining) >= BigInt(view.estimatedAmount));
@@ -256,8 +302,8 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
           diagnostics.push({ connectionId, issue: "openrouter_free_diagnostics_unavailable" });
         }
       }
-      if (!current || current.reason) {
-        diagnostics.push({ connectionId, issue: current?.reason ?? "openrouter_route_or_pricing_unavailable" });
+      if (current.reason) {
+        diagnostics.push({ connectionId, issue: current.reason });
         return [item];
       }
       const { serialized, estimateResult, view, binding, fitsKey } = current;
@@ -273,7 +319,7 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
         if (final !== serialized || !authorizedKey(key, expectedKeyId, connectionId)) return false;
         const updated = db.get("SELECT data FROM providerConnections WHERE id=?", [connectionId]);
         if (!updated || updated.data !== row.data) return false;
-        const next = quote(connectionId);
+        const next = quote(connectionId, false);
         return next?.serialized === final && next.binding.revision === binding.revision && next.fitsKey &&
           next.estimateResult.endpoint.providerName === estimateResult.endpoint.providerName;
       } });

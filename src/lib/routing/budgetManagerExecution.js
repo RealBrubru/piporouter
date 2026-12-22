@@ -92,8 +92,11 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
       if (providerAdapter?.id === "openrouter" && candidates.length > 0) {
         const allBlockedBy = reason => candidates.every(candidate => result.diagnostics?.some(diagnostic =>
           diagnostic.connectionId === candidate.connectionId && diagnostic.issue === reason));
-        if (allBlockedBy("openrouter_context_unavailable")) return refuse(403, "openrouter_context_unavailable");
-        if (allBlockedBy("openrouter_route_or_pricing_unavailable")) return refuse(403, "openrouter_route_or_pricing_unavailable");
+        const reason = ["openrouter_context_unavailable", "openrouter_output_limit_exceeded", "openrouter_endpoint_unavailable",
+          "openrouter_rate_limited", "openrouter_evidence_missing", "openrouter_evidence_expired", "openrouter_evidence_refresh_failed",
+          "openrouter_tariff_changed", "openrouter_tariff_unverified", "openrouter_route_not_approved", "openrouter_parameters_unsupported",
+          "daily_submission_limit_reached"].find(allBlockedBy);
+        if (reason) return refuse(reason === "openrouter_rate_limited" || reason === "daily_submission_limit_reached" ? 429 : 403, reason);
       }
       return refuse(403, plan.state);
     }

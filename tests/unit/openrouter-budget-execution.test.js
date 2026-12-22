@@ -73,9 +73,9 @@ function discovery(variant, { endpoints = [endpoint(variant)], limit = "0.01", d
   } });
 }
 
-async function start({ variant = paid, approved = route, preferences = {}, cap = policy.dailyLimit, two = false, lookup, timeoutMs = 120, toolDiagnostics } = {}) {
+async function start({ variant = paid, approved = route, preferences = {}, cap = policy.dailyLimit, two = false, lookup, timeoutMs = 120, toolDiagnostics, maxCompletionTokens = 32 } = {}) {
   model = variant;
-  repo.savePolicy({ ...policy, dailyLimit: cap });
+  repo.savePolicy({ ...policy, dailyLimit: cap, monthlyLimit: BigInt(cap) > BigInt(policy.monthlyLimit) ? cap : policy.monthlyLimit });
   repo.saveTariff({ scopeId: policy.scopeId, model, provider: "openrouter", revision: "t1", currency: "USD", priceKind: "standard",
     rates: variant === free ? Object.fromEntries(Object.keys(rates).map(name => [name, "0"])) : rates });
   const members = two ? [id, alt] : [id];
@@ -84,7 +84,7 @@ async function start({ variant = paid, approved = route, preferences = {}, cap =
     db.run(`INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt)
       VALUES (?,'openrouter','apikey',1,?,?,?)`, [connectionId, JSON.stringify({ apiKey: credential(connectionId) }), stamp, stamp]);
     bindings.enable({ connectionId, scopeId: policy.scopeId, model, enabled: true, riskAccepted: true,
-      acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION, profile, route: approved });
+      acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION, profile: { ...profile, maxCompletionTokens }, route: approved });
   }
   db.run(`INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy)
     VALUES ('pilot',?,1,?,1,?,?)`, [key, new Date(clock).toISOString(), JSON.stringify(["openrouter/" + model]),
@@ -503,7 +503,7 @@ it("connects the explicit gateway budget mode using the protected OpenRouter sto
   clock += 60_000;
   const stale = await routeProtectedGatewayRequest(chat(), () => runtime);
   expect(stale.status).toBe(403);
-  expect(await stale.json()).toEqual({error:{code:"openrouter_route_or_pricing_unavailable"}});
+  expect(await stale.json()).toEqual({error:{code:"openrouter_evidence_expired"}});
   expect((await routeProtectedGatewayRequest(chat("/v1/responses"), () => runtime)).status).toBe(403);
   expect(sent).toHaveLength(1);
 });
@@ -1072,4 +1072,75 @@ it("counts structured reasoning on a plain assistant message against the context
   expect((await result.json()).error.code).toBe("openrouter_context_unavailable");
   expect(records()).toHaveLength(0);
   expect(dispatches()).toHaveLength(0);
+});
+
+it("reserves the approved 1024 output tokens including reasoning and tool arguments", async () => {
+  await start({ maxCompletionTokens: 1024, cap: "2000000", lookup: toolLookup(paid, { endpoint: { max_completion_tokens: 1024 } }) });
+  reply = res => toolReply(res, { choice: { role: "assistant", content: "7" }, finish: "stop", cost: "0.00001" });
+  const body = { reasoning_effort: "low", tools: [{ type: "function", function: {
+    name: "sum", parameters: { type: "object", properties: { a: { type: "integer" } } },
+  } }], tool_choice: "auto" };
+  const denied = await invoke({ ...body, max_completion_tokens: 1025 });
+  expect(await denied.json()).toEqual({ error: { code: "openrouter_output_limit_exceeded" } });
+  expect(dispatches()).toHaveLength(0);
+  const allowed = await invoke({ ...body, max_completion_tokens: 1024 });
+  expect(allowed.status, await allowed.clone().text()).toBe(200);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].body).toMatchObject({ max_tokens: 1024, reasoning: { effort: "low" }, tools: body.tools });
+  expect(records()[0].state).toBe("measured");
+  expect(BigInt(records()[0].reserved)).toBeGreaterThanOrEqual(1280000n);
+});
+
+it("limits concurrent zero-price submissions at the persistent UTC barrier", async () => {
+  await start({ variant: free });
+  reply = res => completion(res, { cost: "0" });
+  repo.configureDailySubmissionLimit(policy.scopeId, 1);
+  const results = await Promise.all([invoke(), invoke(), invoke()]);
+  expect(results.map(result => result.status).sort()).toEqual([200, 429, 429]);
+  for (const result of results.filter(item => item.status === 429)) {
+    expect(await result.json()).toEqual({ error: { code: "daily_submission_limit_reached" } });
+  }
+  expect(sent).toHaveLength(1);
+  expect(dispatches()).toHaveLength(1);
+  expect(records()[0]).toMatchObject({ state: "measured", reserved: "0", measured: "0" });
+  clock += 86_400_000;
+  await createOpenRouterEvidenceStore(db, { proofKey }).refresh(id, model, discovery(model), credential(id));
+  reply = res => completion(res, { cost: "0", id: "gen-fixture-next-day" });
+  expect((await invoke()).status).toBe(200);
+  expect(dispatches()).toHaveLength(2);
+});
+
+it.each([
+  ["rate_limited", "openrouter_rate_limited", 429],
+  ["upstream_unavailable", "openrouter_evidence_refresh_failed", 403],
+])("distinguishes a failed refresh with %s from active evidence", async (code, reason, status) => {
+  await start();
+  clock += 61_000;
+  const store = createOpenRouterEvidenceStore(db, { proofKey });
+  await expect(store.refresh(id, model, { inspect: async () => {
+    throw Object.assign(new Error("fixture"), { code });
+  } }, credential(id))).rejects.toThrow("fixture");
+  const response = await invoke();
+  expect(response.status).toBe(status);
+  expect(await response.json()).toEqual({ error: { code: reason } });
+  expect(sent).toHaveLength(0);
+});
+
+it.each([
+  ["endpoint", "openrouter_endpoint_unavailable"],
+  ["price", "openrouter_tariff_changed"],
+  ["approval", "openrouter_route_not_approved"],
+])("reports a withheld route for %s without submitting", async (scenario, reason) => {
+  const lookup = scenario === "endpoint"
+    ? { endpoints: [endpoint(free, { status: 1 })] }
+    : scenario === "price"
+      ? { endpoints: [endpoint(free, { pricing: { prompt: "0.000001", completion: "0" } })] }
+      : undefined;
+  await start({ variant: free, lookup });
+  if (scenario === "approval") bindings.revoke(id, model);
+  const response = await invoke();
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({ error: { code: reason } });
+  expect(dispatches()).toHaveLength(0);
+  expect(sent).toHaveLength(0);
 });

@@ -181,7 +181,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         [quantityField]: proof[quantityField] }));
       if (decision.state !== "reserved" || decision.replay) {
         closeWithoutSend("invalid_request");
-        return failure(403, isBudget ? decision.reason ?? "quota_only_denied" : "quota_only_denied");
+        return failure(isBudget && decision.reason === "daily_submission_limit_reached" ? 429 : 403, isBudget ? decision.reason ?? "quota_only_denied" : "quota_only_denied");
       }
       stage = "reserved";
       const credentialVersionId = proof.binding?.credentialVersionId;
@@ -199,7 +199,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       const permit = persist(() => enforcement.arm({ attemptId, eventId: randomUUID(), credentialVersionId }));
       if (!permit.dispatch) {
         closeWithoutSend("invalid_request");
-        return failure(403, isBudget ? permit.reason ?? "quota_only_denied" : "quota_only_denied");
+        return failure(isBudget && permit.reason === "daily_submission_limit_reached" ? 429 : 403, isBudget ? permit.reason ?? "quota_only_denied" : "quota_only_denied");
       }
 
       // arm() increments the same Registry attempt. Never yield or retry
