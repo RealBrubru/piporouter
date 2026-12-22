@@ -28,16 +28,16 @@ const profileKey = "listener";
 async function main() {
   const [command, directory, argument, ...extra] = process.argv.slice(2);
   const port = Number(argument);
-  if (!directory || extra.length || !["init", "serve", "revoke", "refresh", "reconcile"].includes(command) ||
+  if (!directory || extra.length || !["init", "serve", "revoke", "refresh", "reconcile", "reconcile-apply"].includes(command) ||
       (command === "init" && argument !== undefined) ||
       (command === "serve" && (!Number.isInteger(port) || port < 1024 || port > 65535)) ||
-      (["revoke", "refresh", "reconcile"].includes(command) && !argument)) throw new Error("Invalid Budget Manager pilot command");
+      (["revoke", "refresh", "reconcile", "reconcile-apply"].includes(command) && !argument)) throw new Error("Invalid Budget Manager pilot command");
   process.umask(0o077);
   const root = resolve(directory);
   const file = resolve(root, "db/data.sqlite");
   const proofPath = resolve(root, "proof-key");
   process.env.DATA_DIR = root;
-  const { guardPilotIsolated, markGuardPilotDirectory } = await import("../src/lib/quota/guardPilotFiles.js");
+  const { claimGuardPilotOwner, guardPilotIsolated, markGuardPilotDirectory } = await import("../src/lib/quota/guardPilotFiles.js");
   const { createBudgetExecutionBindings } = await import("../src/lib/budget/budgetSimulationBindings.js");
   const { readSmartRouterPreferences, writeSmartRouterPreferences, validId } = await import("../src/lib/routing/smartRouterPreferences.js");
 
@@ -104,6 +104,8 @@ async function main() {
     throw new Error("Private Budget Manager pilot directory required");
   }
   let db;
+  const applyReconciliation = command === "reconcile-apply";
+  let releaseOwner;
   if (command === "reconcile") {
     const { DatabaseSync } = await import("node:sqlite");
     const reader = new DatabaseSync(file, { readOnly: true });
@@ -114,27 +116,31 @@ async function main() {
     };
   } else {
     const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
-    db = await openQuotaPilotWriter(file, { manageSignals: false });
+    if (applyReconciliation) releaseOwner = claimGuardPilotOwner(file);
+    try { db = await openQuotaPilotWriter(file, { manageSignals: false }); }
+    catch (error) { releaseOwner?.(); throw error; }
   }
   let execution;
   try {
     const { model, connectionIds, maxBodyBytes, provider = "openai" } = JSON.parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?",
       [profileScope, profileKey])?.value ?? "null");
     const proofKey = readFileSync(proofPath);
-    if (command === "reconcile") {
+    if (command === "reconcile" || applyReconciliation) {
       if (provider !== "openrouter" || !validId(argument)) throw new Error("Unknown OpenRouter attempt");
       const { reconcileOpenRouterGeneration } = await import("../src/lib/openrouter/generationReconciliation.js");
       const { createOpenRouterResourceClient } = await import("../src/lib/openrouter/client.js");
       const bindings = createBudgetExecutionBindings(db, { proofKey, provider });
-      const result = await reconcileOpenRouterGeneration(db, { attemptId: argument, readGeneration: async evidence => {
-        const { generationId, connectionId, model: attemptModel, bindingRevision } = evidence;
+      const result = await reconcileOpenRouterGeneration(db, { attemptId: argument, apply: applyReconciliation, readGeneration: async evidence => {
+        const { generationId, connectionId, model: attemptModel, bindingRevision, endpoint } = evidence;
         if (model !== attemptModel || !connectionIds.includes(connectionId) ||
             bindings.resolve(connectionId, attemptModel, Date.now()).revision !== bindingRevision) {
           throw new Error("OpenRouter reconciliation scope changed");
         }
         const { apiKey } = JSON.parse(db.get("SELECT data FROM providerConnections WHERE id=?", [connectionId]).data);
+        if (!apiKey) throw new Error("OpenRouter reconciliation scope changed");
         const generation = await createOpenRouterResourceClient().generation(generationId, apiKey);
-        if (!apiKey || bindings.resolve(connectionId, attemptModel, Date.now(), apiKey).revision !== bindingRevision) {
+        const current = bindings.resolve(connectionId, attemptModel, Date.now(), apiKey);
+        if (current.revision !== bindingRevision || (applyReconciliation && current.route?.endpoint !== endpoint)) {
           throw new Error("OpenRouter reconciliation scope changed");
         }
         return generation;
@@ -183,6 +189,8 @@ async function main() {
   } catch (error) {
     try { await execution?.close(); } finally { db.close(); }
     throw error;
+  } finally {
+    releaseOwner?.();
   }
 }
 

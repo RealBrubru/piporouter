@@ -6,6 +6,8 @@ const CATALOG_ID = new RegExp(`^${PART}/${PART}(?::${PART})?$`);
 const ENDPOINT = new RegExp(`^${PART}(?:/${PART}){0,3}$`);
 export const exactOpenRouterModel = value => typeof value === "string" && value.length <= 149 && MODEL.test(value) && !/-latest(?::free)?$/.test(value);
 export const exactOpenRouterEndpoint = value => typeof value === "string" && value.length <= 100 && ENDPOINT.test(value);
+export const validOpenRouterProviderName = value => typeof value === "string" && value.trim() === value &&
+  /^[a-z0-9][a-z0-9 .&()_/-]{0,99}$/i.test(value) && !/(?:^|[:/])(?:sk-|gh[pousr]_|github_pat_)/i.test(value);
 export const OPENROUTER_ORIGIN = "https://openrouter.ai";
 export const OPENROUTER_CHAT = OPENROUTER_ORIGIN + "/api/v1/chat/completions";
 
@@ -75,8 +77,7 @@ export function normalizeOpenRouterEndpoints(payload, model, observedAt) {
   }
   return payload.data.endpoints.map(item => ({
     tag: exactOpenRouterEndpoint(item?.tag) && (item.model_id == null || item.model_id === model) ? item.tag : null,
-    providerName: typeof item?.provider_name === "string" && /^[a-z0-9][a-z0-9 .&()_/-]{0,99}$/i.test(item.provider_name)
-      ? item.provider_name : null,
+    providerName: validOpenRouterProviderName(item?.provider_name) ? item.provider_name : null,
     status: Number.isSafeInteger(item?.status) ? item.status : null,
     parameters: supportedParameters(item?.supported_parameters),
     contextLength: tokens(item?.context_length), maxInput: tokens(item?.max_prompt_tokens),

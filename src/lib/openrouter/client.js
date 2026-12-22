@@ -1,4 +1,4 @@
-import { decimalShift, OPENROUTER_ORIGIN, exactOpenRouterModel, normalizeOpenRouterEndpoints, normalizeOpenRouterModels,
+import { validOpenRouterProviderName, decimalShift, OPENROUTER_ORIGIN, exactOpenRouterModel, normalizeOpenRouterEndpoints, normalizeOpenRouterModels,
   parseOpenRouterJson } from "../modelCatalog/openRouterCatalog.js";
 import { readOpenRouterResourceEconomics } from "../cost/openRouterResourceEconomics.js";
 
@@ -106,7 +106,11 @@ export function createOpenRouterResourceClient({ fetcher = fetch, now = Date.now
       if (!generationId(id) || !apiKey) throw new Error("Invalid OpenRouter generation scope");
       const body = (await get("/api/v1/generation?id=" + encodeURIComponent(id), apiKey)).data;
       if (body?.id !== id || !exactOpenRouterModel(body.model)) throw new Error("OpenRouter generation identity mismatch");
-      return { generationId: id, model: body.model, reportedCostUsd: decimalShift(body.total_cost),
+      return { generationId: id, model: body.model,
+        providerName: validOpenRouterProviderName(body.provider_name) ? body.provider_name : null,
+        finishReason: ["stop", "length", "tool_calls", "error", "content_filter"].includes(body.finish_reason)
+          ? body.finish_reason : null,
+        reportedCostUsd: decimalShift(body.total_cost),
         streamed: typeof body.streamed === "boolean" ? body.streamed : null,
         cancelled: typeof body.cancelled === "boolean" ? body.cancelled : null,
         nativeUsage: { inputTokens: tokenCount(body.native_tokens_prompt), outputTokens: tokenCount(body.native_tokens_completion),
