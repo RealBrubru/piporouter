@@ -14,7 +14,7 @@ export function prepareOpenAiSingleSend({ timeoutMs = 30_000, loopbackOrigin } =
   return prepareProtectedSingleSend(OPENAI_ENDPOINT.href, { timeoutMs, loopbackOrigin });
 }
 
-export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopbackOrigin, stream = false } = {}) {
+export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopbackOrigin, stream = false, authHeader = "Authorization" } = {}) {
   const official = new URL(endpoint);
   if (official.protocol !== "https:") throw new TypeError("Protected submission requires HTTPS");
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
@@ -33,7 +33,7 @@ export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopb
     if (used) throw new Error("OpenAI dispatcher already used");
     used = true;
     if (url !== official.href || method !== "POST" || redirect !== "error" ||
-        typeof body !== "string" || Object.keys(headers).sort().join(",") !== "Authorization,Content-Type") {
+        typeof body !== "string" || Object.keys(headers).length !== 2 || !Object.hasOwn(headers, authHeader) || !Object.hasOwn(headers, "Content-Type")) {
       throw new TypeError("Invalid OpenAI single-send submission");
     }
     signal?.throwIfAborted();

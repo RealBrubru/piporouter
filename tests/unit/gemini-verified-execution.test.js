@@ -1,0 +1,251 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { createServer as createHttp2Server } from "node:http2";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { BUDGET_EXECUTION_RISK_VERSION } from "@/lib/budget/budgetExecutionConstants.js";
+import { createBudgetExecutionBindings } from "@/lib/budget/budgetSimulationBindings.js";
+import { MIGRATIONS } from "@/lib/db/migrations/index.js";
+import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
+import { createGeminiBudgetProvider } from "@/lib/gemini/budgetProvider.js";
+import { createGeminiProjectVerifier, lookupGeminiKey } from "@/lib/gemini/projectVerifier.js";
+import { createGeminiProjectResources } from "@/lib/gemini/projectResources.js";
+import { createGuardPilotListener } from "@/lib/quota/guardPilotListener.js";
+import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
+import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
+import { routeProtectedGatewayRequest } from "@/lib/routing/protectedGatewayRuntime.js";
+import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
+import { readSmartRouterPreferences, writeSmartRouterPreferences } from "@/lib/routing/smartRouterPreferences.js";
+
+const model = "gemini-fixture-001";
+const projectNumber = "12345678901";
+const parent = "projects/" + projectNumber;
+const name = parent + "/locations/global/keys/fixture";
+const projectId = "fixture-private-project";
+const id = "10000000-0000-4000-8000-000000000001";
+const apiKey = "fixture-gemini-placeholder";
+const localKey = "pr-protected-" + "a".repeat(64);
+const proofKey = Buffer.alloc(32, 12);
+const scopeId = "gemini-test";
+const rates = { input: "0", output: "0", reasoning: "0", cacheWrite: "0", cachedInput: "0" };
+const policy = { scopeId, revision: "p1", mode: "fixed_daily", dailyLimit: "1000000", monthlyLimit: "10000000", currency: "USD",
+  timeZone: "UTC", eligibleWeekdays: [0,1,2,3,4,5,6], zeroAdditionalChargesRequired: false };
+const listing = { name: "models/" + model, supportedGenerationMethods: ["generateContent"], inputTokenLimit: 8192, outputTokenLimit: 256 };
+const usageMetadata = { promptTokenCount: 12, candidatesTokenCount: 4, thoughtsTokenCount: 2, totalTokenCount: 18 };
+const good = { modelVersion: model, usageMetadata,
+  candidates: [{ finishReason: "STOP", content: { role: "model", parts: [{ text: "OK" }] } }] };
+const req = body => new Request("http://127.0.0.1/v1/chat/completions", { method: "POST",
+  headers: { authorization: "Bearer " + localKey, "content-type": "application/json" },
+  body: JSON.stringify({ model: "gemini/" + model, messages: [{ role: "user", content: "Return OK" }], max_completion_tokens: 32, ...body }) });
+let folder, db, conventional, gateway, upstream, clock, response, status, sent, repo, resources, bindings;
+const now = () => clock;
+const listen = server => new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+
+function verifier({ billingEnabled = false, billingAccountName, alias = parent, serviceAccountEmail, advance = 0,
+  billingCode = 200, targets = [{ service: "generativelanguage.googleapis.com" }] } = {}) {
+  return createGeminiProjectVerifier({ now,
+    readToken: () => "fixture-oauth-bearer",
+    lookup: async (key, token) => {
+      expect(key).toBe(apiKey);
+      expect(token).toBe("fixture-oauth-bearer");
+      return { parent: alias, name };
+    },
+    fetcher: async (url, init) => {
+      expect(url).not.toContain(apiKey);
+      expect(init.redirect).toBe("error");
+      if (url.includes("generativelanguage")) {
+        expect(init.headers["x-goog-api-key"]).toBe(apiKey);
+        expect(init.headers.authorization).toBeUndefined();
+        return Response.json(listing);
+      }
+      expect(init.headers.authorization).toBe("Bearer fixture-oauth-bearer");
+      if (url.includes("cloudresourcemanager")) return Response.json({ name: parent, state: "ACTIVE", projectId });
+      if (url.includes("apikeys")) return Response.json({ name, serviceAccountEmail, restrictions: { apiTargets: targets } });
+      clock += advance;
+      return Response.json({ name: "projects/" + projectId + "/billingInfo", projectId, billingEnabled, billingAccountName }, { status: billingCode });
+    },
+  });
+}
+
+async function start({ verify = verifier(), modelDeclaration = {}, period = 60000, allowColdStart = true, consent = true, limit = 2 } = {}) {
+  const date = new Date(clock).toISOString();
+  db.run("INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt) VALUES (?,'gemini','apikey',1,?,?,?)",
+    [id, JSON.stringify({ apiKey }), date, date]);
+  db.run("INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy) VALUES ('pilot',?,1,?,1,?,?)",
+    [localKey, date, JSON.stringify(["gemini/" + model]), JSON.stringify({ mode: "restricted", connectionIds: [id] })]);
+  db.run("INSERT INTO kv(scope,key,value) VALUES ('budgetExecutionPilot','listener',?)",
+    [JSON.stringify({ provider: "gemini", model, connectionIds: [id] })]);
+  repo.savePolicy(policy);
+  repo.saveTariff({ scopeId, provider: "gemini", model, revision: "t1", currency: "USD", priceKind: "standard", rates });
+  repo.configureDailySubmissionLimit(scopeId, limit);
+  resources.bind(id, projectNumber, null);
+  const { revision } = resources.declare(id, { expectedRevision: null, tier: "free", billingMode: "none", validUntil: clock + period,
+    models: [{ model, freeTier: true, nominalLimits: { rpd: 20 }, projectLimits: null, earliestShutdown: null, providerDaily: null,
+      tariff: { input: "0", output: "0", cachedInput: null, maxInputTokens: 8192 }, ...modelDeclaration }] });
+  bindings.enable({ connectionId: id, scopeId, model, enabled: true, riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION,
+    route: { projectNumber, projectRevision: revision, revision: "r1" }, profile: { inputPaddingPercent: 150, maxBodyBytes: 2048, maxCompletionTokens: 32 } });
+  if (!consent) bindings.revoke(id, model);
+  writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), priorityOrder: [id], strategy: "priority_order",
+    allowColdStart, allowedModes: ["budget_manager"], allowMonetarySpend: true });
+  gateway = await createProtectedGateway({ db, conventionalDb: conventional, mode: "budget_manager", expectedKeyId: "pilot",
+    budgetProofKey: proofKey, now, verifyGeminiProject: verify, loopbackOrigin: "http://127.0.0.1:" + upstream.address().port });
+}
+
+beforeEach(async () => {
+  gateway = null;
+  folder = mkdtempSync(join(tmpdir(), "gemini-verified-"));
+  const file = join(folder, "fixture.sqlite");
+  markGuardPilotDirectory(file);
+  db = await openQuotaPilotWriter(file, { manageSignals: false });
+  conventional = { all: () => [] };
+  for (const migration of MIGRATIONS) db.transaction(() => migration.up(db));
+  clock = Date.UTC(2026, 11, 23, 12);
+  repo = createBudgetReservationRepository(db, { now });
+  resources = createGeminiProjectResources(db, { proofKey, now });
+  bindings = createBudgetExecutionBindings(db, { proofKey, now, provider: "gemini" });
+  sent = [];
+  response = good;
+  status = 200;
+  upstream = createServer(async (request, res) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    sent.push({ path: request.url, headers: request.headers, body: JSON.parse(Buffer.concat(chunks)) });
+    res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(response));
+  });
+  await listen(upstream);
+});
+afterEach(async () => {
+  await gateway?.close();
+  await new Promise(resolve => upstream.close(resolve));
+  db.close();
+  rmSync(folder, { recursive: true, force: true });
+});
+
+it("uses the official gRPC lookup path without putting the inference key in a URL or header", async () => {
+  const frame = data => { const prefix = Buffer.alloc(5); prefix.writeUInt32BE(data.length, 1); return Buffer.concat([prefix, data]); };
+  const rpc = createHttp2Server();
+  rpc.on("stream", async (stream, headers) => {
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    expect(headers[":path"]).toBe("/google.api.apikeys.v2.ApiKeys/LookupKey");
+    expect(JSON.stringify(headers)).not.toContain(apiKey);
+    expect(Buffer.concat(chunks)).toEqual(frame(Buffer.concat([Buffer.from([10, apiKey.length]), Buffer.from(apiKey)])));
+    stream.respond({ ":status": 200, "content-type": "application/grpc" }, { waitForTrailers: true });
+    stream.on("wantTrailers", () => stream.sendTrailers({ "grpc-status": "0" }));
+    stream.end(frame(Buffer.concat([Buffer.from([10, parent.length]), Buffer.from(parent), Buffer.from([18, name.length]), Buffer.from(name)])));
+  });
+  await listen(rpc);
+  try {
+    await expect(lookupGeminiKey(apiKey, "fixture-oauth", undefined, { origin: "http://127.0.0.1:" + rpc.address().port }))
+      .resolves.toEqual({ parent, name });
+  } finally { await new Promise(resolve => rpc.close(resolve)); }
+});
+
+it("settles measured text and reasoning at the approved zero tariff while leaving provider charges unknown", async () => {
+  await start({ verify: verifier({ serviceAccountEmail: "fixture@" + projectId + ".iam.gserviceaccount.com" }) });
+  const listener = createGuardPilotListener({ handle: request => routeProtectedGatewayRequest(request, async () => gateway) },
+    { maxBodyBytes: 8192 });
+  await listen(listener);
+  let result;
+  try {
+    result = await fetch(new Request("http://127.0.0.1:" + listener.address().port + "/v1/chat/completions", req()));
+    expect(result.headers.get("x-piporouter-protected-provider")).toBe("gemini");
+  } finally {
+    await new Promise(resolve => { listener.close(resolve); listener.closeAllConnections(); });
+  }
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ choices: [{ message: { content: "OK" } }],
+    usage: { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18, completion_tokens_details: { reasoning_tokens: 2 } } });
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ path: "/v1beta/models/" + model + ":generateContent",
+    headers: { "x-goog-api-key": apiKey }, body: { contents: [{ role: "user", parts: [{ text: "Return OK" }] }],
+      generationConfig: { maxOutputTokens: 32, candidateCount: 1 } } });
+  expect(sent[0].headers.authorization).toBeUndefined();
+  expect(db.get("SELECT state,measured,reserved FROM budgetCommitments")).toEqual({ state: "measured", measured: "0", reserved: "0" });
+  expect(db.all("SELECT id FROM inferenceAttempts WHERE dispatchAt IS NOT NULL")).toHaveLength(1);
+  expect(db.all("SELECT details FROM inferenceAttemptEvents").map(row => row.details).join("")).not.toContain(apiKey);
+});
+
+it.each([
+  [{ alias: "projects/98765432100" }, "gemini_project_mismatch"],
+  [{ billingEnabled: true }, "gemini_billing_enabled"],
+  [{ billingEnabled: null }, "gemini_billing_unknown"],
+  [{ billingAccountName: "billingAccounts/fixture" }, "gemini_billing_linked"],
+  [{ serviceAccountEmail: "fixture@different-project.iam.gserviceaccount.com" }, "gemini_credential_scope_incompatible"],
+  [{ advance: 20_000 }, "gemini_verified_evidence_unavailable"],
+  [{ billingCode: 429 }, "gemini_verification_rate_limited"],
+])("refuses unverified or changed provider evidence %j", async (options, reason) => {
+  await start({ verify: verifier(options) });
+  const result = await gateway.handle(req());
+  expect(await result.json()).toEqual({ error: { code: reason } });
+  expect(sent).toHaveLength(0);
+  expect(db.all("SELECT id FROM inferenceAttempts")).toHaveLength(0);
+});
+
+it("uses a local cap even when provider capacity and monetary charge are unknown", async () => {
+  await start({ limit: 1 });
+  expect((await gateway.handle(req())).status).toBe(200);
+  const next = await gateway.handle(req());
+  expect(next.status).toBe(429);
+  expect(await next.json()).toEqual({ error: { code: "daily_submission_limit_reached" } });
+  expect(sent).toHaveLength(1);
+});
+
+it("refuses nominal exhaustion, expired declarations, and requests without cold-start or consent", async () => {
+  await start({ modelDeclaration: { projectLimits: { rpd: 0 } } });
+  const result = await gateway.handle(req());
+  expect(await result.json()).toEqual({ error: { code: "gemini_quota_exhausted" } });
+  clock += 60_000;
+  expect(await (await gateway.handle(req())).json()).toEqual({ error: { code: "gemini_free_route_unapproved" } });
+  bindings.revoke(id, model);
+  expect(await (await gateway.handle(req())).json()).toEqual({ error: { code: "budget_execution_acceptance_required" } });
+  writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), allowColdStart: false });
+  expect(await (await gateway.handle(req())).json()).toEqual({ error: { code: "gemini_quota_availability_unknown" } });
+  expect(sent).toHaveLength(0);
+});
+
+it("rechecks the project declaration after obtaining provider evidence", async () => {
+  const control = verifier();
+  await start({ verify: async input => {
+    const result = await control(input);
+    resources.declare(id, { expectedRevision: resources.status(id).project.revision, tier: "paid", billingMode: "prepay",
+      validUntil: now() + 60_000, models: [] });
+    return result;
+  } });
+  expect((await gateway.handle(req())).status).toBe(403);
+  expect(sent).toHaveLength(0);
+});
+
+it("keeps the provider 429 and exposure, with no retry or fallback", async () => {
+  await start();
+  status = 429;
+  response = { error: { message: "fixture private upstream detail" } };
+  const result = await gateway.handle(req());
+  expect(result.status).toBe(429);
+  expect(await result.json()).toEqual({ error: { code: "gemini_provider_rate_limited" } });
+  expect(sent).toHaveLength(1);
+  expect(db.get("SELECT state FROM budgetCommitments").state).toBe("dispatch_possible");
+});
+
+it.each([{ ...good, usageMetadata: undefined }, { ...good, modelVersion: model + "-other" }])(
+  "keeps exposure on incomplete usage or a different returned version", async envelope => {
+    await start();
+    response = envelope;
+    await gateway.handle(req());
+    expect(sent).toHaveLength(1);
+    expect(db.get("SELECT state FROM budgetCommitments").state).toBe("dispatch_possible");
+  });
+
+it("does not duplicate submissions under concurrency and keeps the live pilot closed after a possible send", async () => {
+  const verify = verifier();
+  await start({ verify, limit: 1 });
+  const responses = await Promise.all([gateway.handle(req()), gateway.handle(req()), gateway.handle(req())]);
+  expect(responses.filter(response => response.status === 200)).toHaveLength(1);
+  expect(sent).toHaveLength(1);
+  expect(db.all("SELECT id FROM inferenceAttempts WHERE dispatchAt IS NOT NULL")).toHaveLength(1);
+  const live = createGeminiBudgetProvider({ db, proofKey, now, model, verify });
+  expect(await live.read(req(), readSmartRouterPreferences(db), "pilot")).toEqual({
+    snapshot: null, reason: "gemini_pilot_submission_used",
+  });
+});

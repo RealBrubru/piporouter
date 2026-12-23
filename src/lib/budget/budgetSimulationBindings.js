@@ -1,11 +1,11 @@
+import { isGeminiModel } from "../modelCatalog/geminiCatalog.js";
 import { exactOpenRouterModel, exactOpenRouterEndpoint } from "../modelCatalog/openRouterCatalog.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { fields, requireValue, textId, timestamp } from "../db/repos/attemptRegistryState.js";
 import { assertQuotaCredentialAvailable } from "../db/repos/quotaCredentialIdentity.js";
 import { writeReservation } from "../db/repos/reservationTransaction.js";
 import { isDirectOpenAiConnection } from "../quota/openAiProtectedRequest.js";
-import { BUDGET_EXECUTION_BINDINGS_SCOPE, BUDGET_EXECUTION_RISK_VERSION, BUDGET_NATIVE_LIVE_EPOCH,
-  BUDGET_NATIVE_LOOPBACK_EPOCH, OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH } from "./budgetExecutionConstants.js";
+import { BUDGET_EXECUTION_BINDINGS_SCOPE, BUDGET_EXECUTION_RISK_VERSION, BUDGET_LIVE_EPOCHS, BUDGET_LOOPBACK_EPOCHS } from "./budgetExecutionConstants.js";
 import { isOpenAiGuardProfile } from "../quota/openAiGuardEstimate.js";
 
 const LABEL = /^[a-z0-9][a-z0-9_.:-]{0,159}$/i;
@@ -22,8 +22,10 @@ export function createBudgetExecutionBindings(db, options) {
 function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = {}, live) {
   requireValue(Buffer.isBuffer(proofKey) && proofKey.length >= 32,
     live ? "budget_execution_proof_key_required" : "budget_simulation_proof_key_required");
-  requireValue(provider === "openai" || (live && provider === "openrouter"), "unsupported_budget_provider");
+  requireValue(provider === "openai" || (live && ["openrouter", "gemini"].includes(provider)), "unsupported_budget_provider");
   const openrouter = provider === "openrouter";
+  const gemini = provider === "gemini";
+  const explicitRoute = openrouter || gemini;
   const key = Buffer.from(proofKey);
   const scope = live ? BUDGET_EXECUTION_BINDINGS_SCOPE : BUDGET_BINDINGS_SCOPE;
   const riskVersion = live ? BUDGET_EXECUTION_RISK_VERSION : BUDGET_RISK_VERSION;
@@ -31,15 +33,16 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
   const identity = (connectionId, model) => `${connectionId}/${model}`;
   const mac = (secret, connectionId, model, settings) => createHmac("sha256", key).update(live
     ? JSON.stringify([riskVersion, connectionId, model, settings.scopeId, settings.policyRevision, settings.tariffRevision,
-      settings.revision, settings.acceptedAt, settings.profile, ...(openrouter ? [provider, settings.route] : []), secret])
+      settings.revision, settings.acceptedAt, settings.profile, ...(explicitRoute ? [provider, settings.route] : []), secret])
     : secret).digest();
   function scopeIsCompatible(scopeId) {
     const other = live ? BUDGET_BINDINGS_SCOPE : BUDGET_EXECUTION_BINDINGS_SCOPE;
     if (db.get("SELECT 1 FROM kv WHERE scope=? AND json_extract(value,'$.scopeId')=? LIMIT 1", [other, scopeId])) return false;
+    const epochs = [...BUDGET_LIVE_EPOCHS, ...BUDGET_LOOPBACK_EPOCHS];
     return !db.get(`SELECT 1 FROM budgetCommitments b JOIN inferenceAttempts a ON a.id=b.attemptId
       JOIN inferenceCoverageEpochs e ON e.id=a.epochId WHERE b.scopeId=? AND
-      (e.instrumentationVersion IN (?,?,?,?)) <> ? LIMIT 1`,
-    [scopeId, BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH, OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH, Number(live)]);
+      (e.instrumentationVersion IN (${epochs.map(() => "?").join(",")})) <> ? LIMIT 1`,
+    [scopeId, ...epochs, Number(live)]);
   }
   const readPolicy = scopeId => db.get("SELECT configuration,savedAt FROM budgetPolicies WHERE scopeId=? ORDER BY sequence DESC LIMIT 1", [scopeId]);
   const readTariff = (scopeId, model) => db.get(`SELECT tariff,savedAt FROM budgetTariffs WHERE scopeId=? AND provider=?
@@ -82,6 +85,11 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
       fields(route, ["endpoint", "noByok", "noPrivateRouting", "revision"]);
       requireValue(exactOpenRouterModel(model) && exactOpenRouterEndpoint(route.endpoint) && route.noByok === true &&
         route.noPrivateRouting === true && typeof route.revision === "string" && LABEL.test(route.revision), "openrouter_route_unapproved");
+    } else if (gemini) {
+      fields(route, ["projectNumber", "projectRevision", "revision"]);
+      requireValue(isGeminiModel(model) && /^[1-9]\d{0,19}$/.test(route.projectNumber ?? "") &&
+        typeof route.projectNumber === "string" && typeof route.projectRevision === "string" && LABEL.test(route.projectRevision) &&
+        typeof route.revision === "string" && LABEL.test(route.revision), "gemini_route_unapproved");
     } else textId(model, LABEL);
     fields(profile, ["inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens"]);
     const estimateProfile = { ...profile, model };
@@ -95,7 +103,7 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
     requireValue(scopeIsCompatible(scopeId), "budget_execution_scope_conflict");
     requireValue(!policy.zeroAdditionalChargesRequired, "zero_additional_charges_required");
     return { revision: randomUUID(), scopeId, profile: estimateProfile, policyRevision: policy.revision,
-      ...(openrouter ? { route } : {}),
+      ...(explicitRoute ? { route } : {}),
       tariffRevision: JSON.parse(tariff.tariff).revision, credentialMac: live ? null : mac(apiKey).toString("hex"),
       acceptanceVersion: null, acceptedAt: null };
   }
@@ -112,7 +120,7 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
   }
 
   function enable(input) {
-    fields(input, ["connectionId", "scopeId", "model", "profile", "enabled", "riskAccepted", "acceptanceVersion", ...(openrouter ? ["route"] : [])]);
+    fields(input, ["connectionId", "scopeId", "model", "profile", "enabled", "riskAccepted", "acceptanceVersion", ...(explicitRoute ? ["route"] : [])]);
     const { connectionId, scopeId, model, profile } = input;
     requireValue(input.enabled === true && input.riskAccepted === true &&
       input.acceptanceVersion === riskVersion, acceptanceRequired);
@@ -183,7 +191,7 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
     const price = readTariff(settings.scopeId, model);
     const tariff = price && JSON.parse(price.tariff);
     if (!tariff || price.savedAt > at || tariff.revision !== settings.tariffRevision) return { reason: "budget_manager_tariff_changed" };
-    return { revision: settings.revision, scopeId: settings.scopeId, profile: settings.profile, tariff, timeZone: policy.timeZone, ...(openrouter ? { route: settings.route } : {}) };
+    return { revision: settings.revision, scopeId: settings.scopeId, profile: settings.profile, tariff, timeZone: policy.timeZone, ...(explicitRoute ? { route: settings.route } : {}) };
   }
 
   function status(connectionId, model, settings, at) {

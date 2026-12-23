@@ -102,7 +102,7 @@ function checkFinancial(candidate, request, at, reasons) {
 function assess(candidate, request, at, strategy) {
   const reasons = [];
   if (candidate.path !== "direct" || typeof candidate.model !== "string" || !candidate.model.startsWith(candidate.provider + "/") ||
-      (candidate.provider !== "openai" && !(candidate.provider === "openrouter" && candidate.mode === "budget_manager"))) {
+      (candidate.provider !== "openai" && !(["openrouter", "gemini"].includes(candidate.provider) && candidate.mode === "budget_manager"))) {
     reasons.push("unsupported_candidate");
   }
   if (!request.access.connectionIds.includes(candidate.connectionId)) reasons.push("connection_not_authorized");

@@ -24,7 +24,7 @@ export function createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKe
   loopbackOrigin, now = Date.now, providerAdapter, streamOwner }) {
   const bindings = createBudgetExecutionBindings(db, { proofKey, now, provider: providerAdapter?.id });
   return createBudgetPilot({ db, connectionId, model, now, bindings, instanceId, coverageEpochId: epochId, budgetNative: true, providerAdapter, streamOwner, streamTimeoutMs: timeoutMs,
-    prepareTransport: stream => providerAdapter ? prepareProtectedSingleSend(providerAdapter.url, { timeoutMs, loopbackOrigin, stream })
+    prepareTransport: stream => providerAdapter ? prepareProtectedSingleSend(providerAdapter.url, { timeoutMs, loopbackOrigin, stream, authHeader: providerAdapter.authHeader })
       : prepareOpenAiSingleSend({ timeoutMs, loopbackOrigin }) });
 }
 

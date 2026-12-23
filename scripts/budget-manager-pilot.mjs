@@ -28,10 +28,10 @@ const profileKey = "listener";
 async function main() {
   const [command, directory, argument, ...extra] = process.argv.slice(2);
   const port = Number(argument);
-  if (!directory || extra.length || !["init", "serve", "revoke", "refresh", "reconcile", "reconcile-apply"].includes(command) ||
+  if (!directory || extra.length || !["init", "serve", "revoke", "refresh", "reconcile", "reconcile-apply", "verify-gemini"].includes(command) ||
       (command === "init" && argument !== undefined) ||
       (command === "serve" && (!Number.isInteger(port) || port < 1024 || port > 65535)) ||
-      (["revoke", "refresh", "reconcile", "reconcile-apply"].includes(command) && !argument)) throw new Error("Invalid Budget Manager pilot command");
+      (["revoke", "refresh", "reconcile", "reconcile-apply", "verify-gemini"].includes(command) && !argument)) throw new Error("Invalid Budget Manager pilot command");
   process.umask(0o077);
   const root = resolve(directory);
   const file = resolve(root, "db/data.sqlite");
@@ -42,13 +42,15 @@ async function main() {
   const { readSmartRouterPreferences, writeSmartRouterPreferences, validId } = await import("../src/lib/routing/smartRouterPreferences.js");
 
   if (command === "init") {
-    const { model, localApiKey, policy, tariff, connections, provider = "openai", strategy = "lowest_estimated_cost", allowColdStart = false } = await stdin();
+    const { model, localApiKey, policy, tariff, connections, provider = "openai", strategy = "lowest_estimated_cost", allowColdStart = false, geminiProject } = await stdin();
     const { exactOpenRouterModel } = await import("../src/lib/modelCatalog/openRouterCatalog.js");
     const openrouter = provider === "openrouter";
+    const gemini = provider === "gemini";
     const { BUDGET_EXECUTION_RISK_VERSION } = await import("../src/lib/budget/budgetExecutionConstants.js");
-    if (!["openai", "openrouter"].includes(provider) ||
+    if (!["openai", "openrouter", "gemini"].includes(provider) ||
         (openrouter ? !exactOpenRouterModel(model) : typeof model !== "string" || !/^[a-z0-9][a-z0-9_.:-]{0,100}$/.test(model)) ||
         typeof localApiKey !== "string" || (!/^[a-f0-9]{64}$/.test(localApiKey) && !validProtectedGatewayKey(localApiKey)) ||
+        (gemini && (!validProtectedGatewayKey(localApiKey) || !geminiProject || connections?.length !== 1 || !allowColdStart)) ||
         typeof allowColdStart !== "boolean" || policy?.zeroAdditionalChargesRequired !== false ||
         !Array.isArray(connections) || !connections.length || connections.length > 8 ||
         connections.some(item => !item || typeof item.providerApiKey !== "string" || !item.providerApiKey.trim() ||
@@ -80,8 +82,19 @@ async function main() {
         ids.push(id);
         db.run(`INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt)
           VALUES (?,?,'apikey',1,?,?,?)`, [id, provider, JSON.stringify({ apiKey: item.providerApiKey }), stamp, stamp]);
+        let route = item.route;
+        if (gemini) {
+          const { createGeminiProjectResources } = await import("../src/lib/gemini/projectResources.js");
+          const projects = createGeminiProjectResources(db, { proofKey });
+          const number = geminiProject.projectNumber;
+          const binding = projects.bind(id, number, null);
+          const evidence = binding && projects.declare(id, geminiProject.declaration);
+          if (!evidence?.revision) throw new Error("Gemini declaration required");
+          route = { revision: "gemini-pilot-v1", projectNumber: number, projectRevision: evidence.revision };
+          repo.configureDailySubmissionLimit(policy.scopeId, 1);
+        }
         bindings.enable({ connectionId: id, scopeId: policy.scopeId, model, profile: item.profile, enabled: true,
-          riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION, ...(openrouter ? { route: item.route } : {}) });
+          riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION, ...(openrouter || gemini ? { route } : {}) });
         maxBodyBytes = Math.max(maxBodyBytes, item.profile.maxBodyBytes);
       }
       db.run(`INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy)
@@ -90,7 +103,7 @@ async function main() {
       if (!writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), strategy, allowColdStart,
         priorityOrder: ids, allowedModes: ["budget_manager"], allowMonetarySpend: true })) throw new Error("Routing consent unavailable");
       db.run("INSERT INTO kv(scope,key,value) VALUES (?,?,?)",
-        [profileScope, profileKey, JSON.stringify({ model, connectionIds: ids, maxBodyBytes, ...(openrouter ? { provider } : {}) })]);
+        [profileScope, profileKey, JSON.stringify({ model, connectionIds: ids, maxBodyBytes, ...(provider !== "openai" ? { provider } : {}) })]);
       console.log("Initialized private Budget Manager pilot. Connection IDs in priority order: " + ids.join(", "));
     } finally { db.close(); }
     return;
@@ -149,6 +162,25 @@ async function main() {
       db.close();
       return;
     }
+    if (command === "verify-gemini") {
+      if (provider !== "gemini" || !connectionIds.includes(argument)) throw new Error("Unknown Gemini pilot connection");
+      const { createGeminiProjectVerifier } = await import("../src/lib/gemini/projectVerifier.js");
+      const { privateGatewayFile } = await import("../src/lib/routing/protectedGatewayStore.js");
+      const binding = createBudgetExecutionBindings(db, { proofKey, provider }).resolve(argument, model, Date.now());
+      if (binding.reason) throw new Error("Gemini consent unavailable");
+      const verify = createGeminiProjectVerifier({
+        readToken: () => readFileSync(privateGatewayFile(resolve(root, "gemini-verifier-token")), "utf8").trim(),
+      });
+      const { apiKey } = JSON.parse(db.get("SELECT data FROM providerConnections WHERE id=?", [argument]).data);
+      const result = await verify({ apiKey, projectNumber: binding.route.projectNumber, model });
+      console.log(JSON.stringify(result.reason ? { state: "unverified", reason: result.reason } : {
+        state: "verified", keyType: result.keyType, billing: result.billing, model: result.model.id,
+        validUntil: result.validUntil, verifiedRemaining: result.verifiedRemaining,
+      }));
+      if (result.reason) process.exitCode = 1;
+      db.close();
+      return;
+    }
     if (command === "refresh") {
       if (provider !== "openrouter" || !validId(argument) || !connectionIds.includes(argument)) throw new Error("Unknown OpenRouter pilot connection");
       const { createOpenRouterResourceClient } = await import("../src/lib/openrouter/client.js");
@@ -166,6 +198,7 @@ async function main() {
       console.log("Live budget consent revoked. Existing commitments remain recorded.");
       return;
     }
+    if (provider === "gemini") throw new Error("Gemini execution requires the isolated Protected Gateway");
     const { createBudgetManagerExecution } = await import("../src/lib/routing/budgetManagerExecution.js");
     const { createGuardPilotListener } = await import("../src/lib/quota/guardPilotListener.js");
     const providerAdapter = provider === "openrouter"
