@@ -4,16 +4,17 @@ import { timingSafeEqual } from "node:crypto";
 import { hasProtectedOpenAiAuth } from "../quota/openAiProtectedRequest.js";
 import { createBudgetManagerExecution } from "./budgetManagerExecution.js";
 import { createSmartRouterExecution } from "./smartRouterExecution.js";
+import { createMultiProviderRouting } from "./multiProviderRouting.js";
 import { createUnifiedResourceRouting } from "./unifiedResourceRouting.js";
 import { isProtectedGatewayChat, protectedGatewayError, validProtectedGatewayKey } from "./protectedGatewayKey.js";
 import { gatewayCredentialSet, gatewayCredentialValues } from "./protectedGatewayStore.js";
 
 const DAY = 86_400_000;
 const refuse = protectedGatewayError;
-const MODES = new Set(["quota_guard", "budget_manager", "unified"]);
+const MODES = new Set(["quota_guard", "budget_manager", "unified", "multi_provider"]);
 
 export async function createProtectedGateway({ db, conventionalDb, mode, expectedKeyId, budgetProofKey,
-  now = Date.now, loopbackOrigin, timeoutMs, toolDiagnostics, verifyGeminiProject }) {
+  now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, toolDiagnostics, verifyGeminiProject }) {
   if (!MODES.has(mode)) throw new Error("Invalid protected gateway mode");
   const key = db.get("SELECT key FROM apiKeys WHERE id=?", [expectedKeyId])?.key;
   if (!validProtectedGatewayKey(key)) throw new Error("Provision a protected gateway local key");
@@ -21,14 +22,15 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
     throw new Error("Protected gateway has an unrecovered owner epoch");
   }
   const budgetMode = mode === "budget_manager";
-  const config = JSON.parse((budgetMode
+  const multiProvider = mode === "multi_provider";
+  const config = JSON.parse(((budgetMode || multiProvider)
     ? db.get("SELECT value FROM kv WHERE scope='budgetExecutionPilot' AND key='listener'")
     : db.get("SELECT value FROM kv WHERE scope='quotaGuardPilot' AND key='routerFleet'"))?.value ?? "null");
   if (!config || (mode === "unified") !== Array.isArray(config.budgetConnectionIds)) {
     throw new Error("Protected gateway mode does not match the provisioned inventory");
   }
   const provider = config.provider === undefined ? "openai" : config.provider;
-  if (provider !== "openai" && !(budgetMode && ["openrouter", "gemini"].includes(provider))) {
+  if (multiProvider ? provider !== "multiple" : provider !== "openai" && !(budgetMode && ["openrouter", "gemini"].includes(provider))) {
     throw new Error("Protected gateway provider does not match the provisioned mode");
   }
   if (provider === "gemini" && config.connectionIds?.length !== 1) throw new Error("Gemini requires one isolated connection");
@@ -46,7 +48,8 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
     ? createOpenRouterBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now, toolDiagnostics })
     : provider === "gemini" ? createGeminiBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
       verify: verifyGeminiProject, live: loopbackOrigin === undefined }) : undefined;
-  const executor = budgetMode ? createBudgetManagerExecution({ ...options, model: config.model, proofKey: budgetProofKey,
+  const executor = multiProvider ? createMultiProviderRouting({ ...options, config, proofKey: budgetProofKey,
+    verifyGeminiProject, loopbackOrigins }) : budgetMode ? createBudgetManagerExecution({ ...options, model: config.model, proofKey: budgetProofKey,
     connectionIds: config.connectionIds, providerAdapter }) : mode === "unified"
     ? createUnifiedResourceRouting({ ...options, model: config.profile.model, profile: config.profile, budgetProofKey, resealBeforeWindow: true,
       guardConnectionIds: config.connectionIds, budgetConnectionIds: config.budgetConnectionIds, allowBudgetTransition: config.allowBudgetTransition })

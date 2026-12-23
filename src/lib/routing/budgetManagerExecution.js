@@ -31,6 +31,7 @@ export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, i
     instrumentationVersion: live ? liveVersion : loopbackVersion,
     openedAt: now(), route: "chat_completions", transport: "http", operation: "chat", barrierCertified: true });
   return {
+    epochId,
     handle: (connectionId, ...args) => handlers.get(connectionId)(...args),
     isCurrent() {
       const epoch = registry.readCoverage(epochId);

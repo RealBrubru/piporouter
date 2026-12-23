@@ -9,6 +9,7 @@ import { BUDGET_EXECUTION_RISK_VERSION } from "@/lib/budget/budgetExecutionConst
 import { createBudgetExecutionBindings } from "@/lib/budget/budgetSimulationBindings.js";
 import { MIGRATIONS } from "@/lib/db/migrations/index.js";
 import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
+import { createOpenRouterEvidenceStore } from "@/lib/openrouter/budgetProvider.js";
 import { createGeminiBudgetProvider } from "@/lib/gemini/budgetProvider.js";
 import { createGeminiProjectVerifier, lookupGeminiKey } from "@/lib/gemini/projectVerifier.js";
 import { createGeminiProjectResources } from "@/lib/gemini/projectResources.js";
@@ -73,7 +74,7 @@ function verifier({ billingEnabled = false, billingAccountName, alias = parent, 
   });
 }
 
-async function start({ verify = verifier(), modelDeclaration = {}, period = 60000, allowColdStart = true, consent = true, limit = 2 } = {}) {
+async function start({ verify = verifier(), modelDeclaration = {}, period = 60000, allowColdStart = true, consent = true, limit = 2, provisionOnly = false } = {}) {
   const date = new Date(clock).toISOString();
   db.run("INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt) VALUES (?,'gemini','apikey',1,?,?,?)",
     [id, JSON.stringify({ apiKey }), date, date]);
@@ -93,6 +94,7 @@ async function start({ verify = verifier(), modelDeclaration = {}, period = 6000
   if (!consent) bindings.revoke(id, model);
   writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), priorityOrder: [id], strategy: "priority_order",
     allowColdStart, allowedModes: ["budget_manager"], allowMonetarySpend: true });
+  if (provisionOnly) return;
   gateway = await createProtectedGateway({ db, conventionalDb: conventional, mode: "budget_manager", expectedKeyId: "pilot",
     budgetProofKey: proofKey, now, verifyGeminiProject: verify, loopbackOrigin: "http://127.0.0.1:" + upstream.address().port });
 }
@@ -116,7 +118,12 @@ beforeEach(async () => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     sent.push({ path: request.url, headers: request.headers, body: JSON.parse(Buffer.concat(chunks)) });
-    res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(response));
+    if (status === 0) { res.destroy(); return; }
+    const message = request.url === "/api/v1/chat/completions" && response === good
+      ? { id: "gen-fixture-zero", model: openRouterModel, provider: "Fixture Provider",
+        choices: [{ finish_reason: "stop", message: { role: "assistant", content: "OK" } }],
+        usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7, is_byok: false, cost: 0 } } : response;
+    res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(message));
   });
   await listen(upstream);
 });
@@ -265,4 +272,160 @@ it("does not duplicate submissions under concurrency and keeps the live pilot cl
   expect(await live.read(req(), readSmartRouterPreferences(db), "pilot")).toEqual({
     snapshot: null, reason: "gemini_pilot_submission_used",
   });
+});
+
+const openRouterModel = "fixture/text:free";
+const openRouterId = "10000000-0000-4000-8000-000000000002";
+const openRouterScope = "openrouter-fixture";
+const logical = "piporouter/free-text";
+const mixedReq = values => req({ model: logical, ...values });
+
+async function mixed({ geminiFirst = false, verify, free = true, openRouterLimit = 2, shared = false,
+  evidence = "current", openRouterMaxOutput = 256 } = {}) {
+  await start({ provisionOnly: true, verify });
+  const approvedModel = openRouterModel;
+  const opening = new Date(now()).toISOString();
+  db.run("INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt) VALUES (?,'openrouter','apikey',1,?,?,?)",
+    [openRouterId, JSON.stringify({ apiKey: "fixture-openrouter-placeholder" }), opening, opening]);
+  const otherScope = shared ? scopeId : openRouterScope;
+  if (!shared) repo.savePolicy({ ...policy, scopeId: otherScope });
+  const tariff = { ...rates, input: free ? "0" : "1" };
+  repo.saveTariff({ scopeId: otherScope, provider: "openrouter", model: approvedModel, revision: "t1",
+    currency: "USD", priceKind: "standard", rates: tariff });
+  repo.configureDailySubmissionLimit(otherScope, openRouterLimit);
+  createBudgetExecutionBindings(db, { proofKey, now, provider: "openrouter" }).enable({
+    connectionId: openRouterId, scopeId: otherScope, model: approvedModel, enabled: true, riskAccepted: true,
+    acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION, profile: { inputPaddingPercent: 150, maxBodyBytes: 2048, maxCompletionTokens: 32 },
+    route: { endpoint: "fixture-provider/us", noByok: true, noPrivateRouting: true, revision: "r1" },
+  });
+  const ends = { observedAt: now() - (evidence === "expired" ? 60_000 : 0),
+    validUntil: now() + (evidence === "expired" ? 0 : 60_000) };
+  const key = { remaining: "0", evidence: ends };
+  const modelRow = { id: approvedModel, exactSelection: true, textOnly: true, contextLength: 8192,
+    parameters: ["max_tokens"], provenance: { scope: "credential_catalog", ...ends } };
+  const endpoint = { tag: "fixture-provider/us", providerName: "Fixture Provider", status: evidence === "unavailable" ? 1 : 0,
+    contextLength: 8192, maxInput: 8192, maxOutput: openRouterMaxOutput, parameters: ["max_tokens"],
+    pricing: { prompt: evidence === "changed" ? "0.000001" : "0", completion: "0", request: "0",
+      image: "0", input_cache_read: "0" }, provenance: { scope: approvedModel, ...ends } };
+  await createOpenRouterEvidenceStore(db, { proofKey }).refresh(openRouterId, approvedModel, { async inspect() {
+    return { key, model: modelRow, endpoints: [endpoint] };
+  } }, "fixture-openrouter-placeholder");
+  db.run("UPDATE apiKeys SET accessAllow=?,connectionPolicy=? WHERE id='pilot'",
+    [JSON.stringify([logical, "gemini/" + model, "openrouter/" + approvedModel]),
+      JSON.stringify({ mode: "restricted", connectionIds: [id, openRouterId] })]);
+  db.run("UPDATE kv SET value=? WHERE scope='budgetExecutionPilot' AND key='listener'",
+    [JSON.stringify({ provider: "multiple", logicalModel: logical, routes: [
+      { provider: "gemini", model, connectionId: id }, { provider: "openrouter", model: approvedModel, connectionId: openRouterId },
+    ] })]);
+  writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), priorityOrder: geminiFirst ? [id,openRouterId] : [openRouterId,id] });
+  const origin = "http://127.0.0.1:" + upstream.address().port;
+  gateway = await createProtectedGateway({ db, conventionalDb: conventional, mode: "multi_provider", expectedKeyId: "pilot",
+    budgetProofKey: proofKey, now, verifyGeminiProject: verify ?? verifier(), loopbackOrigins: { gemini: origin, openrouter: origin } });
+}
+
+it.each([false, true])("selects the configured provider for the logical model (Gemini first: %s)", async geminiFirst => {
+  await mixed({ geminiFirst });
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  expect(sent).toHaveLength(1);
+  expect(db.get("SELECT requestedModel FROM inferenceRequests").requestedModel).toBe(logical);
+  expect(db.get("SELECT provider,scopeId,state,measured FROM budgetCommitments")).toEqual({
+    provider: geminiFirst ? "gemini" : "openrouter", scopeId: geminiFirst ? scopeId : openRouterScope, state: "measured", measured: "0",
+  });
+  const diagnostic = JSON.parse(db.get("SELECT value FROM kv WHERE scope='multiProviderDiagnostics'").value);
+  expect(diagnostic.considered.filter(item => item.eligible)).toHaveLength(2);
+  expect(diagnostic.selected).toBe(geminiFirst ? "gemini" : "openrouter");
+});
+
+it.each(["unavailable", "changed", "expired", "incompatible"])("excludes OpenRouter before dispatch when %s", async evidence => {
+  await mixed({ evidence, openRouterMaxOutput: evidence === "incompatible" ? 16 : 256 });
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].path).toContain(":generateContent");
+});
+
+it("excludes Gemini when billing changes and preserves an explicitly requested Gemini model", async () => {
+  await mixed({ geminiFirst: true, verify: verifier({ billingEnabled: true }) });
+  expect((await gateway.handle(mixedReq({ model: "gemini/" + model }))).status).toBe(403);
+  expect(sent).toHaveLength(0);
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].path).toBe("/api/v1/chat/completions");
+});
+
+it("uses the Gemini lifetime cap and the independent OpenRouter daily cap", async () => {
+  await mixed({ openRouterLimit: 1, geminiFirst: true });
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(sent).toHaveLength(2);
+  expect(db.all("SELECT scopeId,state FROM budgetCommitments ORDER BY scopeId")).toEqual([
+    { scopeId, state: "measured" }, { scopeId: openRouterScope, state: "measured" },
+  ]);
+});
+
+it("refuses a common budget scope", async () => {
+  await mixed({ shared: true });
+  expect(await (await gateway.handle(mixedReq())).json()).toEqual({ error: { code: "multi_provider_shared_scope" } });
+  expect(sent).toHaveLength(0);
+});
+
+it("does not fall back to an approved positive tariff", async () => {
+  await mixed({ free: false, verify: verifier({ billingEnabled: true }) });
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(sent).toHaveLength(0);
+});
+
+it("does not switch providers after receiving an upstream error", async () => {
+  await mixed({ geminiFirst: true });
+  status = 429;
+  response = { error: { message: "fixture" } };
+  expect((await gateway.handle(mixedReq())).status).toBe(429);
+  expect(sent).toHaveLength(1);
+  expect(db.get("SELECT state FROM budgetCommitments").state).toBe("dispatch_possible");
+});
+
+it("only switches after a durable no-send event and release", async () => {
+  await mixed({ geminiFirst: true });
+  const run = db.run.bind(db);
+  db.run = (sql, params) => {
+    const result = run(sql, params);
+    if (sql.includes("INSERT INTO budgetCommitments") && params[5] === "gemini") {
+      run("UPDATE providerConnections SET data=? WHERE id=?", [JSON.stringify({ apiKey: "fixture-rotated-placeholder" }), id]);
+    }
+    return result;
+  };
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].path).toBe("/api/v1/chat/completions");
+  expect(db.all("SELECT provider,state FROM budgetCommitments ORDER BY provider")).toEqual([
+    { provider: "gemini", state: "released" }, { provider: "openrouter", state: "measured" },
+  ]);
+  const before = db.get("SELECT requestId,id FROM inferenceAttempts WHERE provider='gemini'");
+  expect(db.get("SELECT requestId,previousAttemptId FROM inferenceAttempts WHERE provider='openrouter'"))
+    .toEqual({ requestId: before.requestId, previousAttemptId: before.id });
+});
+
+
+it("excludes a Gemini connection with observed unavailability", async () => {
+  await mixed({ geminiFirst: true });
+  const first = db.get("SELECT data FROM providerConnections WHERE id=?", [id]);
+  db.run("UPDATE providerConnections SET data=? WHERE id=?", [JSON.stringify({ ...JSON.parse(first.data), testStatus: "unavailable" }), id]);
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].path).toBe("/api/v1/chat/completions");
+});
+
+it("blocks both estimated paths under a strict zero-additional-charge policy", async () => {
+  await mixed();
+  writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), zeroAdditionalChargesRequired: true, allowMonetarySpend: false });
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(sent).toHaveLength(0);
+});
+
+it("stops after a lost response even when the alternate is eligible", async () => {
+  await mixed();
+  status = 0;
+  expect((await gateway.handle(mixedReq())).status).toBe(502);
+  expect(sent).toHaveLength(1);
+  expect(db.get("SELECT state FROM budgetCommitments").state).toBe("dispatch_possible");
 });

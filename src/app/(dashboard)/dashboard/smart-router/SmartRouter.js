@@ -611,6 +611,18 @@ export default function SmartRouter() {
       <Simulation keys={index.keys} run={submit} dirty={dirty} busy={busy} />
     </div>}
     {result && <Decision result={result} name={name} locale={locale} />}
+    {index?.multiProvider && <Card className="p-4">
+      <details>
+        <summary className="cursor-pointer font-semibold">{t("Latest multi-provider plan")}</summary>
+        <ul className="mt-3 space-y-2 text-sm">
+          {index.multiProvider.considered.map(item => <li key={item.provider}>
+            <span className="font-medium">{item.provider}/{item.model}</span>{" · "}
+            {t(index.multiProvider.selected === item.provider ? "Selected for admission" : item.eligible ? "Eligible" : "Refused")}
+            {item.reasons.length > 0 && <span className="block break-words text-muted-foreground">{item.reasons.join(", ")}</span>}
+          </li>)}
+        </ul>
+      </details>
+    </Card>}
     {index && <GeminiResources connections={index.geminiConnections ?? []} runtimeEnabled={index.geminiDiscoveryEnabled} api={api} locale={locale} />}
     {index && <FreeDiscovery connections={index.openRouterConnections ?? []} protectedEvidence={index.protectedFreeDiscovery}
       runtimeEnabled={index.openRouterDiscoveryEnabled} locale={locale} />}

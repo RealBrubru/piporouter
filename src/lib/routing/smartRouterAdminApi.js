@@ -1,6 +1,7 @@
 import { budgetSimulationVerificationKey, getDashboardAuthSession } from "../auth/dashboardSession.js";
 import { getAdapter } from "../db/driver.js";
 import { createSmartRouterSnapshotAdapter } from "./smartRouterSnapshot.js";
+import { inspectMultiProviderDiagnostics } from "./multiProviderDiagnostics.js";
 import { planSmartRoute } from "./smartRouter.js";
 import { readOpenRouterFreeAdmin } from "../openrouter/freeDiscoveryAdmin.js";
 import { inspectProtectedFreeDiscovery } from "../openrouter/protectedFreeInspection.js";
@@ -130,7 +131,8 @@ async function simulate(db, input, now, proofKey) {
 export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSession, read = getAdapter,
   verificationKey = budgetSimulationVerificationKey, now = Date.now, readProtectedFree = inspectProtectedFreeDiscovery,
   discoveryEnabled = openRouterDiscoveryEnabled, refreshLifecycle = refreshOpenRouterLifecycle,
-  geminiEnabled = geminiDiscoveryEnabled, refreshGemini = refreshGeminiLifecycle } = {}) {
+  geminiEnabled = geminiDiscoveryEnabled, refreshGemini = refreshGeminiLifecycle,
+  readMultiProvider = inspectMultiProviderDiagnostics } = {}) {
   return async request => {
     try {
       const session = await resolveSession(request.cookies?.get("auth_token")?.value);
@@ -141,8 +143,10 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         let protectedFreeDiscovery;
         try { protectedFreeDiscovery = readProtectedFree(now); }
         catch { protectedFreeDiscovery = null; }
+        let multiProvider;
+        try { multiProvider = readMultiProvider(); } catch { multiProvider = null; }
         return (db.readTransaction ?? db.transaction).call(db, () =>
-          reply({ ...options(db), preferences: readSmartRouterPreferences(db), protectedFreeDiscovery,
+          reply({ ...options(db), preferences: readSmartRouterPreferences(db), protectedFreeDiscovery, multiProvider,
             openRouterDiscoveryEnabled: discoveryEnabled(), geminiDiscoveryEnabled: geminiEnabled() }));
       }
       if (request.method !== "POST" || !sameOrigin(request)) return reply({ code: "invalid_router_origin" }, 403);
