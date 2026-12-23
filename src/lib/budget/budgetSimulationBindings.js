@@ -86,15 +86,21 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
       requireValue(exactOpenRouterModel(model) && exactOpenRouterEndpoint(route.endpoint) && route.noByok === true &&
         route.noPrivateRouting === true && typeof route.revision === "string" && LABEL.test(route.revision), "openrouter_route_unapproved");
     } else if (gemini) {
-      fields(route, ["projectNumber", "projectRevision", "revision"]);
+      fields(route, ["projectNumber", "projectRevision", "revision", "conversation", "toolCalling", "thinkingLevels"]);
       requireValue(isGeminiModel(model) && /^[1-9]\d{0,19}$/.test(route.projectNumber ?? "") &&
         typeof route.projectNumber === "string" && typeof route.projectRevision === "string" && LABEL.test(route.projectRevision) &&
-        typeof route.revision === "string" && LABEL.test(route.revision), "gemini_route_unapproved");
+        typeof route.revision === "string" && LABEL.test(route.revision) &&
+        (route.conversation === undefined || route.conversation === true) &&
+        (route.toolCalling === undefined || (route.conversation === true && typeof route.toolCalling === "boolean")) &&
+        (route.thinkingLevels === undefined || (route.conversation === true && Array.isArray(route.thinkingLevels) &&
+          route.thinkingLevels.length > 0 && route.thinkingLevels.length <= 4 &&
+          new Set(route.thinkingLevels).size === route.thinkingLevels.length &&
+          route.thinkingLevels.every(level => ["minimal", "low", "medium", "high"].includes(level)))), "gemini_route_unapproved");
     } else textId(model, LABEL);
     fields(profile, ["inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens"]);
     const estimateProfile = { ...profile, model };
     requireValue(isOpenAiGuardProfile(openrouter ? { ...estimateProfile, model: "text-model" } : estimateProfile,
-      openrouter ? { maxOutputTokens: 1024 } : undefined), "invalid_budget_estimator");
+      openrouter || (gemini && route.conversation === true) ? { maxOutputTokens: 1024 } : undefined), "invalid_budget_estimator");
     const apiKey = credential(connectionId);
     const policy = decodePolicy(scopeId);
     const tariff = readTariff(scopeId, model);

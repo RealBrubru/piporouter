@@ -7,6 +7,7 @@ import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { createBudgetReservationRepository } from "../db/repos/budgetReservationRepo.js";
 import { GEMINI_MODELS_URL, isGeminiModel } from "../modelCatalog/geminiCatalog.js";
 import { hasProtectedOpenAiAuth, isDirectOpenAiConnection, validTextRequest } from "../quota/openAiProtectedRequest.js";
+import { createGeminiConversation } from "./conversation.js";
 import { createGeminiProjectResources } from "./projectResources.js";
 
 const zero = value => decimalBudgetRate(value) === 0n;
@@ -15,12 +16,12 @@ const ends = { STOP: "stop", MAX_TOKENS: "length", SAFETY: "content_filter" };
 const deny = reason => ({ snapshot: null, reason });
 
 function normalizedUsage(raw) {
-  if (!raw || (raw.toolUsePromptTokenCount ?? 0) !== 0 || (raw.cachedContentTokenCount ?? 0) !== 0) return null;
+  if (!raw || (raw.cachedContentTokenCount ?? 0) !== 0) return null;
   const { promptTokenCount: input, candidatesTokenCount: visible, totalTokenCount: total } = raw;
   const thoughts = raw.thoughtsTokenCount ?? 0;
-  if (![input, visible, thoughts, total].every(integer) || !Number.isSafeInteger(input + visible + thoughts) ||
-      input + visible + thoughts !== total) return null;
-  return { prompt_tokens: input, completion_tokens: visible + thoughts, total_tokens: total,
+  const toolPrompt = raw.toolUsePromptTokenCount ?? 0;
+  if (![input, visible, thoughts, toolPrompt, total].every(integer) || input + toolPrompt + visible + thoughts !== total) return null;
+  return { prompt_tokens: input + toolPrompt, completion_tokens: visible + thoughts, total_tokens: total,
     prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: thoughts } };
 }
 
@@ -38,7 +39,7 @@ function normalizeCompletion(raw) {
 }
 
 /** First protected Gemini profile: one explicit connection in an isolated store. */
-export function createGeminiBudgetProvider({ db, model, proofKey, verify, scopedConnectionId, live = true, now = Date.now }) {
+export function createGeminiBudgetProvider({ db, model, proofKey, verify, scopedConnectionId, conversation = false, live = true, now = Date.now }) {
   if (!isGeminiModel(model) || typeof verify !== "function") throw new Error("Gemini project verification is required");
   const canonical = "gemini/" + model;
   const resources = createGeminiProjectResources(db, { proofKey, now });
@@ -46,12 +47,22 @@ export function createGeminiBudgetProvider({ db, model, proofKey, verify, scoped
   const repo = createBudgetReservationRepository(db, { now });
   const observations = new Map();
   const readConnection = id => db.get("SELECT data FROM providerConnections WHERE id=? AND provider='gemini' AND authType='apikey' AND isActive=1", [id]);
-  const validRequest = input => validTextRequest(input, canonical) && input.messages.length === 1 &&
+  if (conversation && !scopedConnectionId) throw new Error("A conversation requires an explicitly provisioned connection");
+  const codec = conversation ? createGeminiConversation({ proofKey, connectionId: scopedConnectionId, canonical }) : null;
+  const bindingFor = id => bindings.resolve(id, model, now());
+  const pilotRequest = input => validTextRequest(input, canonical) && input.messages.length === 1 &&
     input.messages[0].role === "user" && input.messages[0].content.trim().length > 0 && input.max_completion_tokens <= 32;
-  const prepare = input => validRequest(input) ? {
+  const prepare = (input, id = scopedConnectionId) => {
+    if (codec) {
+      const binding = bindingFor(id);
+      return binding.route?.conversation === true ? codec.prepare(input, binding.route, binding.revision) : null;
+    }
+    return pilotRequest(input) ? {
     contents: [{ role: "user", parts: [{ text: input.messages[0].content }] }],
     generationConfig: { maxOutputTokens: input.max_completion_tokens, candidateCount: 1 },
-  } : null;
+    } : null;
+  };
+  const validRequest = input => codec ? Boolean(prepare(input)) : pilotRequest(input);
 
   function authorization(id, binding) {
     if (binding.reason) return binding;
@@ -68,9 +79,19 @@ export function createGeminiBudgetProvider({ db, model, proofKey, verify, scoped
     }
     if (Object.values(resource.quotas.projectLimits ?? {}).includes(0) ||
         resource.quotas.diagnostic === "reported_daily_usage_reaches_declared_limit") return { reason: "gemini_quota_exhausted" };
+    if (codec) {
+      if (binding.route.conversation !== true) return { reason: "gemini_conversation_unapproved" };
+      const cap = JSON.parse(db.get("SELECT value FROM kv WHERE scope='budgetDailySubmissionLimits' AND key=?", [binding.scopeId])?.value ?? "null");
+      if (!integer(cap) || cap < 1) return { reason: "gemini_submission_limit_required" };
+      if (db.get("SELECT 1 FROM budgetCommitments WHERE provider='gemini' AND scopeId=? AND state='dispatch_possible' LIMIT 1",
+        [binding.scopeId])) return { reason: "gemini_commitment_unresolved" };
+      const cooldown = Number(db.get("SELECT value FROM kv WHERE scope='geminiProtectedCooldown' AND key=?",
+        [binding.route.projectNumber + "/" + model])?.value ?? 0);
+      if (!integer(cooldown) || cooldown > now()) return { reason: "gemini_provider_cooldown" };
+    }
     // The live pilot authorizes one possible send for the entire dedicated
     // store. The revalidation runs again in the existing atomic barrier.
-    if (live && db.get("SELECT 1 FROM inferenceAttempts WHERE provider='gemini' AND dispatchAt IS NOT NULL LIMIT 1")) {
+    if (!codec && live && db.get("SELECT 1 FROM inferenceAttempts WHERE provider='gemini' AND dispatchAt IS NOT NULL LIMIT 1")) {
       return { reason: "gemini_pilot_submission_used" };
     }
     return { resource };
@@ -114,12 +135,13 @@ export function createGeminiBudgetProvider({ db, model, proofKey, verify, scoped
       return deny("gemini_financial_policy_denied");
     }
     if (!routing.allowColdStart) return deny("gemini_quota_availability_unknown");
-    if (!request.body || Number(request.headers.get("content-length")) > 8192) return deny("unsupported_direct_request");
+    const limit = codec ? 65536 : 8192;
+    if (!request.body || Number(request.headers.get("content-length")) > limit) return deny("unsupported_direct_request");
     const parts = [];
     let bytes = 0;
     for await (const part of request.body) {
       bytes += part.byteLength;
-      if (bytes > 8192) return deny("unsupported_direct_request");
+      if (bytes > limit) return deny("unsupported_direct_request");
       parts.push(part);
     }
     let wire;
@@ -167,12 +189,38 @@ export function createGeminiBudgetProvider({ db, model, proofKey, verify, scoped
 
   return { id: "gemini", url: GEMINI_MODELS_URL + "/" + model + ":generateContent", authHeader: "x-goog-api-key",
     read, validateRequest: validRequest, prepare, estimate, jsonReceipt: () => null,
-    parse: value => normalizeCompletion(JSON.parse(value)),
+    parse(value, proof, attemptId) {
+      const raw = JSON.parse(value);
+      const json = normalizeCompletion(raw);
+      if (codec) json.choices = codec.choices(raw, proof?.bindingRevision, attemptId);
+      return json;
+    },
     completeUsage: json => Boolean(json.usage && json.choices.length === 1),
-    validateCompletion: json => json.model === model && json.choices.length === 1,
-    clientResponse: (response, json, attemptId) => response.status === 200
+    validateCompletion(json, wire) {
+      if (json.model !== model || json.choices.length !== 1) return false;
+      if (!codec) return true;
+      const name = json.choices[0].message.tool_calls?.[0].function.name;
+      const config = wire.toolConfig?.functionCallingConfig;
+      if (!name) return config?.mode !== "ANY" || json.choices[0].finish_reason !== "stop";
+      return config?.mode !== "NONE" && wire.tools?.[0].functionDeclarations.some(fn => fn.name === name) &&
+        (!config?.allowedFunctionNames || config.allowedFunctionNames.includes(name));
+    },
+    clientResponse(response, json, attemptId) {
+      if (codec && response.status === 429) {
+        const binding = bindingFor(scopedConnectionId);
+        if (binding.route) {
+          const value = response.headers.get("retry-after") ?? "";
+          const delay = /^\d{1,8}$/.test(value) ? Number(value) * 1000 : Date.parse(value) - now();
+          const until = now() + (Number.isFinite(delay) ? Math.max(1000, Math.min(delay, 86400000)) : 60000);
+          db.run(`INSERT INTO kv(scope,key,value) VALUES ('geminiProtectedCooldown',?,?)
+            ON CONFLICT(scope,key) DO UPDATE SET value=CAST(MAX(CAST(value AS INTEGER),CAST(excluded.value AS INTEGER)) AS TEXT)`,
+          [binding.route.projectNumber + "/" + model, String(until)]);
+        }
+      }
+      return response.status === 200
       ? Response.json({ object: "chat.completion", id: attemptId, model: json.model, choices: json.choices, ...(json.usage && { usage: json.usage }) })
       : Response.json({ error: { code: response.status === 429 ? "gemini_provider_rate_limited" : "gemini_provider_error" } },
-        { status: response.status >= 400 ? response.status : 502 }),
+        { status: response.status >= 400 ? response.status : 502 });
+    },
   };
 }

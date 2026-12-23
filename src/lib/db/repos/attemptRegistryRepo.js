@@ -342,7 +342,7 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
     const details = { state: input.state, outcome: input.outcome };
     if (input.noSendEvidence) details.noSendEvidence = input.noSendEvidence;
     if (input.finishReason !== undefined) {
-      requireValue(input.state === "closed" && input.outcome === "completed" && getAttempt(input.attemptId)?.provider === "openrouter" &&
+      requireValue(input.state === "closed" && input.outcome === "completed" && ["openrouter", "gemini"].includes(getAttempt(input.attemptId)?.provider) &&
         ["stop", "length", "tool_calls", "content_filter"].includes(input.finishReason));
       details.finishReason = input.finishReason;
     }
