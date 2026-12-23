@@ -34,11 +34,11 @@ AI resources are spread across providers, subscriptions, credits, and quotas. It
 
 ## Quick start on Linux AMD64 or ARM64
 
-Docker Compose is the default. The optional [Native Linux 0.1.0-preview.4 installer](NATIVE-LINUX.md) runs directly under systemd.
+Docker Compose is the default. The optional [Native Linux 0.1.0-preview.5 installer](NATIVE-LINUX.md) runs directly under systemd.
 
 Install Git, Docker Engine with local socket access, Buildx, Compose v2, a POSIX shell, curl and standard Linux utilities including `ss`.
 
-> The default Quick Install selects Docker Compose `0.1.0-preview.4`. The Docker build and install passed on native Linux AMD64 and ARM64 runners.
+> The default Quick Install selects Docker Compose `0.1.0-preview.5`. The Docker build and install passed on native Linux AMD64 and ARM64 runners.
 
 ### Quick Install
 
@@ -46,7 +46,7 @@ Install Git, Docker Engine with local socket access, Buildx, Compose v2, a POSIX
 curl -fsSL https://piporouter.com/install.sh | sh
 ```
 
-**Native Linux · 0.1.0-preview.4**
+**Native Linux · 0.1.0-preview.5**
 
 ```sh
 curl -fsSL https://piporouter.com/install.sh | sh -s -- --native
@@ -56,21 +56,21 @@ Quick Install runs the dispatcher received from the project domain. The dispatch
 
 ### Verified Install
 
-Use the [verified download and manual installation instructions](DOCKER.md#verified-install). To install from a checkout containing the reviewed preview.4 installer, run:
+Use the [verified download and manual installation instructions](DOCKER.md#verified-install). To install from a checkout containing the reviewed preview.5 installer, run:
 
 ```sh
-echo 'd512f96a89f6a5af519f5eae3793a73e055f793a841fff1237cdd5afe3d635d6  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
+echo '5ed6cc9190653b5a2fa3866e0c48d884016c7728b79778d3f55e67e3ce94ec5e  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
 ```
 
 Open `http://127.0.0.1:20128`. Read `INITIAL_PASSWORD` privately in `~/.local/share/piporouter-preview/runtime.env`. The installer generates separate login and session secrets. SQLite persists in the project volume. Request content logging starts disabled. Use the installation's `manage` script with `ps`, `stop`, `start` or `restart`. See the [Docker guide](DOCKER.md) for verified download, custom port, backup, manual updates and rollback.
 
 ## Integrated preview
 
-Docker and Native Linux use the same reviewed application. This release includes the community provider images, Model Catalog & Pricing, Resource Economics, Smart Router, Quota Guard and Budget Manager. The separate Quota Guard, Smart Router and Budget Manager pilots recorded limited real OpenAI requests. Protected Gateway remains experimental, disabled by default and validated at the gateway with loopback. The financial ledgers enforce local commitments against their configured terms. Final provider billing can differ. See the [operational scope](docs/fork/PROTECTED-GATEWAY.md) and [pilot evidence](docs/fork/PROTECTED-EXECUTION-PILOTS.md).
+Docker and Native Linux install the same reviewed application. Preview.5 adds OpenRouter resource discovery and model lifecycle tracking, protected SSE text streaming and JSON tool calling, response receipts and reconciliation, and local submission and output limits. Hermes has been validated on an isolated real route. Its dedicated read-only Budgets view shows protected operations and evidence. Protected execution remains experimental and disabled by default. Operational provisioning uses the CLI. SSE tool calling is pending. Route availability and final provider billing can vary. See the [release notes](docs/fork/RELEASE-PREVIEW-5.md), [gateway contract](docs/fork/PROTECTED-GATEWAY.md) and [Hermes guide](docs/fork/HERMES-DOGFOODING.md).
 
 ## Security and contributions
 
-The preview version is **0.1.0-preview.4**. Administrative views require login. The Attempt Registry records operational metadata and has partial coverage. Provider records may arrive late. Automatic updates and the inherited Cloudflare Tunnel are disabled. See the [roadmap](docs/fork/ROADMAP.md).
+The preview version is **0.1.0-preview.5**. Administrative views require login. The Attempt Registry records operational metadata and has partial coverage. Provider records may arrive late. Automatic updates and the inherited Cloudflare Tunnel are disabled. See the [roadmap](docs/fork/ROADMAP.md).
 
 Report ordinary issues with a commit SHA, platform and synthetic reproduction. For a security issue, use GitHub's private **Report a vulnerability** when available, or ask the maintainer for a private contact without disclosing details. Keep secrets, private data and operational logs out of issues and contributions. See the [contributor guide](docs/fork/README.md).
 

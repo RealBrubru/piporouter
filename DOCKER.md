@@ -1,14 +1,14 @@
 # Install the PipoRouter Developer Preview with Docker
 
-Docker Compose is the default. The [Native Linux 0.1.0-preview.4 installer](NATIVE-LINUX.md) runs the standalone service under systemd on a compatible Debian or Ubuntu host.
+Docker Compose is the default. The [Native Linux 0.1.0-preview.5 installer](NATIVE-LINUX.md) runs the standalone service under systemd on a compatible Debian or Ubuntu host.
 
-The preview.4 installer builds locally on Linux AMD64 or ARM64 from a verified Git commit. Use Docker Engine with Buildx and the Compose v2 plugin. The host needs Git, a POSIX shell, and standard file utilities. Node.js, npm and the compiler run inside the build image.
+The preview.5 installer builds locally on Linux AMD64 or ARM64 from a verified Git commit. Use Docker Engine with Buildx and the Compose v2 plugin. The host needs Git, a POSIX shell, and standard file utilities. Node.js, npm and the compiler run inside the build image.
 
 ## Install
 
-The public Quick Install serves the Docker Compose installer for `0.1.0-preview.4`. The Docker build and install passed on native Linux AMD64 and ARM64 runners.
+The public Quick Install serves the Docker Compose installer for `0.1.0-preview.5`. The Docker build and install passed on native Linux AMD64 and ARM64 runners.
 
-The versioned installer builds the same application checkpoint as Native Linux, `1be21bc31fbf6511404b44283e24310e45dcc7e2`. The installer and its SHA-256 are published separately from the application checkpoint.
+The versioned installer builds the same application checkpoint as Native Linux, `52579e672d15ee22c57e944d13c53f06fba11ff1`. The installer and its SHA-256 are published separately from the application checkpoint.
 
 ### Quick Install
 
@@ -23,7 +23,7 @@ Quick Install runs the dispatcher received from the project domain. The dispatch
 The command below downloads the immutable installer revision and runs it only after the SHA-256 check succeeds.
 
 ```sh
-(d=$(mktemp -d) && cd "$d" && curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.4/install.sh -o install.sh && echo 'd512f96a89f6a5af519f5eae3793a73e055f793a841fff1237cdd5afe3d635d6  install.sh' | sha256sum -c - && sh install.sh)
+(d=$(mktemp -d) && cd "$d" && curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.5/install.sh -o install.sh && echo '5ed6cc9190653b5a2fa3866e0c48d884016c7728b79778d3f55e67e3ce94ec5e  install.sh' | sha256sum -c - && sh install.sh)
 ```
 
 ### Manual installation
@@ -31,8 +31,8 @@ The command below downloads the immutable installer revision and runs it only af
 Use a fresh directory to download, verify and inspect the same immutable installer before execution. The commands are intended to be run in order.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.4/install.sh -o install.sh
-echo 'd512f96a89f6a5af519f5eae3793a73e055f793a841fff1237cdd5afe3d635d6  install.sh' | sha256sum -c - || exit 1
+curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.5/install.sh -o install.sh
+echo '5ed6cc9190653b5a2fa3866e0c48d884016c7728b79778d3f55e67e3ce94ec5e  install.sh' | sha256sum -c - || exit 1
 less install.sh
 sh install.sh
 ```

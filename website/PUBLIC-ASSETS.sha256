@@ -1,7 +1,7 @@
-b9fb85f3058dd80ae158f771eaef1122ffe699d4d30c0676e96887fef52caf4a  index.html
-a8069948770568a13b5fc02f24655d05c701acfca1619afd066f9b1b305d1e18  install.sh
+836002b581c22edc5e32f21ad75e3add31bc6c0434f511ad6763e20766f00ced  index.html
+ad71e791ed28723c386dd9ef926fa4aaa06c09e3137a69e5b97dd868548dc92e  install.sh
 8f4291a39c56cd00d0bbc6b8a441901c959ff802baabaffca51861e02c70cbcf  mark.svg
-020726716fd70f1ca58c51b942505138ab2ecb8d3e83a4509c895ed8043ab075  pt-br/index.html
+426062eda7293c8dc65084cdfa3cac077fe8c9f4667415a14f0011a66adcabd9  pt-br/index.html
 9f06009e19b3c20df4e6746bf0bf167d5bb73213f65c515589c5fe9ec90d2680  releases/0.1.0-preview.1/install.sh
 ea37b1260a6c49b81c1cd61c753a551b74559bb3e2ae491912a6e2e350d3d0d2  releases/0.1.0-preview.1/install.sh.sha256
 6bc292b7ee69ecdb99ea3b39e28bc25ac7cd102c7f25f48cb6789274d4166502  releases/0.1.0-preview.2/install.sh
@@ -12,4 +12,8 @@ e0d93325ff21e4928796657ffb3add24417b6fdd2f649aea3830fa52be36bccf  releases/0.1.0
 352965fd4c289e35da4f09375c50f49d225e70d3b76f8e0c7bd182201272e02c  releases/0.1.0-preview.4/install-native.sh.sha256
 d512f96a89f6a5af519f5eae3793a73e055f793a841fff1237cdd5afe3d635d6  releases/0.1.0-preview.4/install.sh
 acc2f6269a5e3c1aec65ebd627dd1abd03c015300f3c2d7fb000a8de45d17ecd  releases/0.1.0-preview.4/install.sh.sha256
+abfa7df974313f8c17113b512ebb5e3675168307d03fa5fdb37e0e8f681ef752  releases/0.1.0-preview.5/install-native.sh
+de9c801ba6eaeeffeee4ea33f605fb5d7c6211a8078b792f8e536216e06c1aab  releases/0.1.0-preview.5/install-native.sh.sha256
+5ed6cc9190653b5a2fa3866e0c48d884016c7728b79778d3f55e67e3ce94ec5e  releases/0.1.0-preview.5/install.sh
+76f9229be90e2e4daddf1ab1aa17bb1bb255d6871bebd47f31e0387acfee2e68  releases/0.1.0-preview.5/install.sh.sha256
 ac60bb729e8db9f80efecc6b53357edccdb9dc0cfe1e2ae01ef134f7d82b7087  styles.css

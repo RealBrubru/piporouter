@@ -25,7 +25,7 @@
   <main class="shell" id="main">
     <section class="hero">
       <div>
-        <p class="edition">Developer Preview <span>0.1.0-preview.4 · Docker + Native Linux</span></p>
+        <p class="edition">Developer Preview <span>0.1.0-preview.5 · Docker + Native Linux</span></p>
         <h1>Open Source AI<br>Infrastructure<span>.</span></h1>
         <p class="slogan">Your AI. Your resources. Your rules.</p>
         <p class="lead">Run an AI gateway on your own infrastructure. Start with direct OpenAI access, inspect usage and quotas, and explore budget and routing policies locally.</p>
@@ -57,36 +57,36 @@
       <p class="lead">Both options listen on loopback by default.</p>
       <div class="install-panel" id="install-docker">
         <p>Docker and Native Linux use the same application checkpoint. Protected Gateway remains experimental and disabled by default. Quota Guard and Budget Manager control local commitments. Final billing may differ.</p>
-        <h3>Docker Compose · 0.1.0-preview.4</h3>
+        <h3>Docker Compose · 0.1.0-preview.5</h3>
         <p>Requires Git, Docker Engine, Buildx and Compose v2.</p>
         <pre tabindex="0"><code>curl -fsSL https://piporouter.com/install.sh | sh</code></pre>
         <p>Quick Install runs the dispatcher received from the project domain. The dispatcher downloads the complete versioned installer and checks its pinned SHA-256 before execution. Verified Install uses a checksum obtained independently from the reviewed documentation and lets you inspect the installer before running it.</p>
         <details>
           <summary>Verified Install</summary>
           <pre tabindex="0"><code>(d=$(mktemp -d) &amp;&amp; cd &quot;$d&quot; &amp;&amp;
-  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.4/install.sh -o install.sh &amp;&amp;
-  printf &#x27;%s  install.sh\n&#x27; &#x27;d512f96a89f6a5af519f5eae3793a73e055f793a841fff1237cdd5afe3d635d6&#x27; | sha256sum -c - &amp;&amp;
+  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.5/install.sh -o install.sh &amp;&amp;
+  printf &#x27;%s  install.sh\n&#x27; &#x27;5ed6cc9190653b5a2fa3866e0c48d884016c7728b79778d3f55e67e3ce94ec5e&#x27; | sha256sum -c - &amp;&amp;
   sh install.sh)</code></pre>
         </details>
         <details>
           <summary>Manual installation</summary>
           <pre tabindex="0"><code>mkdir piporouter-install-review &amp;&amp;
 cd piporouter-install-review &amp;&amp;
-curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.4/install.sh &amp;&amp;
-curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.4/install.sh.sha256 &amp;&amp;
+curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.5/install.sh &amp;&amp;
+curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.5/install.sh.sha256 &amp;&amp;
 sha256sum -c install.sh.sha256</code></pre>
           <p>After verifying the checksum, inspect the script, then run it when ready.</p>
           <pre tabindex="0"><code>less install.sh
 sh install.sh</code></pre>
         </details>
         <div class="downloads">
-          <a href="/releases/0.1.0-preview.4/install.sh">Versioned installer</a>
-          <a href="/releases/0.1.0-preview.4/install.sh.sha256">SHA-256 file</a>
+          <a href="/releases/0.1.0-preview.5/install.sh">Versioned installer</a>
+          <a href="/releases/0.1.0-preview.5/install.sh.sha256">SHA-256 file</a>
           <a href="https://github.com/RealBrubru/piporouter/blob/master/DOCKER.md">Docker installation guide</a>
         </div>
       </div>
       <div class="install-panel" id="install-native">
-        <h3>Native Linux · 0.1.0-preview.4</h3>
+        <h3>Native Linux · 0.1.0-preview.5</h3>
         <p>Native Linux requires systemd, Git and a build toolchain. Tested on Ubuntu 24.04. See the guide for prerequisites and Debian 12 compatibility.</p>
         <pre tabindex="0"><code>curl -fsSL https://piporouter.com/install.sh | sh -s -- --native</code></pre>
         <p>If sudo needs a password, run from a terminal.</p>
@@ -97,21 +97,22 @@ sh install.sh</code></pre>
   umask 077
   install_dir=$(mktemp -d)
   cd &quot;$install_dir&quot;
-  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.4/install-native.sh -o install-native.sh
-  printf &#x27;%s\n&#x27; &#x27;e0d93325ff21e4928796657ffb3add24417b6fdd2f649aea3830fa52be36bccf  install-native.sh&#x27; | sha256sum -c -
+  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.5/install-native.sh -o install-native.sh
+  printf &#x27;%s\n&#x27; &#x27;abfa7df974313f8c17113b512ebb5e3675168307d03fa5fdb37e0e8f681ef752  install-native.sh&#x27; | sha256sum -c -
   sudo sh ./install-native.sh
 )</code></pre>
         </details>
         <div class="downloads">
-          <a href="/releases/0.1.0-preview.4/install-native.sh">Versioned installer</a>
-          <a href="/releases/0.1.0-preview.4/install-native.sh.sha256">SHA-256 file</a>
+          <a href="/releases/0.1.0-preview.5/install-native.sh">Versioned installer</a>
+          <a href="/releases/0.1.0-preview.5/install-native.sh.sha256">SHA-256 file</a>
           <a href="https://github.com/RealBrubru/piporouter/blob/master/NATIVE-LINUX.md">Native Linux installation guide</a>
         </div>
       </div>
     </section>
     <section class="scope">
       <h2>Developer Preview limits</h2>
-      <p>The supported inference path is direct OpenAI text Chat Completions. Other providers, custom endpoints, proxies and relays are outside this preview. Quota Only is unavailable for real traffic. Cost and savings views depend on the source and coverage of the evidence.</p>
+      <p>Preview.5 adds OpenRouter discovery and lifecycle tracking, experimental protected SSE text streaming and JSON tool calling, response reconciliation and a read-only Budgets view for the isolated Hermes environment. Protected execution starts disabled and requires CLI provisioning. Tool calling over SSE is pending. Free route availability varies, and local limits cannot guarantee provider billing.</p>
+      <p><a href="https://github.com/RealBrubru/piporouter/releases/tag/v0.1.0-preview.5">Release notes</a></p>
     </section>
   </main>
   <footer class="shell footer">

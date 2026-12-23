@@ -1,6 +1,6 @@
 # Install the PipoRouter Developer Preview natively on Linux
 
-Native Linux is available in `0.1.0-preview.4` and runs the Next.js standalone application directly under systemd. The default [Docker Compose installer](DOCKER.md) serves `0.1.0-preview.4`. Use an AMD64 (x86_64) or ARM64 (aarch64) Debian 12 or Ubuntu 24.04 host. Release CI exercises Ubuntu 24.04 on both architectures. Debian 12 remains a compatibility target until a full installation is tested there.
+Native Linux is available in `0.1.0-preview.5` and runs the Next.js standalone application directly under systemd. The default [Docker Compose installer](DOCKER.md) serves `0.1.0-preview.5`. Use an AMD64 (x86_64) or ARM64 (aarch64) Debian 12 or Ubuntu 24.04 host. Release CI exercises Ubuntu 24.04 on both architectures. Debian 12 remains a compatibility target until a full installation is tested there.
 
 ## Prepare and install
 
@@ -24,13 +24,13 @@ Copy and run this command as a normal user. It verifies the complete versioned i
   umask 077
   install_dir=$(mktemp -d)
   cd "$install_dir"
-  curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.4/install-native.sh -o install-native.sh
-  printf '%s\n' 'e0d93325ff21e4928796657ffb3add24417b6fdd2f649aea3830fa52be36bccf  install-native.sh' | sha256sum -c -
+  curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.5/install-native.sh -o install-native.sh
+  printf '%s\n' 'abfa7df974313f8c17113b512ebb5e3675168307d03fa5fdb37e0e8f681ef752  install-native.sh' | sha256sum -c -
   sudo sh ./install-native.sh
 )
 ```
 
-To inspect before installation, insert `less ./install-native.sh` between the checksum check and sudo. Keep the expected checksum from the reviewed documentation. The [versioned checksum file](https://piporouter.com/releases/0.1.0-preview.4/install-native.sh.sha256) is also available for automation. The installer contains the secret generator and pins application commit `1be21bc31fbf6511404b44283e24310e45dcc7e2`. Users need Git on the host for this internal fetch, with no manual checkout or application SHA.
+To inspect before installation, insert `less ./install-native.sh` between the checksum check and sudo. Keep the expected checksum from the reviewed documentation. The [versioned checksum file](https://piporouter.com/releases/0.1.0-preview.5/install-native.sh.sha256) is also available for automation. The installer contains the secret generator and pins application commit `52579e672d15ee22c57e944d13c53f06fba11ff1`. Users need Git on the host for this internal fetch, with no manual checkout or application SHA.
 
 The root step creates one system account, one private state directory and one systemd unit. The dedicated account fetches and builds the exact commit without administrative privileges. The installer verifies the pinned Node.js 22.23.5 archive with the published architecture-specific SHA-256, checks npm 10.9.9, uses lockfile-based installation with lifecycle scripts disabled, and builds and loads better-sqlite3 with the bundled Node headers. Build inputs require access to GitHub, nodejs.org and the npm registry. [Protected Gateway](docs/fork/PROTECTED-GATEWAY.md) remains disabled by default. Its experimental provision and recovery commands ship under `/opt/piporouter-native/app/scripts`. The host supplies the compiler and system libraries.
 
@@ -63,8 +63,8 @@ Automatic updates, Docker-to-native migration and distribution packages are outs
 Use the reviewed Git tree or branch checkout and compare the bytes before running the local installer:
 
 ```sh
-PREVIEW_RELEASE=0.1.0-preview.4 sh tests/fixtures/native-release-artifact.sh
-(cd website/public/releases/0.1.0-preview.4 &&
+PREVIEW_RELEASE=0.1.0-preview.5 sh tests/fixtures/native-release-artifact.sh
+(cd website/public/releases/0.1.0-preview.5 &&
   sha256sum -c install-native.sh.sha256 &&
   sudo sh ./install-native.sh)
 ```
