@@ -21,7 +21,7 @@ test "$(sudo stat -c '%a:%U' "$config/runtime.env")" = 600:root
 test "$(sudo stat -c '%a:%U' "$data")" = 700:piporouter-native
 test "$(ss -H -ltn "sport = :$port" | awk '{print $4}')" = "127.0.0.1:$port"
 
-if [ "${PREVIEW_RELEASE:-}" = 0.1.0-preview.4 ]; then
+if [ "${PREVIEW_RELEASE:-}" = 0.1.0-preview.4 ] || [ "${PREVIEW_RELEASE:-}" = 0.1.0-preview.5 ]; then
     (cd /opt/piporouter-native/app && sudo -u piporouter-native env PATH=/opt/piporouter-native/bin:/usr/bin:/bin sh -s)         < tests/fixtures/protected-gateway-package.sh
 fi
 fixture=tests/fixtures/developer-preview-native.py

@@ -2,13 +2,17 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { getCurrentLocale, onLocaleChange, translate as t } from "@/i18n/runtime";
+import { formatUsd } from "@/lib/budget/formatUsd.js";
 import Button from "@/shared/components/Button";
 import Card from "@/shared/components/Card";
 
 const states = {
   measured: "Measured and settled", dispatch_possible: "Possible submission",
   released: "Released", reserved: "Reserved", closed: "Closed", not_sent: "Not dispatched",
-  prepared: "Prepared", uncertain: "Indeterminate", completed: "Completed",
+  prepared: "Prepared", uncertain: "Indeterminate", completed: "Completed exchange",
+  provider_error: "Provider or response failure", timeout: "Timed out", transport_error: "Transport failure",
+  stop: "Response completed", length: "Response truncated", tool_calls: "Tool call returned",
+  content_filter: "Response filtered", current: "Current",
   owner_open: "Protected owner active", stopped: "Stopped", coverage_gap: "Coverage gap",
   zero_verified: "Verified zero tariff", price_changed: "Price changed", expired: "Expired",
   listed_active: "Listed active", endpoint_unavailable: "Endpoint unavailable", nonzero: "Nonzero tariff",
@@ -31,7 +35,16 @@ const reasons = {
 };
 const value = item => item ?? t("Unknown");
 const state = item => item == null ? t("Unknown") : states[item] ? t(states[item]) : item;
-const money = (amount, unit) => amount == null ? t("Unknown") : `${amount} ${unit}`;
+
+
+function Metrics({ fields }) {
+  return <dl className="grid min-w-0 grid-cols-2 gap-3 lg:grid-cols-3">
+    {fields.map(([label, item]) => <div key={label} className="min-w-0 rounded-lg border border-border-subtle bg-surface-2 p-3">
+      <dt className="text-sm text-text-muted">{t(label)}</dt>
+      <dd className="mt-1 break-words text-lg font-semibold tabular-nums">{value(item)}</dd>
+    </div>)}
+  </dl>;
+}
 
 function Fields({ fields }) {
   return <dl className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -59,21 +72,30 @@ export default function ProtectedOperations() {
 
   const format = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "medium", timeZone: "UTC" });
   const date = item => item == null ? null : `${format.format(item)} UTC`;
+  const amount = (money, nano = true) => formatUsd(money, locale, { nano }) ?? t("Unknown");
   const { data, error } = response;
+  const submissions = data?.submissions;
   return <section aria-label={t("Protected operations")} className="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-5">
     <Card title={t("Protected operations")} icon="account_balance_wallet">
       <p className="mb-3 text-sm text-text-muted">{t("Read-only view of the dedicated OpenRouter gateway.")}</p>
       <Button variant="secondary" onClick={() => { setResponse({}); setVersion(version + 1); }}>{t("Refresh")}</Button>
       {error && <p role="alert" className="mt-3">{t(error === "authentication" ? "Sign in with an administrative session." : "Protected operational data is unavailable.")}</p>}
       {!error && !data && <p role="status" className="mt-3">{t("Loading budgets…")}</p>}
-      {data && <div className="mt-4"><Fields fields={[
-        ["Submissions today", data.submissions.used], ["Daily submission limit", data.submissions.limit],
-        ["Remaining submissions today", data.submissions.remaining], ["Limit renews", date(data.submissions.renewsAt)],
-        ["Pending reconciliation", data.pending], ["Execution status", state(data.execution)],
-        ["Daily budget", money(data.budget.dailyLimit, "nano-USD")], ["Monthly budget", money(data.budget.monthlyLimit, "nano-USD")],
-        ["Daily capacity left", money(data.budget.dailyRemaining, "nano-USD")],
-        ["Monthly capacity left", money(data.budget.monthlyRemaining, "nano-USD")],
-      ]} /></div>}
+      {data && <div className="mt-4 space-y-4">
+        <Metrics fields={[
+          ["Submissions today", submissions.limit == null ? submissions.used : `${submissions.used} / ${submissions.limit}`],
+          ["Remaining submissions today", submissions.remaining], ["Pending reconciliation", data.pending],
+          ["Daily capacity left", amount(data.budget.dailyRemaining)], ["Monthly capacity left", amount(data.budget.monthlyRemaining)],
+          ["Execution status", state(data.execution)],
+        ]} />
+        {submissions.limit > 0 && <progress aria-label={t("Daily submission limit usage")} max={submissions.limit}
+          value={Math.min(submissions.used, submissions.limit)}
+          className="block h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-surface-2 [&::-webkit-progress-value]:bg-primary [&::-moz-progress-bar]:bg-primary" />}
+        <Fields fields={[
+          ["Accounting day (UTC)", submissions.day], ["Limit renews", date(submissions.renewsAt)],
+          ["Daily budget", amount(data.budget.dailyLimit)], ["Monthly budget", amount(data.budget.monthlyLimit)],
+        ]} />
+      </div>}
     </Card>
     {data && <>
       <Card title={t("Route and evidence")}>
@@ -83,26 +105,35 @@ export default function ProtectedOperations() {
           ["Tariff approved", data.route.tariffAccepted ? t("Yes") : t("No")],
           ["Advertised free variant", data.route.freeAdvertised ? t("Yes") : t("Unknown")],
           ["Current tariff evidence", state(data.route.pricing)], ["Endpoint status", state(data.route.endpointState)],
-          ["Evidence valid until", date(data.route.validUntil)], ["Provider key spend capacity", money(data.route.keyRemainingUsd, "USD")],
+          ["Evidence freshness", state(data.route.freshness)], ["Evidence valid until", date(data.route.validUntil)],
+          ["Provider key spend capacity", amount(data.route.keyRemainingUsd, false)],
           ["Execution evidence refresh", state(data.route.refresh)], ["Collector status", state(data.collector.state)],
           ["Periodic discovery", data.collector.enabled == null ? null : t(data.collector.enabled ? "Enabled" : "Disabled")],
           ["Discovery interval (minutes)", data.collector.intervalMinutes],
           ["Last successful collection", date(data.collector.lastSuccess)], ["Next collection", date(data.collector.nextAt)],
         ]} />
+        <p className="mt-3 text-sm text-text-muted">{t("Provider key spend capacity is reported for this credential. Account balance and the PipoRouter budget are separate.")}</p>
       </Card>
       <Card title={t("Recent protected attempts")}>
         <p className="mb-4 text-sm text-text-muted">{t("A dispatch barrier records a possible submission. An upstream HTTP status confirms a response.")}</p>
         {data.attempts.length === 0 && <p>{t("No protected attempts recorded.")}</p>}
         <div className="space-y-2">{data.attempts.map((row, index) => <details key={index} className="rounded-lg bg-surface-2 p-3">
           <summary className="cursor-pointer break-words text-sm font-medium">
-            {date(row.at)} · {t(row.dispatchAt == null ? "Not dispatched" : "Dispatch barrier recorded")} · {state(row.outcome ?? row.state)}
+            {date(row.at)} · {t(row.dispatchAt == null ? "Not dispatched" : "Dispatch barrier recorded")} · {state(row.finishReason ?? row.outcome ?? row.state)}
+            {row.settlement && <> · {state(row.settlement)}</>}
+            <span className="mt-1 block text-text-muted">
+              {[
+                ["Input tokens", row.inputTokens], ["Output tokens", row.outputTokens], ["Reasoning tokens", row.reasoningTokens],
+                ["Provider-reported charges", amount(row.reportedUsd, false)],
+              ].filter(([, item]) => item != null).map(([label, item]) => `${t(label)} ${item}`).join(" · ")}
+            </span>
           </summary>
           <div className="mt-3"><Fields fields={[
             ["Model", row.model], ["Returned model or snapshot", row.returnedModel], ["Connection", row.connection], ["Endpoint", row.endpoint],
             ["Input tokens", row.inputTokens], ["Output tokens", row.outputTokens], ["Reasoning tokens", row.reasoningTokens],
             ["Attempt status", state(row.state)], ["Reservation status", state(row.settlement)], ["Upstream HTTP status", row.upstreamStatus],
-            ["Estimated cost and reservation", money(row.estimateNanoUsd, "nano-USD")],
-            ["Calculated cost", money(row.calculatedNanoUsd, "nano-USD")], ["Provider-reported charges", money(row.reportedUsd, "USD")],
+            ["Estimated cost and reservation", amount(row.estimateNanoUsd)],
+            ["Calculated cost", amount(row.calculatedNanoUsd)], ["Provider-reported charges", amount(row.reportedUsd, false)],
           ]} /></div>
         </details>)}</div>
       </Card>

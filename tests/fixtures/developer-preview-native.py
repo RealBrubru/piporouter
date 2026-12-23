@@ -40,7 +40,7 @@ if phase == "initial":
                             "connectionPolicy": {"mode": "restricted", "connectionIds": []}})
 keys = call("/api/keys", 200)["keys"]
 assert sum(key["name"] == "CI persistence fixture" for key in keys) == 1
-if os.environ.get("PREVIEW_RELEASE") == "0.1.0-preview.4":
+if os.environ.get("PREVIEW_RELEASE") in {"0.1.0-preview.4", "0.1.0-preview.5"}:
     ordinary = next(key["key"] for key in keys if key["name"] == "CI persistence fixture")
     request = {"model": "openai/gpt-5.4-nano", "messages": [{"role": "user", "content": "fixture"}],
                "max_completion_tokens": 32}

@@ -241,9 +241,13 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         }
         return { complete, usageEventId, usage, financialReceipt: Boolean(receipt?.scope && receipt.attributable) };
       }
-      async function finishAccounting(outcome, { complete, usageEventId, usage, financialReceipt }, providerReceipt) {
+      async function finishAccounting(outcome, { complete, usageEventId, usage, financialReceipt }, providerReceipt, json) {
         const state = ["completed", "provider_error"].includes(outcome) ? "closed" : "uncertain";
-        write("finish", { state, outcome, ...(providerReceipt ? { providerReceipt } : {}) });
+        const reason = json?.choices?.[0]?.finish_reason;
+        const finishReason = provider === "openrouter" && outcome === "completed" &&
+          ["stop", "length", "tool_calls", "content_filter"].includes(reason) ? reason : undefined;
+        write("finish", { state, outcome, ...(providerReceipt ? { providerReceipt } : {}),
+          ...(finishReason ? { finishReason } : {}) });
         stage = "done";
         if (complete) {
           const attribution = await attestUsage({ attemptId, usageEventId, expectedWindow, usage, financialReceipt });
@@ -253,7 +257,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       async function finalizeStream(json, outcome) {
         const receipt = providerAdapter.receipt(json, proof);
         const terminal = receipt && outcome !== "completed" ? { ...receipt, attributable: false } : receipt;
-        await finishAccounting(outcome, observeAccounting(json, terminal, outcome === "completed"), terminal);
+        await finishAccounting(outcome, observeAccounting(json, terminal, outcome === "completed"), terminal, json);
       }
       if (streaming && response.status === 200 && !redirect && response.body &&
           /^text\/event-stream(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "")) {
@@ -279,7 +283,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       }
       const validCompletion = !providerAdapter || !json || !response.ok || streaming ||
         providerAdapter.validateCompletion(json, finalBody);
-      await finishAccounting(upstreamComplete && validCompletion ? "completed" : "provider_error", accounting);
+      await finishAccounting(upstreamComplete && validCompletion ? "completed" : "provider_error", accounting, null, json);
       if (!validCompletion) return failure(502, "quota_only_unsupported_tool_response");
       if (redirect) return failure(502, "quota_only_redirect");
       if (response.ok && (streaming || !json)) return failure(502, "quota_only_unexpected_response");

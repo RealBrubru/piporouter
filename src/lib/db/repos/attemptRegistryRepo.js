@@ -336,11 +336,16 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
   }
 
   function finish(input) {
-    fields(input, [...EVENT_FIELDS, "state", "outcome", "noSendEvidence", "providerReceipt"]);
+    fields(input, [...EVENT_FIELDS, "state", "outcome", "noSendEvidence", "providerReceipt", "finishReason"]);
     requireValue(input.noSendEvidence === undefined ||
       (input.state === "not_sent" && input.noSendEvidence === "before_transport_invocation"));
     const details = { state: input.state, outcome: input.outcome };
     if (input.noSendEvidence) details.noSendEvidence = input.noSendEvidence;
+    if (input.finishReason !== undefined) {
+      requireValue(input.state === "closed" && input.outcome === "completed" && getAttempt(input.attemptId)?.provider === "openrouter" &&
+        ["stop", "length", "tool_calls", "content_filter"].includes(input.finishReason));
+      details.finishReason = input.finishReason;
+    }
     if (input.providerReceipt !== undefined) {
       requireValue(["closed", "uncertain"].includes(input.state));
       details.providerReceipt = normalizeProviderReceipt(input.attemptId, input.providerReceipt);

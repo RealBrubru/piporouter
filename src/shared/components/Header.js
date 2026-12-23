@@ -325,7 +325,7 @@ export default function Header({ onMenuClick, showMenuButton = true, protectedRe
             </div>
             {description && (
               <p className="hidden lg:block text-sm text-text-muted truncate">
-                {translate(description)}
+                {translate(protectedReadOnly ? "Review protected execution, evidence and budget usage" : description)}
               </p>
             )}
           </div>

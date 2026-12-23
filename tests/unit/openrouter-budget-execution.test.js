@@ -50,9 +50,9 @@ const records = () => db.all("SELECT * FROM budgetCommitments");
 const dispatches = () => db.all("SELECT * FROM inferenceAttemptEvents WHERE kind='dispatch'");
 
 function completion(res, { status = 200, byok = false, cost = "0.00001", returned = model, providerName = "Fixture Provider", usage = true,
-  id: generationId = "gen-fixture-id" } = {}) {
+  id: generationId = "gen-fixture-id", finishReason = "stop" } = {}) {
   res.writeHead(status, { "content-type": "application/json" });
-  const body = { id: generationId, model: returned, provider: providerName, choices: [{ finish_reason: "stop" }],
+  const body = { id: generationId, model: returned, provider: providerName, choices: [{ finish_reason: finishReason }],
     ...(usage ? { usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16, is_byok: byok,
       prompt_tokens_details: { cached_tokens: 2 }, completion_tokens_details: { reasoning_tokens: 1 }, cost: "__COST__",
       cost_details: { upstream_inference_cost: 100 } } } : {}) };
@@ -1151,15 +1151,15 @@ it("reads protected operations with exact zero, withheld dispatch and daily rene
   db.run("INSERT INTO kv(scope,key,value) VALUES ('budgetExecutionPilot','listener',?)",
     [JSON.stringify({ provider: "openrouter", model, connectionIds: [id] })]);
   repo.configureDailySubmissionLimit(policy.scopeId, 1);
-  reply = res => completion(res, { cost: "0" });
+  reply = res => completion(res, { cost: "0", finishReason: "length" });
   expect((await invoke()).status).toBe(200);
   expect((await invoke()).status).toBe(429);
   const operations = readProtectedOperations(db, { now: clock, proofKey });
   expect(operations).toMatchObject({
     submissions: { day: "2026-06-01", used: 1, limit: 1, remaining: 0, renewsAt: Date.UTC(2026, 5, 2) },
-    pending: 0, route: { model: free, endpoint: tag, pricing: "zero_verified", freeAdvertised: true, maxOutputTokens: 32 },
+    pending: 0, route: { model: free, endpoint: tag, pricing: "zero_verified", freshness: "current", freeAdvertised: true, maxOutputTokens: 32 },
     attempts: [{ endpoint: tag, inputTokens: "12", outputTokens: "4", reasoningTokens: "1",
-      settlement: "measured", estimateNanoUsd: "0", calculatedNanoUsd: "0", reportedUsd: "0" }],
+      settlement: "measured", finishReason: "length", estimateNanoUsd: "0", calculatedNanoUsd: "0", reportedUsd: "0" }],
     refusals: [{ at: clock, status: 429, code: "daily_submission_limit_reached" }],
   });
   expect(JSON.stringify(operations)).not.toContain(credential(id));

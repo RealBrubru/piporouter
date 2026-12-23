@@ -3,6 +3,7 @@
 set -eu
 umask 077
 work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
 test -f scripts/quota-guard-pilot.mjs
 test -f scripts/budget-manager-pilot.mjs
 test -f scripts/protected-gateway-recovery.mjs
@@ -31,3 +32,52 @@ assert.equal(db.prepare("SELECT count(*) AS n FROM budgetCommitments").get().n,0
 assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check,"ok");
 console.log("Packaged protected gateway provisioning and recovery validated offline.");
 CHECK
+
+DATA_DIR="$work/inert" node --no-warnings --input-type=module - "$work/protected" <<'LOOPBACK'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { registerHooks } from "node:module";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+registerHooks({ resolve(specifier, context, next) {
+  const source = specifier.startsWith("@/") ? "src/" + specifier.slice(2)
+    : specifier.startsWith("open-sse/") ? specifier : null;
+  return next(source ? pathToFileURL(join(process.cwd(), source.endsWith(".js") ? source : source + ".js")).href : specifier, context);
+} });
+const { createProtectedGateway } = await import("./src/lib/routing/protectedGateway.js");
+const { openQuotaPilotWriter } = await import("./src/lib/quota/openAiQuotaPilot.js");
+const root = process.argv[2];
+const db = await openQuotaPilotWriter(join(root, "db/data.sqlite"), { manageSignals: false });
+let sent = 0;
+const upstream = createServer((req, res) => {
+  sent++;
+  req.resume();
+  res.writeHead(200, { "content-type": "application/json" });
+  res.end(JSON.stringify({ model:"gpt-5.4-nano", choices:[{ message:{ role:"assistant", content:"OK" }, finish_reason:"stop" }],
+    usage:{ prompt_tokens:12, completion_tokens:4, total_tokens:16,
+      prompt_tokens_details:{ cached_tokens:0 }, completion_tokens_details:{ reasoning_tokens:0 } } }));
+});
+await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
+let gateway;
+try {
+  gateway = await createProtectedGateway({ db, conventionalDb:{ all:() => [] }, mode:"budget_manager",
+    expectedKeyId:"budget-pilot-local", budgetProofKey:readFileSync(join(root, "proof-key")),
+    loopbackOrigin:"http://127.0.0.1:" + upstream.address().port });
+  const response = await gateway.handle(new Request("http://127.0.0.1/v1/chat/completions", {
+    method:"POST", headers:{ authorization:"Bearer pr-protected-" + "a".repeat(64), "content-type":"application/json" },
+    body:JSON.stringify({ model:"openai/gpt-5.4-nano", messages:[{ role:"user", content:"fixture" }], max_completion_tokens:32 }),
+  }));
+  assert.equal(response.status,200,await response.clone().text());
+  assert.equal((await response.json()).choices[0].message.content,"OK");
+  assert.equal(sent,1);
+  assert.equal(db.get("SELECT state FROM budgetCommitments").state,"measured");
+  assert.equal(db.get("SELECT COUNT(*) AS count FROM inferenceAttemptEvents WHERE kind='dispatch'").count,1);
+  console.log("Packaged protected gateway dispatched and settled one synthetic loopback response.");
+} finally {
+  await gateway?.close();
+  upstream.closeAllConnections();
+  await new Promise(resolve => upstream.close(resolve));
+  db.close();
+}
+LOOPBACK

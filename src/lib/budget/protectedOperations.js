@@ -41,18 +41,21 @@ function recentAttempts(db) {
       json_extract(u.details,'$.inputTokens') AS inputTokens, json_extract(u.details,'$.outputTokens') AS outputTokens,
       json_extract(u.details,'$.reasoningTokens') AS reasoningTokens,
       json_extract(e.details,'$.httpStatus') AS upstreamStatus,
+      json_extract(f.details,'$.finishReason') AS finishReason,
       json_extract(r.details,'$.providerReceipt.reportedCostUsd') AS reportedUsd
     FROM inferenceAttempts a JOIN inferenceRequests q ON q.id=a.requestId
     LEFT JOIN budgetCommitments b ON b.attemptId=a.id
     LEFT JOIN inferenceAttemptEvents m ON m.rowid=(SELECT rowid FROM inferenceAttemptEvents
       WHERE attemptId=a.id AND kind='returned_model' ORDER BY version DESC LIMIT 1)
     LEFT JOIN inferenceAttemptEvents e ON e.attemptId=a.id AND e.kind='acknowledge'
+    LEFT JOIN inferenceAttemptEvents f ON f.rowid=(SELECT rowid FROM inferenceAttemptEvents
+      WHERE attemptId=a.id AND kind='finish' ORDER BY version DESC LIMIT 1)
     LEFT JOIN inferenceAttemptEvents u ON u.rowid=(SELECT rowid FROM inferenceAttemptEvents WHERE attemptId=a.id AND kind='usage' ORDER BY version DESC LIMIT 1)
     LEFT JOIN inferenceAttemptEvents r ON r.rowid=(SELECT rowid FROM inferenceAttemptEvents WHERE attemptId=a.id
       AND json_extract(details,'$.providerReceipt.attributable')=1
       AND json_extract(details,'$.providerReceipt.reportedCostUsd') IS NOT NULL ORDER BY version DESC LIMIT 1)
     WHERE a.provider='openrouter' ORDER BY q.receivedAt DESC,a.id DESC LIMIT ?`, [HISTORY_LIMIT]).map(row => ({
-      at: row.createdAt, dispatchAt: row.dispatchAt, state: reasonCode(row.state), outcome: reasonCode(row.outcome),
+      at: row.createdAt, dispatchAt: row.dispatchAt, state: reasonCode(row.state), outcome: reasonCode(row.outcome), finishReason: reasonCode(row.finishReason),
       model: displayModel(row.requested), returnedModel: displayModel(row.returnedModel),
       endpoint: exactOpenRouterEndpoint(row.endpoint) ? row.endpoint : null,
       connection: /^[a-f0-9-]{36}$/.test(row.connectionId) ? "OpenRouter · " + row.connectionId.slice(-8) : "OpenRouter",
@@ -94,6 +97,8 @@ export function readProtectedOperations(db, { now = Date.now(), proofKey }) {
       tariffAccepted: !binding.reason, maxOutputTokens: setting.profile?.maxCompletionTokens ?? null,
       freeAdvertised: discovery.freeAdvertised, pricing: evidence?.pricing ?? "indeterminate",
       endpointState: evidence?.availability ?? "indeterminate", validUntil: evidence?.evidence?.validUntil ?? null,
+      freshness: !evidence?.evidence ? "indeterminate" : now >= evidence.evidence.validUntil ? "expired"
+        : evidence.evidence.observedAt <= now ? "current" : "indeterminate",
       keyRemainingUsd: discovery.keySpendLimit?.remainingUsd ?? null,
       refresh: store.refreshStatus(id, model)?.state ?? null },
     collector: { enabled: collector?.enabled ?? null, intervalMinutes: collector?.intervalMinutes ?? null,

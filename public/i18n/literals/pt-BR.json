@@ -1728,5 +1728,18 @@
   "Indeterminate": "Indeterminado",
   "Closed": "Encerrada",
   "Calculated cost": "Custo calculado",
-  "Credential changed": "Credencial alterada"
+  "Credential changed": "Credencial alterada",
+  "Daily submission limit usage": "Utilização do limite diário de submissões",
+  "Accounting day (UTC)": "Dia de contabilização (UTC)",
+  "Evidence freshness": "Validade da evidência",
+  "Completed exchange": "Interação encerrada",
+  "Provider or response failure": "Falha do provedor ou da resposta",
+  "Timed out": "Tempo limite excedido",
+  "Transport failure": "Falha de transporte",
+  "Response completed": "Resposta concluída",
+  "Response truncated": "Resposta truncada",
+  "Tool call returned": "Chamada de ferramenta retornada",
+  "Response filtered": "Resposta filtrada",
+  "Provider key spend capacity is reported for this credential. Account balance and the PipoRouter budget are separate.": "A capacidade monetária é informada para esta credencial. O saldo da conta e o orçamento do PipoRouter são valores separados.",
+  "Review protected execution, evidence and budget usage": "Consulte a execução protegida, as evidências e o uso do orçamento"
 }

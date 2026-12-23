@@ -112,7 +112,7 @@ check_runtime() {
     '
 }
 
-if [[ ${PREVIEW_RELEASE:-} == 0.1.0-preview.4 ]]; then
+if [[ ${PREVIEW_RELEASE:-} == 0.1.0-preview.[45] ]]; then
     test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$PREVIEW_RELEASE"
     docker exec -i "$cid" sh -s < "$repo/tests/fixtures/protected-gateway-package.sh"
 fi
