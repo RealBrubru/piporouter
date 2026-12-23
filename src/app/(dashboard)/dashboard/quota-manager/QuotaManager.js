@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
-import { getCurrentLocale, onLocaleChange } from "@/i18n/runtime";
+import { getCurrentLocale, onLocaleChange, translate as t } from "@/i18n/runtime";
 import { DEFAULT_LOCALE } from "@/i18n/config";
 import Button from "@/shared/components/Button";
 import Card from "@/shared/components/Card";
@@ -263,6 +263,9 @@ export default function QuotaManager() {
         Credentials protected by Quota Guard or Quota Only cannot be rotated here.
       </p>
       <ReadStatus request={organizations} />
+      {organizations.data?.geminiResources && <Link className="text-sm text-primary underline" href="/dashboard/smart-router#gemini-resources">
+        {t("View Gemini project quota evidence")}
+      </Link>}
       {organizations.data && !org && <Card>No authorized quota organizations are configured.</Card>}
       {org && (
         <Card>

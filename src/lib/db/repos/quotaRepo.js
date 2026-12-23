@@ -2,6 +2,7 @@ import { assertQuotaCredentialAvailable } from "./quotaCredentialIdentity.js";
 import { randomUUID } from "node:crypto";
 import { normalizeQuotaQuery, quotaBucketWidth } from "../../quota/query.js";
 import { QuotaCollectionError } from "../../quota/errors.js";
+import { hasGeminiDeveloperConnections } from "../../gemini/inventory.js";
 
 // One collector process per data directory. Prevent overlapping reads across window
 // or grouping changes even when different callers construct their own repository.
@@ -106,6 +107,7 @@ function decodeBucket(bucket) {
     observationId: bucket.collectionId,
   };
 }
+
 
 export function createQuotaRepository(db, { now = Date.now } = {}) {
   const scheduleScope = "quotaSchedule";
@@ -326,6 +328,7 @@ export function createQuotaRepository(db, { now = Date.now } = {}) {
   }
 
   return {
+    hasGeminiResources: () => hasGeminiDeveloperConnections(db),
     getOrganization, listOrganizations, putOrganization, bindConnection, getConnectionBinding, classifyModel,
     collect, readSnapshot, listObservedBuckets, readSchedule, writeSchedule,
   };

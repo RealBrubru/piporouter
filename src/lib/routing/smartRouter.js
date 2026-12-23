@@ -1,5 +1,7 @@
 import { exactOpenRouterModel } from "../modelCatalog/openRouterCatalog.js";
 
+import { isGeminiModel } from "../modelCatalog/geminiCatalog.js";
+
 const STRATEGIES = new Set(["priority_order", "quota_first", "lowest_estimated_cost"]);
 const MODES = new Set(["observation", "quota_only", "quota_guard", "budget_manager"]);
 const AVAILABILITY = new Set(["available", "unavailable", "stale", "unknown"]);
@@ -22,7 +24,8 @@ const member = (set, value) => set.has(value) ? value : "unknown";
 const time = value => Number.isSafeInteger(value) && value >= 0;
 const id = value => typeof value === "string" && CONNECTION_ID.test(value);
 const model = value => typeof value === "string" && ((value.startsWith("openai/") && MODEL_ID.test(value)) ||
-  (value.startsWith("openrouter/") && exactOpenRouterModel(value.slice(11))));
+  (value.startsWith("openrouter/") && exactOpenRouterModel(value.slice(11))) ||
+  (value.startsWith("gemini/") && isGeminiModel(value.slice(7))));
 const costUnits = value => typeof value === "string" && NANO_USD.test(value);
 const validAt = (fact, at) => time(fact?.observedAt) && time(fact?.validUntil) && fact.observedAt <= at && at < fact.validUntil;
 const matches = (fact, candidate) => fact?.connectionId === candidate.connectionId && fact.model === candidate.model;

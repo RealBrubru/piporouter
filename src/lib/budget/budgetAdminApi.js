@@ -8,6 +8,8 @@ import { createBudgetReservationRepository } from "../db/repos/budgetReservation
 import { BUDGET_BINDINGS_SCOPE, BUDGET_RISK_VERSION, createBudgetSimulationBindings } from "./budgetSimulationBindings.js";
 import { decimalBudgetRate } from "./budget.js";
 
+import { hasGeminiDeveloperConnections } from "../gemini/inventory.js";
+
 const LIMIT = 100;
 const ID = /^[a-z0-9][a-z0-9_.:-]{0,159}$/i;
 const sensitive = /(?:sk-(?:proj-|admin-|svcacct-)?[\w-]+|gh[pousr]_[\w-]+|github_pat_|bearer\s)/i;
@@ -83,6 +85,7 @@ function list(db) {
     ORDER BY scopeId LIMIT ?`, [LIMIT + 1]);
   const connections = availableConnections(db);
   return {
+    ...(hasGeminiDeveloperConnections(db) && { geminiResources: true }),
     budgets: rows.slice(0, LIMIT).map(({ configuration }) => {
       const { scopeId, name, mode } = JSON.parse(configuration);
       return { scopeId, name: safeLabel(name), mode };
