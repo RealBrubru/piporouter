@@ -8,13 +8,13 @@ export const isGeminiModel = value => typeof value === "string" && ID.test(value
 
 export function normalizeGeminiModel(row) {
   const id = typeof row?.name === "string" && row.name.startsWith("models/") ? row.name.slice(7) : null;
-  if (!id || !ID.test(id) || !Array.isArray(row.supportedGenerationMethods) ||
-      row.supportedGenerationMethods.length > 32 ||
-      !row.supportedGenerationMethods.every(method => typeof method === "string" && METHODS.test(method))) return null;
+  const methods = row?.supportedGenerationMethods;
+  if (!id || !ID.test(id) || (methods !== undefined && (!Array.isArray(methods) ||
+      methods.length > 32 || !methods.every(method => typeof method === "string" && METHODS.test(method))))) return null;
   const baseModelId = typeof row.baseModelId === "string" && ID.test(row.baseModelId) ? row.baseModelId : null;
   return {
     id, baseModelId, version: typeof row.version === "string" && /^\d[\d.a-z-]{0,39}$/.test(row.version) ? row.version : null,
     inputTokenLimit: limit(row.inputTokenLimit), outputTokenLimit: limit(row.outputTokenLimit),
-    methods: [...new Set(row.supportedGenerationMethods)].sort(),
+    methods: methods === undefined ? null : [...new Set(methods)].sort(),
   };
 }

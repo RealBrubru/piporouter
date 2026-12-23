@@ -1,3 +1,4 @@
+import liveMetadata from "../fixtures/gemini-live-metadata.json";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createHttp2Server } from "node:http2";
@@ -43,7 +44,7 @@ const now = () => clock;
 const listen = server => new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 
 function verifier({ billingEnabled = false, billingAccountName, alias = parent, serviceAccountEmail, advance = 0,
-  billingCode = 200, targets = [{ service: "generativelanguage.googleapis.com" }] } = {}) {
+  billingCode = 200, serviceAccount = liveMetadata.account, listed = listing, targets = [{ service: "generativelanguage.googleapis.com" }] } = {}) {
   return createGeminiProjectVerifier({ now,
     readToken: () => "fixture-oauth-bearer",
     lookup: async (key, token) => {
@@ -57,11 +58,15 @@ function verifier({ billingEnabled = false, billingAccountName, alias = parent, 
       if (url.includes("generativelanguage")) {
         expect(init.headers["x-goog-api-key"]).toBe(apiKey);
         expect(init.headers.authorization).toBeUndefined();
-        return Response.json(listing);
+        return Response.json(listed);
       }
       expect(init.headers.authorization).toBe("Bearer fixture-oauth-bearer");
       if (url.includes("cloudresourcemanager")) return Response.json({ name: parent, state: "ACTIVE", projectId });
       if (url.includes("apikeys")) return Response.json({ name, serviceAccountEmail, restrictions: { apiTargets: targets } });
+      if (url.startsWith("https://iam.googleapis.com/")) {
+        expect(decodeURIComponent(url)).toBe("https://iam.googleapis.com/v1/projects/" + projectId + "/serviceAccounts/" + serviceAccountEmail);
+        return Response.json(serviceAccount);
+      }
       clock += advance;
       return Response.json({ name: "projects/" + projectId + "/billingInfo", projectId, billingEnabled, billingAccountName }, { status: billingCode });
     },
@@ -143,7 +148,7 @@ it("uses the official gRPC lookup path without putting the inference key in a UR
 });
 
 it("settles measured text and reasoning at the approved zero tariff while leaving provider charges unknown", async () => {
-  await start({ verify: verifier({ serviceAccountEmail: "fixture@" + projectId + ".iam.gserviceaccount.com" }) });
+  await start({ verify: verifier({ serviceAccountEmail: liveMetadata.account.email }) });
   let protectedProvider;
   const listener = createGuardPilotListener({ async handle(request) {
     const response = await routeProtectedGatewayRequest(request, async () => gateway);
@@ -181,6 +186,10 @@ it.each([
   [{ billingEnabled: null }, "gemini_billing_unknown"],
   [{ billingAccountName: "billingAccounts/fixture" }, "gemini_billing_linked"],
   [{ serviceAccountEmail: "fixture@different-project.iam.gserviceaccount.com" }, "gemini_credential_scope_incompatible"],
+  [{ serviceAccountEmail: liveMetadata.account.email, serviceAccount: { ...liveMetadata.account, projectId: "another-project" } }, "gemini_credential_scope_incompatible"],
+  [{ serviceAccountEmail: liveMetadata.account.email, serviceAccount: { ...liveMetadata.account, disabled: true } }, "gemini_credential_scope_incompatible"],
+  [{ serviceAccountEmail: liveMetadata.account.email, serviceAccount: { ...liveMetadata.account, uniqueId: null } }, "gemini_credential_scope_incompatible"],
+  [{ listed: { ...listing, supportedGenerationMethods: undefined } }, "gemini_model_unverified"],
   [{ advance: 20_000 }, "gemini_verified_evidence_unavailable"],
   [{ billingCode: 429 }, "gemini_verification_rate_limited"],
 ])("refuses unverified or changed provider evidence %j", async (options, reason) => {

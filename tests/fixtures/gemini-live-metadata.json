@@ -1,0 +1,13 @@
+{
+  "account": {
+    "name": "projects/fixture-private-project/serviceAccounts/managed@fixture-identity.iam.gserviceaccount.com",
+    "email": "managed@fixture-identity.iam.gserviceaccount.com",
+    "projectId": "fixture-private-project",
+    "uniqueId": "112233445566778899001"
+  },
+  "models": [
+    {"name": "models/gemini-fixture", "supportedGenerationMethods": ["generateContent"]},
+    {"name": "models/gemini-unknown-methods", "inputTokenLimit": 1024},
+    {"name": "models/gemini-no-methods", "supportedGenerationMethods": []}
+  ]
+}

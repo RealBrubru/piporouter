@@ -1769,6 +1769,8 @@
   "Provider daily usage transcribed by administrator": "Uso diário do provedor transcrito pelo administrador",
   "Verified remaining capacity": "Capacidade restante verificada",
   "Gemini resource evidence could not be loaded.": "Falha ao carregar evidências de recursos do Gemini.",
+  "Capabilities unknown": "Capacidades desconhecidas",
+  "No generation methods listed": "Nenhum método de geração listado",
   "Gemini collection is disabled in this runtime.": "A coleta do Gemini está desativada neste ambiente.",
   "Gemini catalog evidence": "Evidência do catálogo Gemini",
   "Google Cloud project number": "Número do projeto no Google Cloud",

@@ -131,13 +131,28 @@ export function createGeminiProjectVerifier({ readToken, fetcher = fetch, lookup
       if (key?.name !== identity.name || key.deleteTime || !Array.isArray(targets) || targets.length !== 1 ||
           targets[0]?.service !== GEMINI_HOST ||
           (targets[0].methods != null && (!Array.isArray(targets[0].methods) || targets[0].methods.length !== 0)) ||
-          project?.name !== parent || project.state !== "ACTIVE" || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project.projectId ?? "") ||
-          (account != null && account !== "" && (typeof account !== "string" ||
-            !account.endsWith("@" + project.projectId + ".iam.gserviceaccount.com")))) {
+          project?.name !== parent || project.state !== "ACTIVE" || !/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(project.projectId ?? "")) {
         return { reason: "gemini_credential_scope_incompatible" };
       }
+      if (account != null && account !== "") {
+        if (typeof account !== "string" || !/^[a-zA-Z0-9_.+-]{1,100}@[a-zA-Z0-9.-]{1,150}$/.test(account)) {
+          return { reason: "gemini_credential_scope_incompatible" };
+        }
+        const resource = "projects/" + project.projectId + "/serviceAccounts/";
+        const serviceAccount = await readJson("https://iam.googleapis.com/v1/" + resource + encodeURIComponent(account),
+          headers, signal, fetcher);
+        const uid = serviceAccount?.uniqueId;
+        // IAM omits the boolean default for active accounts.
+        if (serviceAccount?.projectId !== project.projectId || serviceAccount.email !== account ||
+            typeof uid !== "string" || !/^[1-9][0-9]{0,31}$/.test(uid) ||
+            (serviceAccount.disabled !== undefined && serviceAccount.disabled !== false) ||
+            ![resource + account, resource + uid, parent + "/serviceAccounts/" + account,
+              parent + "/serviceAccounts/" + uid].includes(serviceAccount.name)) {
+          return { reason: "gemini_credential_scope_incompatible" };
+        }
+      }
       const result = normalizeGeminiModel(listed);
-      if (result?.id !== model || !result.methods.includes("generateContent") || !result.inputTokenLimit || !result.outputTokenLimit) {
+      if (result?.id !== model || !result.methods?.includes("generateContent") || !result.inputTokenLimit || !result.outputTokenLimit) {
         return { reason: "gemini_model_unverified" };
       }
       // Read billing last so the freshest administrative fact is as close to
@@ -149,7 +164,7 @@ export function createGeminiProjectVerifier({ readToken, fetcher = fetch, lookup
       if (billing.billingEnabled) return { reason: "gemini_billing_enabled" };
       if (billing.billingAccountName !== undefined && billing.billingAccountName !== "") return { reason: "gemini_billing_linked" };
       return { source: "google_cloud_control_plane", projectNumber, model: result, keyType: account ? "authorization" : "standard",
-        billing: "unlinked_disabled", observedAt, validUntil: observedAt + 20_000, verifiedRemaining: null };
+        serviceAccountVerified: Boolean(account), billing: "unlinked_disabled", observedAt, validUntil: observedAt + 20_000, verifiedRemaining: null };
     } catch (error) {
       return { reason: error?.code === "gemini_verification_rate_limited" ? error.code : "gemini_verification_failed" };
     }

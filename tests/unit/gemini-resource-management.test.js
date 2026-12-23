@@ -1,3 +1,4 @@
+import liveMetadata from "../fixtures/gemini-live-metadata.json";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -201,5 +202,13 @@ it("reports a model no longer listed for a credential without asserting global s
   expect(observation.catalog.models.map(item => item.id)).toEqual([model]);
   expect(observation.history[0].changes).toEqual([
     { kind: "credential_listing_changed", model: model + "-002", before: true, after: false },
+  ]);
+});
+
+it("keeps the live catalog complete when methods are absent and retains explicit empty methods", async () => {
+  const client = createGeminiResourceClient({ fetcher: async () => makeResponse({ models: liveMetadata.models }), now });
+  const { models } = await client.catalog("fixture-api-key");
+  expect(models.map(({ id, methods }) => [id, methods])).toEqual([
+    ["gemini-fixture", ["generateContent"]], ["gemini-unknown-methods", null], ["gemini-no-methods", []],
   ]);
 });

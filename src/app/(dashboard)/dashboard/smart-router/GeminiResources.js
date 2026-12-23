@@ -142,7 +142,7 @@ function ResourceView({ connectionId, runtimeEnabled, api, locale }) {
         <summary>{t("Discovered model capabilities")}</summary>
         <ul className="mt-2 space-y-1 break-words">{data.lifecycle.catalog.models.map(item => <li key={item.id}>
           {item.id} · {value(item.baseModelId)} · {t("Version")} {value(item.version)} · {t("Input tokens")} {value(item.inputTokenLimit)}
-          {" · "}{t("Output tokens")} {value(item.outputTokenLimit)} · {item.methods.join(", ")}
+          {" · "}{t("Output tokens")} {value(item.outputTokenLimit)} · {item.methods === null ? t("Capabilities unknown") : item.methods.length ? item.methods.join(", ") : t("No generation methods listed")}
         </li>)}</ul>
       </details>}
     </>}

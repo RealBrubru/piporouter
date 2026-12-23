@@ -16,7 +16,7 @@ the profile.
 | Evidence | Scope and effect |
 | --- | --- |
 | API Keys `LookupKey` | Uses the official unary gRPC method so the key travels in the TLS request body. Its owning project and non-deleted key resource must match the reviewed project. OAuth scope `cloud-platform.read-only`, permission `apikeys.keys.lookup`. [REST contract](https://cloud.google.com/api-keys/docs/reference/rest/v2/keys/lookupKey) · [RPC contract](https://cloud.google.com/api-keys/docs/reference/rpc/google.api.apikeys.v2) |
-| Key and project metadata | `GetKey` requires `apikeys.keys.get`, validates an API restriction to Generative Language only and detects the presence of a bound service account. If present, its address must belong to the same dedicated project. Resource Manager `projects.get` resolves the project number to the active project ID with `resourcemanager.projects.get`. [Key metadata](https://cloud.google.com/api-keys/docs/reference/rest/v2/projects.locations.keys/get) · [Gemini key types](https://ai.google.dev/gemini-api/docs/api-key) · [Project metadata](https://cloud.google.com/resource-manager/reference/rest/v3/projects/get) |
+| Key and project metadata | `GetKey` requires `apikeys.keys.get`, validates an API restriction to Generative Language only and detects the presence of a bound service account. If present, IAM Service Accounts Get must confirm its exact address, stable unique ID, active status and owning project. The OAuth scope is `iam` and the permission is `iam.serviceAccounts.get`, granted on that one inference account. [IAM ServiceAccounts Get](https://cloud.google.com/iam/docs/reference/rest/v1/projects.serviceAccounts/get). Resource Manager `projects.get` resolves the project number to the active project ID with `resourcemanager.projects.get`. [Key metadata](https://cloud.google.com/api-keys/docs/reference/rest/v2/projects.locations.keys/get) · [Gemini key types](https://ai.google.dev/gemini-api/docs/api-key) · [Project metadata](https://cloud.google.com/resource-manager/reference/rest/v3/projects/get) |
 | Cloud Billing | `getBillingInfo` requires `resourcemanager.projects.get` and the `cloud-billing.readonly` OAuth scope. Only an explicit `billingEnabled: false` and no billing account link can pass. A closed linked account, missing flag, error or enabled billing blocks this path. Billing metadata does not distinguish Prepay from Postpay or prove Free Tier entitlement. [Method](https://cloud.google.com/billing/docs/reference/rest/v1/projects/getBillingInfo) · [Billing fields](https://cloud.google.com/billing/docs/reference/rest/v1/ProjectBillingInfo) |
 | Model and economics | A credential-scoped Models GET must confirm the exact ID, generation method and input/output limits. The separate administrative declaration must record Free Tier, the applicable published zero text rates and a validity window. The versioned execution consent pins the declaration, tariff, key, project and policy. Provider price quotes are unavailable in this profile. [Models API](https://ai.google.dev/api/models) · [Pricing](https://ai.google.dev/gemini-api/docs/pricing) |
 | Quotas | Published and AI Studio limits, transcribed daily provider observations and partial local Usage History retain their Step 229 provenance. Known zero effective limits or transcribed exhaustion deny admission. Remaining provider quota is unknown, so administrator-approved Cold Start is required. Cloud Quotas can return quota configuration where available, without promising remaining capacity for a Gemini model/window. The pilot makes no Cloud Quotas or Monitoring calls and requires neither permission. [Gemini limits](https://ai.google.dev/gemini-api/docs/rate-limits) · [Cloud Quotas API](https://cloud.google.com/docs/quotas/api-overview) |
@@ -24,8 +24,7 @@ the profile.
 Standard keys must already be API-restricted and still accepted by Gemini.
 AI Studio now issues service-account-bound authorization keys by default.
 Verification checks provider metadata for either type, without relying on
-key prefixes. Live compatibility with new authorization keys still needs
-the read-only preflight on the dedicated project. A key or project that
+key prefixes. The live metadata preflight checks authorization keys through IAM on the dedicated project. A key or project that
 cannot be independently verified stays closed. Do not enable billing to
 resolve a verification or eligibility failure.
 
@@ -68,7 +67,9 @@ Gemini's provider day still resets at midnight Pacific. [GenerateContent and usa
    `piporouter-gemini-verifier` without a downloaded service account key.
    Create a project-level custom role with only `apikeys.keys.lookup`,
    `apikeys.keys.get`, and `resourcemanager.projects.get`, and bind it to this
-   service account on the dedicated project. On that service account alone,
+   service account on the dedicated project. Create a second custom role with only
+   `iam.serviceAccounts.get` and grant it on the dedicated inference service
+   account resource alone to the verifier. On the verifier service account alone,
    permit the operator to mint OAuth tokens using
    `iam.serviceAccounts.getAccessToken` (included in Service Account Token
    Creator). Do not grant the verifier permission to fetch key strings,
@@ -127,7 +128,8 @@ email = f"piporouter-gemini-verifier@{project}.iam.gserviceaccount.com"
 owner = subprocess.check_output(["gcloud", "auth", "print-access-token"], text=True).strip()
 url = f"https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/{email}:generateAccessToken"
 payload = {"scope": ["https://www.googleapis.com/auth/cloud-platform.read-only",
-                     "https://www.googleapis.com/auth/cloud-billing.readonly"], "lifetime": "900s"}
+                     "https://www.googleapis.com/auth/cloud-billing.readonly",
+                     "https://www.googleapis.com/auth/iam"], "lifetime": "900s"}
 request = urllib.request.Request(url, data=json.dumps(payload).encode(),
                                  headers={"Authorization": f"Bearer {owner}", "Content-Type": "application/json"})
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -155,7 +157,7 @@ reviewed build with `HOSTNAME=127.0.0.1`,
 Use a separate app `DATA_DIR`, an unused loopback port and the existing
 private preview credentials procedure. Allow egress only to
 `apikeys.googleapis.com`, `cloudresourcemanager.googleapis.com`,
-`cloudbilling.googleapis.com` and `generativelanguage.googleapis.com` over
+`cloudbilling.googleapis.com`, `iam.googleapis.com` and `generativelanguage.googleapis.com` over
 TLS (HTTP/2 required for LookupKey). Do not expose either listener through a
 public relay. Confirm the metadata-only preflight and remain in Free Tier.
 
