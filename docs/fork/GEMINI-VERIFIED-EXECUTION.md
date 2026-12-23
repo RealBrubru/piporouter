@@ -53,7 +53,7 @@ Gemini's provider day still resets at midnight Pacific. [GenerateContent and usa
    the dedicated personal PipoRouter pilot and record its ID and number.
    Leave billing unlinked. In the project's API Library enable **Generative
    Language API**, **API Keys API**, **Cloud Resource Manager API**,
-   **Cloud Billing API** and **IAM Service Account Credentials API**. Enabling
+   **Cloud Billing API**, **IAM API** and **IAM Service Account Credentials API**. Enabling
    the Cloud Billing API does not link a billing account. If setup requires a
    linked account, stop. Import only this project in AI Studio **Dashboard →
    Projects** and complete any required Free Tier project verification.
