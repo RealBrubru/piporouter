@@ -41,6 +41,7 @@ export function readGeminiProjectQuota(db, { project, model, members, at }) {
   const dailyLimit = current ? declaration?.projectLimits?.rpd : null;
   const providerExhaustion = provider?.rpd != null && dailyLimit != null && provider.rpd >= dailyLimit;
   return { scope: "declared_project_model", window, nominal: declaration?.nominalLimits ?? null,
+    declarationStatus: !project ? "unknown" : current ? "declared" : "expired",
     projectLimits: current ? declaration?.projectLimits ?? null : null,
     local: { source: "usage_history", coverage: local.length > 10_000 ? "truncated" : "partial",
       dayRequestRecords: local.length || null, minuteRequestRecords: minute.length || null,

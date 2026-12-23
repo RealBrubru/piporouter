@@ -125,7 +125,7 @@ export function createGeminiProjectResources(db, { proofKey, now = Date.now } = 
       project: project && { ...project, status: current ? "declared" : "expired", source: BILLING },
       ...(model && { quotas: readGeminiProjectQuota(db, { project, model, members, at }),
         resourceEconomics: { tier: current ? project.tier : "unknown", billingMode: current ? project.billingMode : "unknown",
-          freeTierPublished: declaration?.freeTier ?? null, reference, earliestShutdown, lifecycle,
+          freeTierPublished: current ? declaration?.freeTier ?? null : null, reference, earliestShutdown, lifecycle,
           lifecycleSource: declaration?.earliestShutdown ? GEMINI_DEPRECATIONS : null, limitsSource: LIMITS,
           effectiveLimitsSource: AI_STUDIO, reportedCharge: null, additionalChargeExclusion: "unproven",
           monetaryAuthorization: "not_authorized", priceEvidenceUsableForReservation: false } }),

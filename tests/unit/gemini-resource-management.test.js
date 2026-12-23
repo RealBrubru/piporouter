@@ -148,8 +148,8 @@ it("models paid-tier changes, keeps approvals separate and refuses expired decla
   });
   clock = paid.validUntil;
   expect(resources.status(ids[0], model)).toMatchObject({
-    quotas: { projectLimits: null, providerReported: null, verifiedRemaining: null },
-    resourceEconomics: { tier: "unknown", reference: { status: "expired" } },
+    quotas: { declarationStatus: "expired", projectLimits: null, providerReported: null, verifiedRemaining: null },
+    resourceEconomics: { tier: "unknown", freeTierPublished: null, reference: { status: "expired" } },
   });
 });
 

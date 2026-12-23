@@ -40,7 +40,7 @@ function ProjectQuota({ quotas, locale }) {
     <p>{t("Gemini quota day")} {quotas.window?.day} · {quotas.window?.timeZone}</p>
     {quotas.window && <p>{t("Limit renews")} {new Date(quotas.window.resetsAt).toLocaleString(locale, { timeZone: quotas.window.timeZone, timeZoneName: "short" })}</p>}
     <dl className="grid grid-cols-1 gap-1 sm:grid-cols-[auto_1fr]">
-      <dt>{t("Nominal published limits")}</dt><dd>{quotaLimits(quotas.nominal)}</dd>
+      <dt>{t("Nominal published limits")}</dt><dd>{quotaLimits(quotas.nominal)} · {label(quotas.declarationStatus)}</dd>
       <dt>{t("Project limits declared from AI Studio")}</dt><dd>{quotaLimits(quotas.projectLimits)}</dd>
       <dt>{t("Local usage records today")}</dt><dd>{value(quotas.local.dayRequestRecords)}</dd>
       <dt>{t("Local input tokens in the last minute")}</dt><dd>{value(quotas.local.minuteInputTokens)}</dd>
