@@ -1769,6 +1769,8 @@
   "Provider daily usage transcribed by administrator": "Uso diário do provedor transcrito pelo administrador",
   "Verified remaining capacity": "Capacidade restante verificada",
   "Gemini resource evidence could not be loaded.": "Falha ao carregar evidências de recursos do Gemini.",
+  "Latest multi-provider plan": "Último plano entre provedores",
+  "Selected for admission": "Selecionado para admissão",
   "Capabilities unknown": "Capacidades desconhecidas",
   "No generation methods listed": "Nenhum método de geração listado",
   "Gemini collection is disabled in this runtime.": "A coleta do Gemini está desativada neste ambiente.",

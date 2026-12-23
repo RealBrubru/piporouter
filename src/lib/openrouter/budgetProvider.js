@@ -124,7 +124,7 @@ export function createOpenRouterEvidenceStore(db, { proofKey, administrative = f
   };
 }
 
-export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date.now, toolDiagnostics,
+export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date.now, toolDiagnostics, scopedConnectionId,
   evidenceStore = createOpenRouterEvidenceStore(db, { proofKey }), readEvidence = evidenceStore.read }) {
   if (!exactOpenRouterModel(model)) throw new Error("OpenRouter budget requires an exact model variant");
   const canonical = "openrouter/" + model;
@@ -239,9 +239,10 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
   function authorizedKey(key, expectedKeyId, connectionId) {
     const record = readApiKeyByKey(db, key);
     if (!record?.isActive || record.id !== expectedKeyId || record.access?.restricted !== true ||
-        record.access.allow.length !== 1 || record.access.allow[0] !== canonical || record.connectionPolicy.mode !== "restricted" ||
+        (!scopedConnectionId && record.access.allow.length !== 1) || !record.access.allow.includes(canonical) || record.connectionPolicy.mode !== "restricted" ||
         (connectionId && !record.connectionPolicy.connectionIds.includes(connectionId))) return null;
-    return record.connectionPolicy.connectionIds;
+    return scopedConnectionId ? record.connectionPolicy.connectionIds.filter(id => id === scopedConnectionId)
+      : record.connectionPolicy.connectionIds;
   }
 
   async function read(request, routing, expectedKeyId) {

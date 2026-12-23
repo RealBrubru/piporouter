@@ -174,7 +174,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       }
       const previousAttemptId = requestContext?.previousAttemptId;
       version = persist(() => registry.prepare({ request: { id: requestContext?.requestId ?? randomUUID(),
-        route: ROUTE, requestedModel: canonical, receivedAt },
+        route: ROUTE, requestedModel: requestContext?.requestedModel ?? canonical, receivedAt },
         attempt: { id: attemptId, epochId, provider, connectionId,
           ...(previousAttemptId ? { purpose: "fallback", previousAttemptId } : { purpose: "primary" }) },
         eventId: randomUUID(), occurredAt: at, knownAt: at })).version;

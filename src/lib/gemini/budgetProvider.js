@@ -38,7 +38,7 @@ function normalizeCompletion(raw) {
 }
 
 /** First protected Gemini profile: one explicit connection in an isolated store. */
-export function createGeminiBudgetProvider({ db, model, proofKey, verify, live = true, now = Date.now }) {
+export function createGeminiBudgetProvider({ db, model, proofKey, verify, scopedConnectionId, live = true, now = Date.now }) {
   if (!isGeminiModel(model) || typeof verify !== "function") throw new Error("Gemini project verification is required");
   const canonical = "gemini/" + model;
   const resources = createGeminiProjectResources(db, { proofKey, now });
@@ -99,9 +99,10 @@ export function createGeminiBudgetProvider({ db, model, proofKey, verify, live =
   function authorizedKey(key, keyId) {
     const selected = readApiKeyByKey(db, key);
     if (!selected?.isActive || selected.id !== keyId || selected.access?.restricted !== true ||
-        selected.access.allow.length !== 1 || selected.access.allow[0] !== canonical || selected.connectionPolicy.mode !== "restricted" ||
-        selected.connectionPolicy.connectionIds.length !== 1) return null;
-    return selected.connectionPolicy.connectionIds[0];
+        (!scopedConnectionId && selected.access.allow.length !== 1) || !selected.access.allow.includes(canonical) || selected.connectionPolicy.mode !== "restricted" ||
+        (scopedConnectionId ? !selected.connectionPolicy.connectionIds.includes(scopedConnectionId)
+          : selected.connectionPolicy.connectionIds.length !== 1)) return null;
+    return scopedConnectionId ?? selected.connectionPolicy.connectionIds[0];
   }
 
   async function read(request, routing, keyId) {
