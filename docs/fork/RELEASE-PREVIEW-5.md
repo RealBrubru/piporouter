@@ -4,7 +4,7 @@ PipoRouter is open-source infrastructure for managing the AI resources you alrea
 
 **Your AI. Your resources. Your rules.**
 
-Docker Compose and Native Linux install the same application checkpoint, `52579e672d15ee22c57e944d13c53f06fba11ff1`, on Linux AMD64 and ARM64. Native Linux release validation uses Ubuntu 24.04 with systemd.
+Docker Compose and Native Linux install the same application checkpoint, `331493b894f474dfe85e9e42023951b6d0581bca`, on Linux AMD64 and ARM64. Native Linux release validation uses Ubuntu 24.04 with systemd.
 
 ```sh
 # Docker Compose
@@ -32,8 +32,8 @@ Protected execution is experimental and disabled on fresh installations. Operati
 
 | Installer | SHA-256 |
 | --- | --- |
-| [Docker Compose](https://piporouter.com/releases/0.1.0-preview.5/install.sh) | `5ed6cc9190653b5a2fa3866e0c48d884016c7728b79778d3f55e67e3ce94ec5e` |
-| [Native Linux](https://piporouter.com/releases/0.1.0-preview.5/install-native.sh) | `abfa7df974313f8c17113b512ebb5e3675168307d03fa5fdb37e0e8f681ef752` |
+| [Docker Compose](https://piporouter.com/releases/0.1.0-preview.5/install.sh) | `b2f94693233031d5e1f05e81cb3f86234c94924bd44846851b36ff103b11752f` |
+| [Native Linux](https://piporouter.com/releases/0.1.0-preview.5/install-native.sh) | `e6ae2cf2389ac7a314cc8b08e3eadf230548a94deb97c56187d029180ece3d6f` |
 
 [Docker Verified Install](https://github.com/RealBrubru/piporouter/blob/v0.1.0-preview.5/DOCKER.md#verified-install) · [Native Linux Verified Install](https://github.com/RealBrubru/piporouter/blob/v0.1.0-preview.5/NATIVE-LINUX.md#verified-install) · [Português brasileiro](https://piporouter.com/pt-br/)
 

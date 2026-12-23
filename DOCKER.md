@@ -8,7 +8,7 @@ The preview.5 installer builds locally on Linux AMD64 or ARM64 from a verified G
 
 The public Quick Install serves the Docker Compose installer for `0.1.0-preview.5`. The Docker build and install passed on native Linux AMD64 and ARM64 runners.
 
-The versioned installer builds the same application checkpoint as Native Linux, `52579e672d15ee22c57e944d13c53f06fba11ff1`. The installer and its SHA-256 are published separately from the application checkpoint.
+The versioned installer builds the same application checkpoint as Native Linux, `331493b894f474dfe85e9e42023951b6d0581bca`. The installer and its SHA-256 are published separately from the application checkpoint.
 
 ### Quick Install
 
@@ -23,7 +23,7 @@ Quick Install runs the dispatcher received from the project domain. The dispatch
 The command below downloads the immutable installer revision and runs it only after the SHA-256 check succeeds.
 
 ```sh
-(d=$(mktemp -d) && cd "$d" && curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.5/install.sh -o install.sh && echo '5ed6cc9190653b5a2fa3866e0c48d884016c7728b79778d3f55e67e3ce94ec5e  install.sh' | sha256sum -c - && sh install.sh)
+(d=$(mktemp -d) && cd "$d" && curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.5/install.sh -o install.sh && echo 'b2f94693233031d5e1f05e81cb3f86234c94924bd44846851b36ff103b11752f  install.sh' | sha256sum -c - && sh install.sh)
 ```
 
 ### Manual installation
@@ -32,7 +32,7 @@ Use a fresh directory to download, verify and inspect the same immutable install
 
 ```sh
 curl --proto '=https' --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.5/install.sh -o install.sh
-echo '5ed6cc9190653b5a2fa3866e0c48d884016c7728b79778d3f55e67e3ce94ec5e  install.sh' | sha256sum -c - || exit 1
+echo 'b2f94693233031d5e1f05e81cb3f86234c94924bd44846851b36ff103b11752f  install.sh' | sha256sum -c - || exit 1
 less install.sh
 sh install.sh
 ```

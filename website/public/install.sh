@@ -14,11 +14,11 @@ main() {
     case "$#:${1:-}" in
         0:)
             release=releases/0.1.0-preview.5/install.sh
-            digest=5ed6cc9190653b5a2fa3866e0c48d884016c7728b79778d3f55e67e3ce94ec5e
+            digest=b2f94693233031d5e1f05e81cb3f86234c94924bd44846851b36ff103b11752f
             ;;
         1:--native)
             release=releases/0.1.0-preview.5/install-native.sh
-            digest=abfa7df974313f8c17113b512ebb5e3675168307d03fa5fdb37e0e8f681ef752
+            digest=e6ae2cf2389ac7a314cc8b08e3eadf230548a94deb97c56187d029180ece3d6f
             ;;
         1:--help) usage; return ;;
         *) usage >&2; printf '%s\n' 'PipoRouter: invalid arguments.' >&2; exit 2 ;;
