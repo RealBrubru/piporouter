@@ -144,18 +144,26 @@ it("uses the official gRPC lookup path without putting the inference key in a UR
 
 it("settles measured text and reasoning at the approved zero tariff while leaving provider charges unknown", async () => {
   await start({ verify: verifier({ serviceAccountEmail: "fixture@" + projectId + ".iam.gserviceaccount.com" }) });
-  const listener = createGuardPilotListener({ handle: request => routeProtectedGatewayRequest(request, async () => gateway) },
-    { maxBodyBytes: 8192 });
+  let protectedProvider;
+  const listener = createGuardPilotListener({ async handle(request) {
+    const response = await routeProtectedGatewayRequest(request, async () => gateway);
+    protectedProvider = response.headers.get("x-piporouter-protected-provider");
+    return response;
+  } }, { maxBodyBytes: 8192 });
   await listen(listener);
-  let result;
+  let payload;
   try {
-    result = await fetch(new Request("http://127.0.0.1:" + listener.address().port + "/v1/chat/completions", req()));
-    expect(result.headers.get("x-piporouter-protected-provider")).toBe("gemini");
+    const request = req();
+    const result = await fetch("http://127.0.0.1:" + listener.address().port + "/v1/chat/completions", {
+      method: request.method, headers: Object.fromEntries(request.headers), body: await request.text(),
+    });
+    expect(result.status).toBe(200);
+    expect(protectedProvider).toBe("gemini");
+    payload = await result.json();
   } finally {
     await new Promise(resolve => { listener.close(resolve); listener.closeAllConnections(); });
   }
-  expect(result.status).toBe(200);
-  expect(await result.json()).toMatchObject({ choices: [{ message: { content: "OK" } }],
+  expect(payload).toMatchObject({ choices: [{ message: { content: "OK" } }],
     usage: { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18, completion_tokens_details: { reasoning_tokens: 2 } } });
   expect(sent).toHaveLength(1);
   expect(sent[0]).toMatchObject({ path: "/v1beta/models/" + model + ":generateContent",
