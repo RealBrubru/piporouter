@@ -35,20 +35,22 @@ export async function readQuotaDashboard(url, signal, fetchImpl = fetch) {
   const organizations = [];
   const seen = new Set();
   let offset = 0;
+  let geminiResources;
   // Bound a manual refresh even for unusually large installations.
   for (let page = 0; page < 10; page++) {
-    const { data, nextOffset } = await read(`${url}?limit=${pageSize}&offset=${offset}`);
+    const { data, nextOffset, geminiResources: available } = await read(`${url}?limit=${pageSize}&offset=${offset}`);
+    if (available === true) geminiResources = { geminiResources: true };
     for (const organization of data) {
       if (!seen.has(organization.id)) {
         seen.add(organization.id);
         organizations.push(organization);
       }
     }
-    if (nextOffset == null) return { organizations, truncated: false };
+    if (nextOffset == null) return { organizations, truncated: false, ...geminiResources };
     if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) break;
     offset = nextOffset;
   }
-  return { organizations, truncated: true };
+  return { organizations, truncated: true, ...geminiResources };
 }
 
 export function quotaIndicators(reconciliation, group) {

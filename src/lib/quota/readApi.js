@@ -225,7 +225,8 @@ export function createQuotaReadApi({
     try {
       const repository = await openRepository();
       const organizations = repository.listOrganizations().filter(org => canRead(principal, org));
-      return response(page(organizations.map(publicOrganization), pagination));
+      return response({ ...page(organizations.map(publicOrganization), pagination),
+        ...(principal.localAdmin && repository.hasGeminiResources?.() && { geminiResources: true }) });
     } catch {
       return response({ error: "Quota data unavailable" }, 503);
     }

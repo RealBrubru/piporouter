@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { getCurrentLocale, onLocaleChange, translate as t } from "@/i18n/runtime";
 import Button from "@/shared/components/Button";
@@ -281,6 +282,9 @@ export default function Budgets() {
         <p className="font-semibold">{t("Protected Budget Manager transport is simulated only.")}</p>
         <p>{t("Conventional routing is not protected by these budgets.")}</p>
       </div>
+      {index?.geminiResources && <Link className="mb-3 block text-sm text-primary underline" href="/dashboard/smart-router#gemini-resources">
+        {t("View Gemini economic evidence (read-only)")}
+      </Link>}
       {index && <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
         <div className="min-w-0 flex-1">
           <Choice name="selectedScope" label="Choose budget" value={selection ?? ""} onChange={event => { setSelection(event.target.value || null); setMessage(null); }}

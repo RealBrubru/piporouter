@@ -6,7 +6,9 @@ import { createQuotaSecretResolver } from "./secrets.js";
 import { budgetSimulationVerificationKey } from "../auth/dashboardSession.js";
 import { createOpenRouterLifecycle, OPENROUTER_LIFECYCLE_JOB } from "../openrouter/resourceLifecycle.js";
 
-const state = globalThis[Symbol.for("9router.quotaScheduler")] ??= { starting: null, stop: null, scheduler: null, openRouter: null };
+import { createGeminiLifecycle, GEMINI_LIFECYCLE_JOB } from "../gemini/resourceLifecycle.js";
+
+const state = globalThis[Symbol.for("9router.quotaScheduler")] ??= { starting: null, stop: null, scheduler: null, lifecycle: null };
 
 const runtimePhase = env => !["phase-production-build", "phase-export", "phase-static"].includes(env.NEXT_PHASE);
 
@@ -16,8 +18,10 @@ export function quotaSchedulerEnabled(env = process.env) {
 
 export const openRouterDiscoveryEnabled = (env = process.env) => env.OPENROUTER_DISCOVERY_ENABLED === "true" && runtimePhase(env);
 
+export const geminiDiscoveryEnabled = (env = process.env) => env.GEMINI_DISCOVERY_ENABLED === "true" && runtimePhase(env);
+
 export function startQuotaCollector() {
-  if (!quotaSchedulerEnabled() && !openRouterDiscoveryEnabled()) return;
+  if (!quotaSchedulerEnabled() && !openRouterDiscoveryEnabled() && !geminiDiscoveryEnabled()) return;
   if (state.starting) return state.starting;
   state.starting = (async () => {
     const concurrency = Number(process.env.QUOTA_COLLECTOR_CONCURRENCY ?? 2);
@@ -27,16 +31,20 @@ export function startQuotaCollector() {
       allowedRefs: (process.env.QUOTA_COLLECTOR_SECRET_REFS || "").split(",").map(ref => ref.trim()).filter(Boolean),
     });
     const db = await getAdapter();
-    const openRouter = () => createOpenRouterLifecycle(db, { proofKey: budgetSimulationVerificationKey() });
+    const lifecycle = {
+      [OPENROUTER_LIFECYCLE_JOB]: { enabled: openRouterDiscoveryEnabled, open: createOpenRouterLifecycle },
+      [GEMINI_LIFECYCLE_JOB]: { enabled: geminiDiscoveryEnabled, open: createGeminiLifecycle },
+    };
+    const getLifecycle = key => lifecycle[key].open(db, { proofKey: budgetSimulationVerificationKey() });
     const scheduler = createQuotaScheduler({
       repository: createQuotaRepository(db),
       adapters: quotaSchedulerEnabled() ? { openai: createOpenAIQuotaAdapter({ resolveCredential, timeoutMs }) } : {},
-      additionalJobs: at => {
-        if (!openRouterDiscoveryEnabled()) return [];
-        const lifecycle = openRouter();
-        const id = lifecycle.due(at);
-        return id ? [{ key: OPENROUTER_LIFECYCLE_JOB, run: signal => lifecycle.collect(id, { signal }) }] : [];
-      },
+      additionalJobs: at => Object.keys(lifecycle).flatMap(key => {
+        if (!lifecycle[key].enabled()) return [];
+        const service = getLifecycle(key);
+        const id = service.due(at);
+        return id ? [{ key, run: signal => service.collect(id, { signal }) }] : [];
+      }),
       enabled: true, concurrency,
       onError: () => console.warn("[Quota Collector] Scheduler operation failed"),
     });
@@ -46,14 +54,14 @@ export function startQuotaCollector() {
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
       await scheduler.stop();
-      state.starting = state.stop = state.scheduler = state.openRouter = null;
+      state.starting = state.stop = state.scheduler = state.lifecycle = null;
     }
     // Abort fetch and sleeps synchronously before existing SQLite signal hooks.
     process.prependOnceListener("SIGINT", onSignal);
     process.prependOnceListener("SIGTERM", onSignal);
     state.stop = stop;
     state.scheduler = scheduler;
-    state.openRouter = openRouter;
+    state.lifecycle = getLifecycle;
     scheduler.start();
   })().catch(() => {
     state.starting = null;
@@ -62,13 +70,17 @@ export function startQuotaCollector() {
   return state.starting;
 }
 
-export async function refreshOpenRouterLifecycle(id, focusModel) {
-  if (!openRouterDiscoveryEnabled()) return { state: "disabled" };
+async function refreshLifecycle(key, enabled, id, focusModel) {
+  if (!enabled()) return { state: "disabled" };
   await startQuotaCollector();
-  const run = state.scheduler?.runAdditional({ key: OPENROUTER_LIFECYCLE_JOB,
-    run: signal => state.openRouter().collect(id, { manual: true, signal, focusModel }) });
+  const run = state.scheduler?.runAdditional({ key,
+    run: signal => state.lifecycle(key).collect(id, { manual: true, signal, focusModel }) });
   return run ?? { state: state.scheduler ? "busy" : "unavailable" };
 }
+
+export const refreshOpenRouterLifecycle = (id, model) =>
+  refreshLifecycle(OPENROUTER_LIFECYCLE_JOB, openRouterDiscoveryEnabled, id, model);
+export const refreshGeminiLifecycle = id => refreshLifecycle(GEMINI_LIFECYCLE_JOB, geminiDiscoveryEnabled, id);
 
 export async function stopQuotaCollector() {
   await state.starting;

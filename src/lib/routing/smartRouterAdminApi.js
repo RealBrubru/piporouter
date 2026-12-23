@@ -6,12 +6,18 @@ import { readOpenRouterFreeAdmin } from "../openrouter/freeDiscoveryAdmin.js";
 import { inspectProtectedFreeDiscovery } from "../openrouter/protectedFreeInspection.js";
 import { createOpenRouterLifecycle } from "../openrouter/resourceLifecycle.js";
 import { exactOpenRouterModel } from "../modelCatalog/openRouterCatalog.js";
-import { openRouterDiscoveryEnabled, refreshOpenRouterLifecycle } from "../quota/runtime.js";
+import { isGeminiModel } from "../modelCatalog/geminiCatalog.js";
+import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
+import { allowsDirectOpenAiModel } from "../quota/openAiProtectedRequest.js";
+import { createGeminiLifecycle } from "../gemini/resourceLifecycle.js";
+import { createGeminiProjectResources } from "../gemini/projectResources.js";
+import { geminiDiscoveryEnabled, openRouterDiscoveryEnabled, refreshGeminiLifecycle, refreshOpenRouterLifecycle } from "../quota/runtime.js";
 import { exactFields, readSmartRouterPreferences, validId, writeSmartRouterPreferences } from "./smartRouterPreferences.js";
 
 const LIMIT = 100;
 const MODEL = /^openai\/(?!sk-|gh[pousr]_|github_pat_)[a-z0-9][a-z0-9_.:-]{0,100}$/;
-const SECRET = /sk[-_][\w-]+|gh[pousr]_[\w-]+|github_pat_|bearer\s/i;
+const isGeminiIdentity = value => typeof value === "string" && value.startsWith("gemini/") && isGeminiModel(value.slice(7));
+const SECRET = /AIza[\w-]+|sk[-_][\w-]+|gh[pousr]_[\w-]+|github_pat_|bearer\s/i;
 const reply = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "private, no-store" } });
 
 function options(db) {
@@ -31,6 +37,8 @@ function options(db) {
     WHERE provider='openrouter' AND authType='apikey' AND isActive=1 ORDER BY name,id LIMIT ?`, [LIMIT + 1]);
   return { keys: safeRows(keys.slice(0, LIMIT)), connections: safeRows(connections.slice(0, LIMIT)),
     openRouterConnections: safeRows(openRouter.slice(0, LIMIT)),
+    geminiConnections: safeRows(db.all(`SELECT id,${label} FROM providerConnections item
+      WHERE provider='gemini' AND authType='apikey' AND isActive=1 ORDER BY name,id LIMIT ?`, [LIMIT])),
     truncated: keys.length > LIMIT || connections.length > LIMIT || openRouter.length > LIMIT };
 }
 
@@ -66,15 +74,43 @@ function save(db, input) {
   return result ? reply({ preferences: result }) : reply({ code: "router_preferences_changed" }, 409);
 }
 
+function simulateGemini(db, input, now, proofKey, key) {
+  const record = readApiKeyByKey(db, key);
+  if (!record?.isActive || record.connectionPolicy.mode === "invalid") {
+    return reply({ code: "local_key_policy_unavailable", dispatch: "not_authorized" }, 422);
+  }
+  const model = input.model.slice(7);
+  const preferences = readSmartRouterPreferences(db);
+  const evaluatedAt = now();
+  const candidates = db.all(`SELECT id FROM providerConnections WHERE provider='gemini' AND authType='apikey' AND isActive=1
+    ORDER BY id LIMIT ?`, [LIMIT]).filter(row => validId(row.id)).map(({ id }) => ({
+    connectionId: id, provider: "gemini", model: input.model, path: "direct", active: true,
+    cooldownUntil: null, mode: "observation", availability: { status: "unknown", reason: "incompatible" }, operationalPath: "unsupported",
+  }));
+  const connectionIds = record.connectionPolicy.mode === "restricted" ? record.connectionPolicy.connectionIds
+    : candidates.map(candidate => candidate.connectionId);
+  const modelAllowed = allowsDirectOpenAiModel(record, input.model);
+  const plan = planSmartRoute({ strategy: preferences.strategy, priorityOrder: preferences.priorityOrder, evaluatedAt, candidates,
+    request: { model: input.model, access: { connectionIds, models: modelAllowed ? [input.model] : [] }, policy: preferences } });
+  const service = createGeminiProjectResources(db, { proofKey, now: () => evaluatedAt });
+  for (const item of plan.considered) {
+    if (!modelAllowed || !connectionIds.includes(item.connectionId)) continue;
+    const facts = service.status(item.connectionId, model);
+    if (facts?.resourceEconomics) item.evidence.geminiEconomics = facts.resourceEconomics;
+  }
+  return reply({ plan, diagnostics: [] });
+}
+
 async function simulate(db, input, now, proofKey) {
   if (!exactFields(input, ["action", "keyId", "model", "text", "maxCompletionTokens"]) ||
-      !validId(input.keyId) || typeof input.model !== "string" || !MODEL.test(input.model) ||
+      !validId(input.keyId) || typeof input.model !== "string" || (!MODEL.test(input.model) && !isGeminiIdentity(input.model)) ||
       typeof input.text !== "string" || !input.text.trim() || Buffer.byteLength(input.text) > 2048 ||
       !Number.isInteger(input.maxCompletionTokens) || input.maxCompletionTokens < 1 || input.maxCompletionTokens > 256) {
     return reply({ code: "invalid_router_simulation" }, 400);
   }
   const key = db.get("SELECT key FROM apiKeys WHERE id=? AND isActive=1", [input.keyId])?.key;
   if (!key) return reply({ code: "local_key_policy_unavailable", dispatch: "not_authorized" }, 404);
+  if (isGeminiIdentity(input.model)) return simulateGemini(db, input, now, proofKey, key);
   const local = new Request("http://localhost/v1/chat/completions", { method: "POST",
     headers: { authorization: "Bearer " + key, "content-type": "application/json" },
     body: JSON.stringify({ model: input.model, messages: [{ role: "user", content: input.text }],
@@ -93,7 +129,8 @@ async function simulate(db, input, now, proofKey) {
 
 export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSession, read = getAdapter,
   verificationKey = budgetSimulationVerificationKey, now = Date.now, readProtectedFree = inspectProtectedFreeDiscovery,
-  discoveryEnabled = openRouterDiscoveryEnabled, refreshLifecycle = refreshOpenRouterLifecycle } = {}) {
+  discoveryEnabled = openRouterDiscoveryEnabled, refreshLifecycle = refreshOpenRouterLifecycle,
+  geminiEnabled = geminiDiscoveryEnabled, refreshGemini = refreshGeminiLifecycle } = {}) {
   return async request => {
     try {
       const session = await resolveSession(request.cookies?.get("auth_token")?.value);
@@ -106,7 +143,7 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         catch { protectedFreeDiscovery = null; }
         return (db.readTransaction ?? db.transaction).call(db, () =>
           reply({ ...options(db), preferences: readSmartRouterPreferences(db), protectedFreeDiscovery,
-            openRouterDiscoveryEnabled: discoveryEnabled() }));
+            openRouterDiscoveryEnabled: discoveryEnabled(), geminiDiscoveryEnabled: geminiEnabled() }));
       }
       if (request.method !== "POST" || !sameOrigin(request)) return reply({ code: "invalid_router_origin" }, 403);
       const input = await jsonBody(request);
@@ -115,6 +152,32 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         return save(await read(), settings);
       }
       if (input?.action === "simulate") return await simulate(await read(), input, now, verificationKey());
+      if (["read_gemini_resources", "configure_gemini_lifecycle", "refresh_gemini_lifecycle",
+        "bind_gemini_project", "declare_gemini_project"].includes(input?.action)) {
+        const { action, connectionId, model } = input;
+        const fields = {
+          read_gemini_resources: model === undefined ? [] : ["model"],
+          configure_gemini_lifecycle: ["enabled", "intervalMinutes"],
+          refresh_gemini_lifecycle: [],
+          bind_gemini_project: ["projectNumber", "expectedRevision"],
+          declare_gemini_project: ["declaration"],
+        }[action];
+        if (!exactFields(input, ["action", "connectionId", ...fields]) || !validId(connectionId) ||
+            (model !== undefined && !isGeminiModel(model))) return reply({ code: "invalid_router_input" }, 400);
+        const db = await read();
+        const proofKey = verificationKey();
+        const service = createGeminiProjectResources(db, { proofKey, now });
+        const lifecycle = createGeminiLifecycle(db, { proofKey, now });
+        let result;
+        if (action === "bind_gemini_project") result = service.bind(connectionId, input.projectNumber, input.expectedRevision);
+        if (action === "declare_gemini_project") result = service.declare(connectionId, input.declaration);
+        if (action === "configure_gemini_lifecycle") result = lifecycle.configure(connectionId, input.enabled, input.intervalMinutes);
+        if (result === false) return reply({ code: "router_preferences_changed" }, 409);
+        if (result === null || !lifecycle.status(connectionId)) return reply({ code: "invalid_router_input" }, 400);
+        const refresh = action === "refresh_gemini_lifecycle" ? await refreshGemini(connectionId) : null;
+        return (db.readTransaction ?? db.transaction).call(db, () => reply({ lifecycle: lifecycle.status(connectionId),
+          resources: service.status(connectionId, model), refresh, dispatch: "not_authorized" }));
+      }
       if (["read_openrouter_lifecycle", "configure_openrouter_lifecycle", "refresh_openrouter_lifecycle"].includes(input?.action)) {
         const { action, connectionId } = input;
         const configuration = action === "configure_openrouter_lifecycle";

@@ -7,6 +7,8 @@ import Card from "@/shared/components/Card";
 import Input from "@/shared/components/Input";
 import Select from "@/shared/components/Select";
 
+import GeminiResources, { GeminiEconomics } from "./GeminiResources";
+
 const strategies = {
   priority_order: "Priority Order", quota_first: "Quota First", lowest_estimated_cost: "Lowest Estimated Cost",
 };
@@ -207,7 +209,7 @@ function Simulation({ keys, run, busy, dirty }) {
     }}>
       <Choice id="router-key" label="Local API key" value={selection} required onChange={event => setSelection(event.target.value)}
         options={keys.map(({ id, name }) => ({ value: id, label: name ?? t("Unnamed key") + " · " + id.slice(0, 8) }))} />
-      <Input id="router-model" name="model" label={t("Canonical model")} placeholder="openai/model" maxLength={108} required />
+      <Input id="router-model" name="model" label={t("Canonical model")} placeholder="openai/model · gemini/model" maxLength={128} required />
       <Input id="router-output" name="maxCompletionTokens" label={t("Maximum output tokens")} type="number" min={1} max={256} defaultValue={16} required />
       <div>
         <label htmlFor="router-text" className="mb-1.5 block text-sm font-medium">{t("Sample text")}</label>
@@ -340,6 +342,7 @@ function Decision({ result, name, locale }) {
             {reason !== "model_not_authorized" && reasons.length > 0 && <ul className="list-disc space-y-1 pl-5 text-text-muted">
               {reasons.map(text => <li key={text}>{text}</li>)}
             </ul>}
+            {e.geminiEconomics && <GeminiEconomics evidence={e.geminiEconomics} />}
             {e.resourceEconomics && <EconomicDetails economics={e.resourceEconomics} locale={locale} dateFormat={dateFormat} />}
           </article>;
         })}
@@ -587,7 +590,7 @@ export default function SmartRouter() {
     finally { setBusy(false); }
   }
 
-  const name = id => index?.connections.find(item => item.id === id)?.name ?? t("Connection") + " · " + id.slice(0, 8);
+  const name = id => [...(index?.connections ?? []), ...(index?.geminiConnections ?? [])].find(item => item.id === id)?.name ?? t("Connection") + " · " + id.slice(0, 8);
   const dirty = draft !== index?.preferences;
   return <section aria-label={t("Smart Router")} className="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-5">
     <Card title={t("Smart Router")} icon="route">
@@ -608,6 +611,7 @@ export default function SmartRouter() {
       <Simulation keys={index.keys} run={submit} dirty={dirty} busy={busy} />
     </div>}
     {result && <Decision result={result} name={name} locale={locale} />}
+    {index && <GeminiResources connections={index.geminiConnections ?? []} runtimeEnabled={index.geminiDiscoveryEnabled} api={api} locale={locale} />}
     {index && <FreeDiscovery connections={index.openRouterConnections ?? []} protectedEvidence={index.protectedFreeDiscovery}
       runtimeEnabled={index.openRouterDiscoveryEnabled} locale={locale} />}
   </section>;
