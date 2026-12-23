@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { getCurrentLocale, onLocaleChange, translate as t } from "@/i18n/runtime";
 import { formatUsd } from "@/lib/budget/formatUsd.js";
 import Button from "@/shared/components/Button";
@@ -57,6 +57,7 @@ function Fields({ fields }) {
 
 export default function ProtectedOperations() {
   const locale = useSyncExternalStore(onLocaleChange, getCurrentLocale, () => "en");
+  const submissionUsageLabel = useId();
   const [response, setResponse] = useState({});
   const [version, setVersion] = useState(0);
   useEffect(() => {
@@ -88,9 +89,12 @@ export default function ProtectedOperations() {
           ["Daily capacity left", amount(data.budget.dailyRemaining)], ["Monthly capacity left", amount(data.budget.monthlyRemaining)],
           ["Execution status", state(data.execution)],
         ]} />
-        {submissions.limit > 0 && <progress aria-label={t("Daily submission limit usage")} max={submissions.limit}
-          value={Math.min(submissions.used, submissions.limit)}
-          className="block h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-surface-2 [&::-webkit-progress-value]:bg-primary [&::-moz-progress-bar]:bg-primary" />}
+        {submissions.limit > 0 && <>
+          <span id={submissionUsageLabel} className="sr-only">{t("Daily submission limit usage")}</span>
+          <progress aria-labelledby={submissionUsageLabel} max={submissions.limit}
+            value={Math.min(submissions.used, submissions.limit)}
+            className="block h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-surface-2 [&::-webkit-progress-value]:bg-primary [&::-moz-progress-bar]:bg-primary" />
+        </>}
         <Fields fields={[
           ["Accounting day (UTC)", submissions.day], ["Limit renews", date(submissions.renewsAt)],
           ["Daily budget", amount(data.budget.dailyLimit)], ["Monthly budget", amount(data.budget.monthlyLimit)],
