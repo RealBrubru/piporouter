@@ -28,8 +28,15 @@ async function initialize(dir, mode) {
       const { openToolPilotDiagnostics } = await import("../openrouter/toolPilotDiagnostics.js");
       diagnostics = openToolPilotDiagnostics();
     }
+    let verifyGeminiProject;
+    if (mode === "budget_manager" && process.env.PIPOROUTER_GEMINI_VERIFIED_PILOT === "1") {
+      if (process.env.HOSTNAME !== "127.0.0.1") throw new Error("Gemini pilot requires a loopback listener");
+      const { createGeminiProjectVerifier } = await import("../gemini/projectVerifier.js");
+      const tokenFile = join(dir, "gemini-verifier-token");
+      verifyGeminiProject = createGeminiProjectVerifier({ readToken: () => readFileSync(privateGatewayFile(tokenFile), "utf8").trim() });
+    }
     const gateway = await createProtectedGateway({
-      db, conventionalDb, mode, budgetProofKey, toolDiagnostics: diagnostics?.record,
+      db, conventionalDb, mode, budgetProofKey, toolDiagnostics: diagnostics?.record, verifyGeminiProject,
       expectedKeyId: mode === "budget_manager" ? "budget-pilot-local" : "pilot-local",
     });
     return {

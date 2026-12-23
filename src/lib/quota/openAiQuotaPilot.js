@@ -139,10 +139,12 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       }
       const streaming = finalBody.stream === true;
       if (streaming && (provider !== "openrouter" || !streamOwner)) return failure(403, "quota_only_unsupported_submission");
-      const headers = Object.freeze(providerAdapter ? { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }
+      const authHeader = providerAdapter?.authHeader ?? "Authorization";
+      const authValue = authHeader === "Authorization" ? `Bearer ${apiKey}` : apiKey;
+      const headers = Object.freeze(providerAdapter ? { [authHeader]: authValue, "Content-Type": "application/json" }
         : executor.buildHeaders(credentials, false, url, model, finalBody));
-      if (headers.Authorization !== `Bearer ${apiKey}` ||
-          Object.keys(headers).some(name => name !== "Authorization" && name !== "Content-Type")) {
+      if (headers[authHeader] !== authValue ||
+          Object.keys(headers).some(name => name !== authHeader && name !== "Content-Type")) {
         return failure(403, "quota_only_unsupported_submission");
       }
       const transportSignal = streaming
@@ -229,7 +231,8 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
           ((!providerAdapter && (budgetNative || (mode === "quota_guard" && reviewedGuardResponses))) &&
             resolveReviewedModel("openai", json?.model)?.model === model);
         const complete = completeResponse && response.ok && returnedModelMatches &&
-          (!providerAdapter || (receipt?.scope ? receipt.measuredUsageComplete : receipt?.attributable === true)) &&
+          (!providerAdapter || (providerAdapter.completeUsage ? providerAdapter.completeUsage(json) :
+            receipt?.scope ? receipt.measuredUsageComplete : receipt?.attributable === true)) &&
           Array.isArray(json.choices) && json.choices.length === 1 && Boolean(json.choices[0]?.finish_reason) &&
           usage?.inputTokens != null && usage.outputTokens != null;
         let usageEventId;
@@ -287,7 +290,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       if (!validCompletion) return failure(502, "quota_only_unsupported_tool_response");
       if (redirect) return failure(502, "quota_only_redirect");
       if (response.ok && (streaming || !json)) return failure(502, "quota_only_unexpected_response");
-      return response;
+      return providerAdapter?.clientResponse ? providerAdapter.clientResponse(response, json, attemptId) : response;
     } catch (error) {
       const status = stage === "possible" || stage === "done" ? 502 : 503;
       try {

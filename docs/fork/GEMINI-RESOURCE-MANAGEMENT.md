@@ -47,12 +47,15 @@ protected execution. Published or declared zero prices cannot become a Budget
 Manager quote, a reservation, verified quota or a grant to dispatch.
 Conventional routing does not inherit protections from this page.
 
-A Gemini protected text JSON path is deferred. The public catalog response
+The Step 229 administrative collector alone cannot support a protected text JSON path.
+The public catalog response
 cannot establish the credential's project, tier, applicable tariff or
 remaining capacity at the dispatch barrier. The requirements for a later
 opt-in are independently attributable project evidence, reviewed tiered
 pricing including reasoning, chargeable usage and error semantics, and an
-explicit contract for retry-free submission and reconciliation. Streaming,
+explicit contract for retry-free submission and reconciliation. The separate
+[Step 230 isolated pilot](GEMINI-VERIFIED-EXECUTION.md) adds provider-verified
+identity and unlinked billing for a limited JSON profile. Streaming,
 images, audio, hosted tools and grounding are outside this increment.
 
 ## Data handling and billing

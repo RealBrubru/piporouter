@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BUDGET_EXECUTION_BINDINGS_SCOPE, BUDGET_NATIVE_LIVE_EPOCH,
-  BUDGET_NATIVE_LOOPBACK_EPOCH, OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH } from "../budget/budgetExecutionConstants.js";
+  BUDGET_NATIVE_LOOPBACK_EPOCH, OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH,
+  GEMINI_BUDGET_LIVE_EPOCH, GEMINI_BUDGET_LOOPBACK_EPOCH, BUDGET_LIVE_EPOCHS, BUDGET_LOOPBACK_EPOCHS } from "../budget/budgetExecutionConstants.js";
 import { recordProtectedPlanningRefusal } from "../budget/protectedOperations.js";
 import { createOpenAiNativeBudgetPilot } from "../budget/openAiBudgetPilot.js";
 import { createAttemptRegistryRepository } from "../db/repos/attemptRegistryRepo.js";
@@ -17,10 +18,11 @@ export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, i
   const registry = createAttemptRegistryRepository(db, { now });
   const epochId = randomUUID();
   const live = loopbackOrigin === undefined;
-  const [liveVersion, loopbackVersion] = providerAdapter
+  const [liveVersion, loopbackVersion] = providerAdapter?.id === "gemini"
+    ? [GEMINI_BUDGET_LIVE_EPOCH, GEMINI_BUDGET_LOOPBACK_EPOCH] : providerAdapter
     ? [OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH] : [BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH];
-  if (db.get("SELECT 1 FROM inferenceCoverageEpochs WHERE instrumentationVersion IN (?,?) LIMIT 1",
-    live ? [BUDGET_NATIVE_LOOPBACK_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH] : [BUDGET_NATIVE_LIVE_EPOCH, OPENROUTER_BUDGET_LIVE_EPOCH])) {
+  const incompatible = live ? BUDGET_LOOPBACK_EPOCHS : BUDGET_LIVE_EPOCHS;
+  if (db.get(`SELECT 1 FROM inferenceCoverageEpochs WHERE instrumentationVersion IN (${incompatible.map(() => "?").join(",")}) LIMIT 1`, incompatible)) {
     throw new Error("Dedicated budget database cannot mix live and loopback owners");
   }
   const handlers = new Map(connectionIds.map(connectionId => [connectionId,
@@ -94,7 +96,8 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     const result = await adapter.read(request.clone(), { strategy, priorityOrder, allowMonetarySpend,
       zeroAdditionalChargesRequired, allowColdStart,
       allowedModes: preferences.allowedModes.includes("budget_manager") ? ["budget_manager"] : [] }, expectedKeyId);
-    if (!result.snapshot) return refusePlanning(403, result.reason);
+    if (!result.snapshot) return refusePlanning(["daily_submission_limit_reached", "gemini_verification_rate_limited",
+      "gemini_quota_exhausted"].includes(result.reason) ? 429 : 403, result.reason);
     const candidates = result.snapshot.candidates.filter(candidate => ids.has(candidate.connectionId) && candidate.mode === "budget_manager");
     const plan = planSmartRoute({ ...result.snapshot, candidates });
     if (plan.state !== "planned") {

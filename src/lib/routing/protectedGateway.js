@@ -1,3 +1,4 @@
+import { createGeminiBudgetProvider } from "../gemini/budgetProvider.js";
 import { createOpenRouterBudgetProvider } from "../openrouter/budgetProvider.js";
 import { timingSafeEqual } from "node:crypto";
 import { hasProtectedOpenAiAuth } from "../quota/openAiProtectedRequest.js";
@@ -12,7 +13,7 @@ const refuse = protectedGatewayError;
 const MODES = new Set(["quota_guard", "budget_manager", "unified"]);
 
 export async function createProtectedGateway({ db, conventionalDb, mode, expectedKeyId, budgetProofKey,
-  now = Date.now, loopbackOrigin, timeoutMs, toolDiagnostics }) {
+  now = Date.now, loopbackOrigin, timeoutMs, toolDiagnostics, verifyGeminiProject }) {
   if (!MODES.has(mode)) throw new Error("Invalid protected gateway mode");
   const key = db.get("SELECT key FROM apiKeys WHERE id=?", [expectedKeyId])?.key;
   if (!validProtectedGatewayKey(key)) throw new Error("Provision a protected gateway local key");
@@ -27,9 +28,10 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
     throw new Error("Protected gateway mode does not match the provisioned inventory");
   }
   const provider = config.provider === undefined ? "openai" : config.provider;
-  if (provider !== "openai" && !(budgetMode && provider === "openrouter")) {
+  if (provider !== "openai" && !(budgetMode && ["openrouter", "gemini"].includes(provider))) {
     throw new Error("Protected gateway provider does not match the provisioned mode");
   }
+  if (provider === "gemini" && config.connectionIds?.length !== 1) throw new Error("Gemini requires one isolated connection");
   let closing = false;
   const allowed = () => {
     if (closing) return false;
@@ -41,7 +43,9 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
 
   const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs, isGatewayCurrent: allowed };
   const providerAdapter = provider === "openrouter"
-    ? createOpenRouterBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now, toolDiagnostics }) : undefined;
+    ? createOpenRouterBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now, toolDiagnostics })
+    : provider === "gemini" ? createGeminiBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
+      verify: verifyGeminiProject, live: loopbackOrigin === undefined }) : undefined;
   const executor = budgetMode ? createBudgetManagerExecution({ ...options, model: config.model, proofKey: budgetProofKey,
     connectionIds: config.connectionIds, providerAdapter }) : mode === "unified"
     ? createUnifiedResourceRouting({ ...options, model: config.profile.model, profile: config.profile, budgetProofKey, resealBeforeWindow: true,

@@ -1,7 +1,7 @@
 import { exactOpenRouterEndpoint, exactOpenRouterModel, nanoUsd } from "../../modelCatalog/openRouterCatalog.js";
 import { evaluateBudget, rateBudgetUsage } from "../../budget/budget.js";
 import { resolveReviewedModel } from "../../../../open-sse/providers/modelCatalog.js";
-import { BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH } from "../../budget/budgetExecutionConstants.js";
+import { BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH, GEMINI_DEVELOPER_ENDPOINT } from "../../budget/budgetExecutionConstants.js";
 import { createAttemptRegistryRepository } from "./attemptRegistryRepo.js";
 import { fields, opaqueId, requireValue, textId, timestamp } from "./attemptRegistryState.js";
 import { writeReservation } from "./reservationTransaction.js";
@@ -95,7 +95,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     const events = db.all(`SELECT details FROM inferenceAttemptEvents WHERE attemptId=?
       AND kind IN ('acknowledge','returned_model') ORDER BY version DESC`, [row.attemptId]);
     const returnedModel = events.map(entry => JSON.parse(entry.details).returnedModel).find(Boolean);
-    if (row.provider === "openrouter") return returnedModel === row.model;
+    if (["openrouter", "gemini"].includes(row.provider)) return returnedModel === row.model;
     if (!returnedModel || returnedModel === row.model) return true;
     const epoch = attemptRow(row.attemptId)?.instrumentationVersion;
     return [BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH].includes(epoch) && row.provider === "openai" &&
@@ -271,7 +271,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     const evidence = input.priceEvidence;
     if (evidence !== undefined) {
       fields(evidence, ["endpoint", "routeRevision", "observedAt", "validUntil"]);
-      requireValue(exactOpenRouterEndpoint(evidence.endpoint) && LABEL.test(evidence.routeRevision ?? "") &&
+      requireValue((exactOpenRouterEndpoint(evidence.endpoint) || evidence.endpoint === GEMINI_DEVELOPER_ENDPOINT) && LABEL.test(evidence.routeRevision ?? "") &&
         timestamp(evidence.observedAt) < timestamp(evidence.validUntil), "invalid_price_evidence");
     }
     const serialized = JSON.stringify({ scopeId, model, tariffRevision, usage, bindingRevision,
@@ -285,7 +285,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       const at = timestamp(now());
       const attempt = attemptRow(attemptId);
       if (!canUseBudget(attempt) || attempt.receivedAt > at) return deny("attempt_unavailable");
-      if (attempt.provider === "openrouter" && (!evidence || evidence.observedAt > at || at >= evidence.validUntil)) return deny("price_evidence_unavailable");
+      if (["openrouter", "gemini"].includes(attempt.provider) && (!evidence || evidence.observedAt > at || at >= evidence.validUntil)) return deny("price_evidence_unavailable");
       if (!checkSubmission({ scopeId, attempt, model, tariffRevision, bindingRevision }, at)) return deny("submission_changed");
       const row = tariffRow(scopeId, attempt.provider, model);
       if (row?.revision !== tariffRevision || row.savedAt > at) return deny("stale_or_missing_tariff_revision");
@@ -322,7 +322,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       if (ctx.policy.revision !== row.policyRevision) return blocked("policy_changed");
       if (ctx.calendar.day !== row.day || ctx.calendar.period !== row.period) return blocked("budget_window_changed");
       const { bindingRevision, priceEvidence } = JSON.parse(row.estimateInput);
-      if (row.provider === "openrouter" && (!priceEvidence || at >= priceEvidence.validUntil)) return blocked("price_evidence_expired");
+      if (["openrouter", "gemini"].includes(row.provider) && (!priceEvidence || at >= priceEvidence.validUntil)) return blocked("price_evidence_expired");
       if (ctx.submissions && ctx.submissions.used >= ctx.submissions.limit) return blocked("daily_submission_limit_reached");
       if (!checkSubmission({ ...row, attempt, bindingRevision }, at)) return blocked("submission_changed");
       const view = assess(ctx);
