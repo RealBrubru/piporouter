@@ -1,5 +1,5 @@
 import liveMetadata from "../fixtures/gemini-live-metadata.json";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createHttp2Server } from "node:http2";
 import { tmpdir } from "node:os";
@@ -40,7 +40,7 @@ const good = { modelVersion: model, usageMetadata,
 const req = body => new Request("http://127.0.0.1/v1/chat/completions", { method: "POST",
   headers: { authorization: "Bearer " + localKey, "content-type": "application/json" },
   body: JSON.stringify({ model: "gemini/" + model, messages: [{ role: "user", content: "Return OK" }], max_completion_tokens: 32, ...body }) });
-let folder, db, conventional, gateway, upstream, clock, response, status, sent, repo, resources, bindings;
+let folder, db, conventional, gateway, upstream, clock, response, status, sent, repo, resources, bindings, syntheticReply;
 const now = () => clock;
 const listen = server => new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 
@@ -74,7 +74,7 @@ function verifier({ billingEnabled = false, billingAccountName, alias = parent, 
   });
 }
 
-async function start({ verify = verifier(), modelDeclaration = {}, period = 60000, allowColdStart = true, consent = true, limit = 2, provisionOnly = false } = {}) {
+async function start({ verify = verifier(), modelDeclaration = {}, period = 60000, allowColdStart = true, consent = true, limit = 2, provisionOnly = false, conversation = false } = {}) {
   const date = new Date(clock).toISOString();
   db.run("INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt) VALUES (?,'gemini','apikey',1,?,?,?)",
     [id, JSON.stringify({ apiKey }), date, date]);
@@ -88,9 +88,10 @@ async function start({ verify = verifier(), modelDeclaration = {}, period = 6000
   resources.bind(id, projectNumber, null);
   const { revision } = resources.declare(id, { expectedRevision: null, tier: "free", billingMode: "none", validUntil: clock + period,
     models: [{ model, freeTier: true, nominalLimits: { rpd: 20 }, projectLimits: null, earliestShutdown: null, providerDaily: null,
-      tariff: { input: "0", output: "0", cachedInput: null, maxInputTokens: 8192 }, ...modelDeclaration }] });
+      tariff: { input: "0", output: "0", cachedInput: null, maxInputTokens: conversation ? 32768 : 8192 }, ...modelDeclaration }] });
   bindings.enable({ connectionId: id, scopeId, model, enabled: true, riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION,
-    route: { projectNumber, projectRevision: revision, revision: "r1" }, profile: { inputPaddingPercent: 150, maxBodyBytes: 2048, maxCompletionTokens: 32 } });
+    route: { projectNumber, projectRevision: revision, revision: "r1", ...(conversation && { conversation: true, toolCalling: true, thinkingLevels: ["medium"] }) },
+    profile: { inputPaddingPercent: 150, maxBodyBytes: conversation ? 16000 : 2048, maxCompletionTokens: conversation ? 1024 : 32 } });
   if (!consent) bindings.revoke(id, model);
   writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), priorityOrder: [id], strategy: "priority_order",
     allowColdStart, allowedModes: ["budget_manager"], allowMonetarySpend: true });
@@ -114,15 +115,23 @@ beforeEach(async () => {
   sent = [];
   response = good;
   status = 200;
+  syntheticReply = null;
   upstream = createServer(async (request, res) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     sent.push({ path: request.url, headers: request.headers, body: JSON.parse(Buffer.concat(chunks)) });
     if (status === 0) { res.destroy(); return; }
-    const message = request.url === "/api/v1/chat/completions" && response === good
+    let message;
+    try {
+      message = syntheticReply ? syntheticReply(sent.at(-1)) : request.url === "/api/v1/chat/completions" && response === good
       ? { id: "gen-fixture-zero", model: openRouterModel, provider: "Fixture Provider",
         choices: [{ finish_reason: "stop", message: { role: "assistant", content: "OK" } }],
         usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7, is_byok: false, cost: 0 } } : response;
+    } catch (error) {
+      console.error(error.message);
+      res.writeHead(500).end();
+      return;
+    }
     res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(message));
   });
   await listen(upstream);
@@ -281,8 +290,8 @@ const logical = "piporouter/free-text";
 const mixedReq = values => req({ model: logical, ...values });
 
 async function mixed({ geminiFirst = false, verify, free = true, openRouterLimit = 2, shared = false,
-  evidence = "current", openRouterMaxOutput = 256 } = {}) {
-  await start({ provisionOnly: true, verify });
+  evidence = "current", openRouterMaxOutput = 256, conversation = false, geminiLimit = 6 } = {}) {
+  await start({ provisionOnly: true, verify, conversation, limit: geminiLimit });
   const approvedModel = openRouterModel;
   const opening = new Date(now()).toISOString();
   db.run("INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt) VALUES (?,'openrouter','apikey',1,?,?,?)",
@@ -295,16 +304,17 @@ async function mixed({ geminiFirst = false, verify, free = true, openRouterLimit
   repo.configureDailySubmissionLimit(otherScope, openRouterLimit);
   createBudgetExecutionBindings(db, { proofKey, now, provider: "openrouter" }).enable({
     connectionId: openRouterId, scopeId: otherScope, model: approvedModel, enabled: true, riskAccepted: true,
-    acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION, profile: { inputPaddingPercent: 150, maxBodyBytes: 2048, maxCompletionTokens: 32 },
+    acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION, profile: { inputPaddingPercent: 150, maxBodyBytes: conversation ? 16000 : 2048, maxCompletionTokens: conversation ? 1024 : 32 },
     route: { endpoint: "fixture-provider/us", noByok: true, noPrivateRouting: true, revision: "r1" },
   });
   const ends = { observedAt: now() - (evidence === "expired" ? 60_000 : 0),
     validUntil: now() + (evidence === "expired" ? 0 : 60_000) };
   const key = { remaining: "0", evidence: ends };
-  const modelRow = { id: approvedModel, exactSelection: true, textOnly: true, contextLength: 8192,
-    parameters: ["max_tokens"], provenance: { scope: "credential_catalog", ...ends } };
+  const modelRow = { id: approvedModel, exactSelection: true, textOnly: true, contextLength: conversation ? 32768 : 8192,
+    parameters: ["max_tokens", ...(conversation ? ["tools", "tool_choice", "parallel_tool_calls", "reasoning"] : [])], provenance: { scope: "credential_catalog", ...ends } };
   const endpoint = { tag: "fixture-provider/us", providerName: "Fixture Provider", status: evidence === "unavailable" ? 1 : 0,
-    contextLength: 8192, maxInput: 8192, maxOutput: openRouterMaxOutput, parameters: ["max_tokens"],
+    contextLength: conversation ? 32768 : 8192, maxInput: conversation ? 32768 : 8192, maxOutput: openRouterMaxOutput,
+    parameters: ["max_tokens", ...(conversation ? ["tools", "tool_choice", "parallel_tool_calls", "reasoning"] : [])],
     pricing: { prompt: evidence === "changed" ? "0.000001" : "0", completion: "0", request: "0",
       image: "0", input_cache_read: "0" }, provenance: { scope: approvedModel, ...ends } };
   await createOpenRouterEvidenceStore(db, { proofKey }).refresh(openRouterId, approvedModel, { async inspect() {
@@ -314,7 +324,7 @@ async function mixed({ geminiFirst = false, verify, free = true, openRouterLimit
     [JSON.stringify([logical, "gemini/" + model, "openrouter/" + approvedModel]),
       JSON.stringify({ mode: "restricted", connectionIds: [id, openRouterId] })]);
   db.run("UPDATE kv SET value=? WHERE scope='budgetExecutionPilot' AND key='listener'",
-    [JSON.stringify({ provider: "multiple", logicalModel: logical, routes: [
+    [JSON.stringify({ provider: "multiple", logicalModel: logical, conversations: conversation, routes: [
       { provider: "gemini", model, connectionId: id }, { provider: "openrouter", model: approvedModel, connectionId: openRouterId },
     ] })]);
   writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), priorityOrder: geminiFirst ? [id,openRouterId] : [openRouterId,id] });
@@ -429,3 +439,130 @@ it("stops after a lost response even when the alternate is eligible", async () =
   expect(sent).toHaveLength(1);
   expect(db.get("SELECT state FROM budgetCommitments").state).toBe("dispatch_possible");
 });
+
+const sum = { type: "function", function: { name: "local_sum", parameters: { type: "object",
+  properties: { a: { type: "integer" }, b: { type: "integer" } }, required: ["a", "b"] } } };
+const signedParts = [{ text: "fixture thought", thought: true, thoughtSignature: "Zmlyc3Q=" },
+  { functionCall: { name: "local_sum", id: "native-1", args: { a: 17, b: 25 } }, thoughtSignature: "c2Vjb25k" }];
+const resultUsage = { promptTokenCount: 34, candidatesTokenCount: 4, thoughtsTokenCount: 0, toolUsePromptTokenCount: 3, totalTokenCount: 41 };
+const completionWith = parts => ({ modelVersion: model, usageMetadata: resultUsage,
+  candidates: [{ finishReason: "STOP", content: { role: "model", parts } }] });
+
+it("replays ordered Gemini parts across a tool turn with separate settled submissions", async () => {
+  await mixed({ geminiFirst: true, conversation: true, verify: verifier({ listed: { ...listing, inputTokenLimit: 32768, outputTokenLimit: 1024 } }) });
+  response = completionWith(signedParts);
+  const messages = [{ role: "system", content: "Use local tools only." }, { role: "user", content: "Add 17 and 25." }];
+  const first = await gateway.handle(mixedReq({ messages, tools: [sum], max_completion_tokens: 1024, reasoning_effort: "medium" }));
+  expect(first.status).toBe(200);
+  const initial = await first.json();
+  expect(initial.usage).toMatchObject({ prompt_tokens: 37, completion_tokens: 4, total_tokens: 41 });
+  const call = initial.choices[0];
+  expect(call.finish_reason).toBe("tool_calls");
+  expect(call.message.tool_calls[0].function.arguments).toBe('{"a":17,"b":25}');
+  expect(sent[0].body.systemInstruction).toEqual({ parts: [{ text: "Use local tools only." }] });
+  expect(sent[0].body.generationConfig).toMatchObject({ maxOutputTokens: 1024, thinkingConfig: { thinkingLevel: "MEDIUM" } });
+  response = completionWith([{ text: "42" }]);
+  const second = await gateway.handle(mixedReq({ messages: [...messages, call.message,
+    { role: "tool", tool_call_id: call.message.tool_calls[0].id, content: '{"sum":42}' }], tools: [sum] }));
+  expect((await second.json()).choices[0].message.content).toBe("42");
+  expect(sent).toHaveLength(2);
+  expect(sent[1].body.contents[1].parts).toEqual(signedParts);
+  expect(sent[1].body.contents[2].parts).toEqual([{ functionResponse: { name: "local_sum", id: "native-1", response: { output: '{"sum":42}' } } }]);
+  expect(db.all("SELECT provider,state FROM budgetCommitments")).toEqual([
+    { provider: "gemini", state: "measured" }, { provider: "gemini", state: "measured" },
+  ]);
+  expect(db.all("SELECT details FROM inferenceAttemptEvents").map(row => row.details).join("")).not.toContain("c2Vjb25k");
+});
+
+it("refuses missing or altered Gemini context and excludes OpenRouter even during Gemini billing changes", async () => {
+  let paid = false;
+  await mixed({ geminiFirst: true, conversation: true, verify: input => verifier({ billingEnabled: paid })(input) });
+  response = completionWith(signedParts);
+  const user = { role: "user", content: "Add 17 and 25." };
+  const upstream = await gateway.handle(mixedReq({ messages: [user], tools: [sum] }));
+  const assistant = (await upstream.json()).choices[0].message;
+  const tool = { role: "tool", tool_call_id: assistant.tool_calls[0].id, content: "42" };
+  const altered = structuredClone(assistant);
+  altered.reasoning_details[0].data = "A" + altered.reasoning_details[0].data.slice(1);
+  for (const item of [altered, { role: "assistant", content: null, tool_calls: assistant.tool_calls }]) {
+    expect((await gateway.handle(mixedReq({ messages: [user, item, tool], tools: [sum] }))).status).toBe(403);
+  }
+  paid = true;
+  expect((await gateway.handle(mixedReq({ messages: [user, assistant, tool], tools: [sum] }))).status).toBe(403);
+  expect(sent).toHaveLength(1);
+});
+
+it("ports plain text history between available routes without altering text", async () => {
+  await mixed({ conversation: true, geminiFirst: true, geminiLimit: 1 });
+  const messages = [{ role: "system", content: "Keep prior turns." }, { role: "user", content: "Remember blue." }];
+  expect((await gateway.handle(mixedReq({ messages }))).status).toBe(200);
+  messages.push({ role: "assistant", content: "OK" }, { role: "user", content: "Which color?" });
+  expect((await gateway.handle(mixedReq({ messages }))).status).toBe(200);
+  expect(sent[1].path).toBe("/api/v1/chat/completions");
+  expect(sent[1].body.messages).toEqual(messages);
+});
+
+it("holds Gemini after possible send and keeps OpenRouter out of that request", async () => {
+  await mixed({ conversation: true, geminiFirst: true });
+  status = 429;
+  response = { error: { message: "fixture" } };
+  expect((await gateway.handle(mixedReq())).status).toBe(429);
+  expect(sent).toHaveLength(1);
+  expect(db.get("SELECT state FROM budgetCommitments").state).toBe("dispatch_possible");
+  expect(db.get("SELECT value FROM kv WHERE scope='geminiProtectedCooldown'")).toBeTruthy();
+  expect((await gateway.handle(mixedReq({ model: "gemini/" + model }))).status).toBe(403);
+  expect(sent).toHaveLength(1);
+});
+
+
+it.runIf(Boolean(process.env.PIPOROUTER_HERMES_FIXTURE))("serves the isolated Hermes loopback probe", async () => {
+  const directory = process.env.PIPOROUTER_HERMES_FIXTURE;
+  const geminiFirst = process.env.PIPOROUTER_FIXTURE_PRIORITY !== "openrouter";
+  await mixed({ geminiFirst, conversation: true, openRouterMaxOutput: 1024, openRouterLimit: 6,
+    verify: verifier({ listed: { ...listing, inputTokenLimit: 32768, outputTokenLimit: 1024 } }) });
+  syntheticReply = request => {
+    const gemini = request.path.includes(":generateContent");
+    expect(gemini).toBe(geminiFirst);
+    const round = sent.length;
+    if (gemini) {
+      if (round > 1) expect(JSON.stringify(request.body.contents)).toContain("BYFRANGOS-42");
+      if (round === 3) {
+        expect(request.body.contents.at(-2).parts).toEqual(signedParts);
+        expect(request.body.contents.at(-1).parts[0].functionResponse.response.output).toContain("42");
+      }
+      return completionWith(round === 2 ? signedParts : [{ text: round === 1 ? "OK" : "42" }]);
+    }
+    if (round > 1) expect(JSON.stringify(request.body.messages)).toContain("BYFRANGOS-42");
+    const message = { role: "assistant", content: round === 1 ? "OK" : round === 2 ? null : "42" };
+    if (round === 2) message.tool_calls = [{ id: "call-fixture", type: "function",
+      function: { name: "local_sum", arguments: '{"a":17,"b":25}' } }];
+    if (round === 3) expect(request.body.messages.at(-1).content).toContain("42");
+    return { id: "gen-hermes-" + round, model: openRouterModel, provider: "Fixture Provider",
+      choices: [{ index: 0, finish_reason: round === 2 ? "tool_calls" : "stop", message }],
+      usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7, is_byok: false, cost: 0 } };
+  };
+  const listener = createGuardPilotListener({ async handle(request) {
+    const outcome = await gateway.handle(request.clone());
+    if (!outcome.ok) {
+      const input = await request.json();
+      const plan = JSON.parse(db.get("SELECT value FROM kv WHERE scope='multiProviderDiagnostics'")?.value ?? "null");
+      console.log(JSON.stringify({ status: outcome.status, fields: Object.keys(input),
+        roles: input.messages?.map(item => [item.role, Object.keys(item), item.content?.length]),
+        output: input.max_tokens ?? input.max_completion_tokens, parallel: input.parallel_tool_calls,
+        effort: input.reasoning_effort, tools: input.tools?.map(item => Object.keys(item.function)), plan }));
+    }
+    return outcome;
+  } }, { maxBodyBytes: 65536 });
+  const socket = join(directory, "gateway.sock");
+  await new Promise((resolve, reject) => listener.once("error", reject).listen(socket, resolve));
+  chmodSync(socket, 0o666);
+  writeFileSync(join(directory, "ready"), "");
+  try {
+    const deadline = Date.now() + 180000;
+    while (!existsSync(join(directory, "done")) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
+    expect(existsSync(join(directory, "done"))).toBe(true);
+    expect(sent).toHaveLength(3);
+    expect(db.all("SELECT provider,state FROM budgetCommitments")).toEqual(
+      Array.from({ length: 3 }, () => ({ provider: geminiFirst ? "gemini" : "openrouter", state: "measured" })));
+  } finally { await new Promise(resolve => { listener.close(resolve); listener.closeAllConnections(); }); }
+}, 190000);

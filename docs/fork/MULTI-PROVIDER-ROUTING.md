@@ -70,7 +70,7 @@ authorization or a successful upstream response.
 
 ## Gemini for daily Hermes use
 
-The first real Gemini call exercised one text turn. Permanent use needs
+The first real Gemini call exercised one text turn. The opt-in [Hermes conversation profile](HERMES-MULTI-PROVIDER.md) extends the loopback contract while the original inventory keeps its one-message profile. Permanent use needs
 an explicitly approved submission policy, expiry and refresh for
 administrative evidence, provider quota and rate-limit handling, and
 review of context limits as history grows. Measure system messages,

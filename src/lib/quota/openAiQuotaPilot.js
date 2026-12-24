@@ -247,7 +247,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       async function finishAccounting(outcome, { complete, usageEventId, usage, financialReceipt }, providerReceipt, json) {
         const state = ["completed", "provider_error"].includes(outcome) ? "closed" : "uncertain";
         const reason = json?.choices?.[0]?.finish_reason;
-        const finishReason = provider === "openrouter" && outcome === "completed" &&
+        const finishReason = (provider === "openrouter" || provider === "gemini") && outcome === "completed" &&
           ["stop", "length", "tool_calls", "content_filter"].includes(reason) ? reason : undefined;
         write("finish", { state, outcome, ...(providerReceipt ? { providerReceipt } : {}),
           ...(finishReason ? { finishReason } : {}) });
@@ -271,7 +271,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
           track: streamOwner.track });
       }
       const json = !redirect && /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
-        ? await (providerAdapter ? response.clone().text().then(providerAdapter.parse) : response.clone().json()).catch(() => null)
+        ? await (providerAdapter ? response.clone().text().then(value => providerAdapter.parse(value, proof, attemptId)) : response.clone().json()).catch(() => null)
         : null;
       // Persist the response receipt and usage before interpreting tool or text output.
       const receipt = providerAdapter && !redirect

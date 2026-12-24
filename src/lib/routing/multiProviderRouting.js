@@ -4,6 +4,7 @@ import { BUDGET_EXECUTION_BINDINGS_SCOPE } from "../budget/budgetExecutionConsta
 import { createBudgetExecutionBindings } from "../budget/budgetSimulationBindings.js";
 import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { assertQuotaEnforcementStorage } from "../db/repos/reservationTransaction.js";
+import { historyAffinity } from "../gemini/conversation.js";
 import { createGeminiBudgetProvider } from "../gemini/budgetProvider.js";
 import { isGeminiModel } from "../modelCatalog/geminiCatalog.js";
 import { exactOpenRouterModel } from "../modelCatalog/openRouterCatalog.js";
@@ -39,8 +40,8 @@ function loopback(value) {
 /** One isolated owner. Candidate budgets remain independent. */
 export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config, verifyGeminiProject, loopbackOrigins,
   now = Date.now, timeoutMs, isGatewayCurrent }) {
-  const { logicalModel, routes } = config;
-  if (!validLogicalModel(logicalModel) || !Array.isArray(routes) || routes.length !== 2 ||
+  const { logicalModel, routes, conversations = false } = config;
+  if (typeof conversations !== "boolean" || !validLogicalModel(logicalModel) || !Array.isArray(routes) || routes.length !== 2 ||
       routes.some(route => !dial.has(route?.provider) || !validId(route.connectionId) || !loopback(loopbackOrigins?.[route.provider]) ||
         (route.provider === "gemini" ? !isGeminiModel(route.model)
           : !exactOpenRouterModel(route.model) || !route.model.endsWith(":free"))) ||
@@ -60,7 +61,7 @@ export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config
     for (const { provider, model, connectionId } of routes) {
       const options = { db, model, proofKey, now, scopedConnectionId: connectionId };
       const bindings = createBudgetExecutionBindings(db, { now, proofKey, provider });
-      const adapter = provider === "gemini" ? createGeminiBudgetProvider({ ...options, verify: verifyGeminiProject })
+      const adapter = provider === "gemini" ? createGeminiBudgetProvider({ ...options, verify: verifyGeminiProject, conversation: conversations })
         : createOpenRouterBudgetProvider(options);
       const engine = openBudgetExecutionEpoch({ db, model, connectionIds: [connectionId], proofKey, instanceId,
         now, timeoutMs, loopbackOrigin: loopbackOrigins[provider], providerAdapter: adapter });
@@ -90,20 +91,25 @@ export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config
   }
 
   async function route(request) {
-    if (!request.body || Number(request.headers.get("content-length")) > 8192) return refuse(400, "unsupported_direct_request");
+    const limit = conversations ? 65536 : 8192;
+    if (!request.body || Number(request.headers.get("content-length")) > limit) return refuse(400, "unsupported_direct_request");
     const chunks = [];
     let length = 0;
     for await (const part of request.body) {
       length += part.byteLength;
-      if (length > 8192) return refuse(400, "unsupported_direct_request");
+      if (length > limit) return refuse(400, "unsupported_direct_request");
       chunks.push(part);
     }
     let input;
     try { input = JSON.parse(Buffer.concat(chunks)); } catch { return refuse(400, "unsupported_direct_request"); }
     const requested = input?.model;
-    if (typeof requested !== "string" || !validTextRequest(input, requested) || input.messages.length !== 1 ||
-        input.messages[0].role !== "user" || !input.messages[0].content.trim()) return refuse(400, "unsupported_direct_request");
+    if (typeof requested !== "string" || !Array.isArray(input.messages) || !input.messages.length ||
+        (conversations ? (input.stream !== undefined && input.stream !== false) :
+          (!validTextRequest(input, requested) || input.messages.length !== 1 ||
+            input.messages[0].role !== "user" || !input.messages[0].content.trim()))) return refuse(400, "unsupported_direct_request");
     const logical = requested === logicalModel;
+    const affinity = conversations ? historyAffinity(input.messages) : null;
+    if (affinity === "incompatible") return refuse(403, "multi_provider_history_incompatible");
     const eligibleRoutes = routes.filter(({ provider, model }) => logical || requested === provider + "/" + model);
     if (!eligibleRoutes.length) return refuse(403, "model_not_authorized");
     const key = request.headers.get("authorization").split(/[ \t]+/)[1];
@@ -140,6 +146,10 @@ export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config
         const binding = bindings.resolve(connectionId, model, now());
         const candidate = { provider, model, eligible: false, reasons: [] };
         considered.push(candidate);
+        if (affinity && affinity !== provider) {
+          candidate.reasons = ["multi_provider_history_incompatible"];
+          continue;
+        }
         const access = authorized();
         if (!access?.access.allow.includes(canonical) || !access.connectionPolicy.connectionIds.includes(connectionId)) {
           candidate.reasons = ["connection_or_model_not_authorized"];
