@@ -517,8 +517,10 @@ it("holds Gemini after possible send and keeps OpenRouter out of that request", 
 
 it.runIf(Boolean(process.env.PIPOROUTER_HERMES_FIXTURE))("serves the isolated Hermes loopback probe", async () => {
   const directory = process.env.PIPOROUTER_HERMES_FIXTURE;
-  const geminiFirst = process.env.PIPOROUTER_FIXTURE_PRIORITY !== "openrouter";
-  await mixed({ geminiFirst, conversation: true, openRouterMaxOutput: 1024, openRouterLimit: 6,
+  const trialProvider = process.env.PIPOROUTER_MANUAL_TRIAL;
+  const geminiFirst = (trialProvider ?? process.env.PIPOROUTER_FIXTURE_PRIORITY) !== "openrouter";
+  const expected = trialProvider === "openrouter" ? 1 : 3;
+  await mixed({ geminiFirst, trialProvider, conversation: true, openRouterMaxOutput: 1024, openRouterLimit: 6,
     verify: verifier({ listed: { ...listing, inputTokenLimit: 32768, outputTokenLimit: 1024 } }) });
   syntheticReply = request => {
     const gemini = request.path.includes(":generateContent");
@@ -532,6 +534,7 @@ it.runIf(Boolean(process.env.PIPOROUTER_HERMES_FIXTURE))("serves the isolated He
       }
       return completionWith(round === 2 ? signedParts : [{ text: round === 1 ? "OK" : "42" }]);
     }
+    if (trialProvider === "openrouter") expect(request.body.tools).toBeUndefined();
     if (round > 1) expect(JSON.stringify(request.body.messages)).toContain("BYFRANGOS-42");
     const message = { role: "assistant", content: round === 1 ? "OK" : round === 2 ? null : "42" };
     if (round === 2) message.tool_calls = [{ id: "call-fixture", type: "function",
@@ -561,9 +564,9 @@ it.runIf(Boolean(process.env.PIPOROUTER_HERMES_FIXTURE))("serves the isolated He
     const deadline = Date.now() + 180000;
     while (!existsSync(join(directory, "done")) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
     expect(existsSync(join(directory, "done"))).toBe(true);
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(expected);
     expect(db.all("SELECT provider,state FROM budgetCommitments")).toEqual(
-      Array.from({ length: 3 }, () => ({ provider: geminiFirst ? "gemini" : "openrouter", state: "measured" })));
+      Array.from({ length: expected }, () => ({ provider: geminiFirst ? "gemini" : "openrouter", state: "measured" })));
   } finally { await new Promise(resolve => { listener.close(resolve); listener.closeAllConnections(); }); }
 }, 190000);
 
