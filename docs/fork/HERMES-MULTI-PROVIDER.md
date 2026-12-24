@@ -108,7 +108,7 @@ The test verifies the chosen provider, preserved context and signatures,
 and three separate settled submissions. It closes the relay and fixture
 after completion. Use a fresh directory for the other priority.
 
-The mixed gateway remains loopback-only. Live Hermes rollout still
+The standard mixed gateway remains loopback-only. The [one-off validation harness](MULTI-PROVIDER-LIVE-VALIDATION.md) has explicit operator admission and a dedicated capped ledger. Live Hermes rollout still
 requires an approved verifier renewal mechanism, independently verified
 route approvals, and a separately authorized trial. Streaming and
 parallel tools remain future work.

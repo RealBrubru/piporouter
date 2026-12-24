@@ -290,7 +290,7 @@ const logical = "piporouter/free-text";
 const mixedReq = values => req({ model: logical, ...values });
 
 async function mixed({ geminiFirst = false, verify, free = true, openRouterLimit = 2, shared = false,
-  evidence = "current", openRouterMaxOutput = 256, conversation = false, geminiLimit = 6 } = {}) {
+  evidence = "current", openRouterMaxOutput = 256, conversation = false, geminiLimit = 6, trialProvider } = {}) {
   await start({ provisionOnly: true, verify, conversation, limit: geminiLimit });
   const approvedModel = openRouterModel;
   const opening = new Date(now()).toISOString();
@@ -324,13 +324,13 @@ async function mixed({ geminiFirst = false, verify, free = true, openRouterLimit
     [JSON.stringify([logical, "gemini/" + model, "openrouter/" + approvedModel]),
       JSON.stringify({ mode: "restricted", connectionIds: [id, openRouterId] })]);
   db.run("UPDATE kv SET value=? WHERE scope='budgetExecutionPilot' AND key='listener'",
-    [JSON.stringify({ provider: "multiple", logicalModel: logical, conversations: conversation, routes: [
+    [JSON.stringify({ provider: "multiple", logicalModel: logical, conversations: conversation, ...(trialProvider && { liveValidation: true }), routes: [
       { provider: "gemini", model, connectionId: id }, { provider: "openrouter", model: approvedModel, connectionId: openRouterId },
     ] })]);
   writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), priorityOrder: geminiFirst ? [id,openRouterId] : [openRouterId,id] });
   const origin = "http://127.0.0.1:" + upstream.address().port;
   gateway = await createProtectedGateway({ db, conventionalDb: conventional, mode: "multi_provider", expectedKeyId: "pilot",
-    budgetProofKey: proofKey, now, verifyGeminiProject: verify ?? verifier(), loopbackOrigins: { gemini: origin, openrouter: origin } });
+    budgetProofKey: proofKey, now, verifyGeminiProject: verify ?? verifier(), trialProvider, loopbackOrigins: { gemini: origin, openrouter: origin } });
 }
 
 it.each([false, true])("selects the configured provider for the logical model (Gemini first: %s)", async geminiFirst => {
@@ -566,3 +566,51 @@ it.runIf(Boolean(process.env.PIPOROUTER_HERMES_FIXTURE))("serves the isolated He
       Array.from({ length: 3 }, () => ({ provider: geminiFirst ? "gemini" : "openrouter", state: "measured" })));
   } finally { await new Promise(resolve => { listener.close(resolve); listener.closeAllConnections(); }); }
 }, 190000);
+
+it("enforces the isolated trial's lifetime cap and fixed provider at the dispatch barrier", async () => {
+  await mixed({ conversation: true, trialProvider: "gemini", geminiLimit: 10 });
+  expect((await gateway.handle(mixedReq({ model: "openrouter/" + openRouterModel }))).status).toBe(403);
+  for (let turn = 0; turn < 3; turn++) expect((await gateway.handle(mixedReq())).status).toBe(200);
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  clock += 86_400_000;
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(sent).toHaveLength(3);
+  expect(sent.every(row => row.path.endsWith(":generateContent"))).toBe(true);
+});
+
+it("closes the trial on expired or revoked verifier evidence and accepts an atomic token replacement", async () => {
+  const { renameSync, readFileSync } = await import("node:fs");
+  const tokenFile = join(folder, "verifier");
+  writeFileSync(tokenFile, "fixture-token-live", { mode: 0o600 });
+  const base = verifier();
+  let allowed = "fixture-token-live", billingEnabled = false, permissionGranted = true;
+  const verify = async input => {
+    const token = readFileSync(tokenFile, "utf8");
+    if (token !== allowed || !permissionGranted) return { reason: "gemini_verification_failed" };
+    return (billingEnabled ? verifier({ billingEnabled }) : base)(input);
+  };
+  await mixed({ conversation: true, trialProvider: "gemini", verify });
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  allowed = "fixture-token-replacement";
+  // Expiry and permission loss both deny the next submission.
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(readFileSync(tokenFile, "utf8")).toBe("fixture-token-live");
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  writeFileSync(tokenFile + ".new", allowed, { mode: 0o600 });
+  renameSync(tokenFile + ".new", tokenFile);
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  permissionGranted = false;
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  permissionGranted = true;
+  billingEnabled = true;
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(sent).toHaveLength(2);
+});
+
+it("allows only one OpenRouter trial dispatch even with spare daily capacity", async () => {
+  await mixed({ conversation: true, trialProvider: "openrouter", openRouterLimit: 9 });
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].path).toBe("/api/v1/chat/completions");
+});

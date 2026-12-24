@@ -38,11 +38,17 @@ function loopback(value) {
 }
 
 /** One isolated owner. Candidate budgets remain independent. */
-export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config, verifyGeminiProject, loopbackOrigins,
+export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config, verifyGeminiProject, loopbackOrigins, trialProvider,
   now = Date.now, timeoutMs, isGatewayCurrent }) {
   const { logicalModel, routes, conversations = false } = config;
+  const trial = trialProvider !== undefined;
+  const caps = { gemini: 3, openrouter: 1 };
+  if (trial ? (!dial.has(trialProvider) || !conversations || config.liveValidation !== true)
+    : config.liveValidation !== undefined || !loopbackOrigins) {
+    throw new Error("Multi-provider validation requires an explicit isolated trial");
+  }
   if (typeof conversations !== "boolean" || !validLogicalModel(logicalModel) || !Array.isArray(routes) || routes.length !== 2 ||
-      routes.some(route => !dial.has(route?.provider) || !validId(route.connectionId) || !loopback(loopbackOrigins?.[route.provider]) ||
+      routes.some(route => !dial.has(route?.provider) || !validId(route.connectionId) || (loopbackOrigins && !loopback(loopbackOrigins[route.provider])) ||
         (route.provider === "gemini" ? !isGeminiModel(route.model)
           : !exactOpenRouterModel(route.model) || !route.model.endsWith(":free"))) ||
       new Set(routes.map(route => route.provider)).size !== 2 || new Set(routes.map(route => route.connectionId)).size !== 2) {
@@ -64,7 +70,7 @@ export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config
       const adapter = provider === "gemini" ? createGeminiBudgetProvider({ ...options, verify: verifyGeminiProject, conversation: conversations })
         : createOpenRouterBudgetProvider(options);
       const engine = openBudgetExecutionEpoch({ db, model, connectionIds: [connectionId], proofKey, instanceId,
-        now, timeoutMs, loopbackOrigin: loopbackOrigins[provider], providerAdapter: adapter });
+        now, timeoutMs, loopbackOrigin: loopbackOrigins?.[provider], providerAdapter: adapter });
       engines.set(connectionId, { bindings, adapter, engine });
     }
   } catch (error) {
@@ -88,6 +94,12 @@ export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config
          ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`,
       [JSON.stringify({ at: now(), requested, considered, selected })]);
     } catch { /* Advisory diagnostics do not affect dispatch. */ }
+  }
+
+  function trialCapacity(provider) {
+    if (!trial) return true;
+    if (provider !== trialProvider || db.get("SELECT 1 FROM budgetCommitments WHERE state='dispatch_possible' LIMIT 1")) return false;
+    return db.get("SELECT COUNT(*) AS used FROM inferenceAttempts WHERE provider=? AND dispatchAt IS NOT NULL", [provider]).used < caps[provider];
   }
 
   async function route(request) {
@@ -146,6 +158,10 @@ export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config
         const binding = bindings.resolve(connectionId, model, now());
         const candidate = { provider, model, eligible: false, reasons: [] };
         considered.push(candidate);
+        if (!trialCapacity(provider)) {
+          candidate.reasons = [provider === trialProvider ? "trial_capacity_unavailable" : "trial_provider_not_selected"];
+          continue;
+        }
         if (affinity && affinity !== provider) {
           candidate.reasons = ["multi_provider_history_incompatible"];
           continue;
@@ -176,10 +192,10 @@ export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config
       report(requested, considered, selected ? selected.item.provider : null);
       if (!selected || !current()) return previousResponse ?? refuse(403, "multi_provider_no_eligible_route");
       const { item, exact, engine, choice, revision, bindings } = selected;
-      const response = await engine.handle(item.connectionId, exact, body => current() && engine.isCurrent() &&
+      const response = await engine.handle(item.connectionId, exact, body => current() && engine.isCurrent() && trialCapacity(item.provider) &&
         bindings.resolve(item.connectionId, item.model, now()).revision === revision && choice.isCurrent(body),
       { ...context, previousAttemptId: previous });
-      const predecessor = !response.ok && logical && !request.signal.aborted &&
+      const predecessor = !trial && !response.ok && logical && !request.signal.aborted &&
         noSend(db, context.requestId, item.connectionId, engine.epochId);
       if (!predecessor) return response;
       previousResponse = response;
