@@ -1,9 +1,11 @@
 import liveMetadata from "../fixtures/gemini-live-metadata.json";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createHttp2Server } from "node:http2";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { BUDGET_EXECUTION_RISK_VERSION } from "@/lib/budget/budgetExecutionConstants.js";
 import { createBudgetExecutionBindings } from "@/lib/budget/budgetSimulationBindings.js";
@@ -569,6 +571,37 @@ it.runIf(Boolean(process.env.PIPOROUTER_HERMES_FIXTURE))("serves the isolated He
       Array.from({ length: expected }, () => ({ provider: geminiFirst ? "gemini" : "openrouter", state: "measured" })));
   } finally { await new Promise(resolve => { listener.close(resolve); listener.closeAllConnections(); }); }
 }, 190000);
+
+it("keeps preflight out of the trial store and reports provisioning state without credentials", () => {
+  const directory = mkdtempSync(join(tmpdir(), "trial-cli-"));
+  const store = join(directory, "store");
+  const script = fileURLToPath(new URL("../../scripts/multi-provider-live-trial.mjs", import.meta.url));
+  const run = command => spawnSync(process.execPath, [script, command, directory], { encoding: "utf8" });
+  try {
+    const empty = run("status");
+    expect(empty.status).toBe(0);
+    expect(JSON.parse(empty.stdout)).toMatchObject({ state: "uninitialized", possibleSubmissions: 0 });
+
+    for (const [file, value] of Object.entries({
+      "project.json": JSON.stringify({ projectNumber }), "gemini-key": "fixture-key", "gemini-verifier-token": "",
+    })) writeFileSync(join(directory, file), value, { mode: 0o600 });
+    const preflight = run("preflight");
+    expect(preflight.status).toBe(1);
+    expect(JSON.parse(preflight.stdout)).toMatchObject({ gemini: { state: "closed" }, openrouter: { state: "closed" } });
+    expect(existsSync(store)).toBe(false);
+
+    mkdirSync(store, { mode: 0o700 });
+    const partial = run("status");
+    expect(JSON.parse(partial.stdout)).toMatchObject({ state: "incomplete", possibleSubmissions: 0 });
+    const refused = run("init");
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain('{"command":"init","stage":"prepare_storage","reason":"store_already_exists"}');
+    expect(refused.stderr).not.toContain("fixture-key");
+    expect(existsSync(store)).toBe(true);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 it("enforces the isolated trial's lifetime cap and fixed provider at the dispatch barrier", async () => {
   await mixed({ conversation: true, trialProvider: "gemini", geminiLimit: 10 });
