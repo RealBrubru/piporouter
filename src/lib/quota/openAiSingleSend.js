@@ -6,6 +6,18 @@ import { PROVIDERS } from "open-sse/config/providers.js";
 const OPENAI_ENDPOINT = new URL(PROVIDERS.openai.baseUrl);
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
+export class ProtectedTransportError extends Error {
+  constructor(category, phase, elapsedMs, upstreamStatus) {
+    super(category);
+    this.name = category === "transport_deadline" ? "TimeoutError"
+      : category === "transport_cancelled" ? "AbortError" : "ProtectedTransportError";
+    this.category = category;
+    this.phase = phase;
+    this.elapsedMs = elapsedMs;
+    this.upstreamStatus = upstreamStatus;
+  }
+}
+
 /**
  * Build a single-use dispatcher before the persistent barrier. A loopback origin
  * is solely for isolated transport tests; it cannot point to a hostname or proxy.
@@ -39,6 +51,13 @@ export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopb
     signal?.throwIfAborted();
     const timeout = AbortSignal.timeout(timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const started = performance.now();
+    let phase = "connect";
+    let upstreamStatus = null;
+    const failure = (category = "transport_failure") => new ProtectedTransportError(
+      combined.aborted ? (combined.reason?.name === "TimeoutError" ? "transport_deadline" : "transport_cancelled") : category,
+      phase, Math.round(performance.now() - started), upstreamStatus,
+    );
     return new Promise((resolve, reject) => {
       // No agent pool, fetch wrapper, proxy, redirect or application retry.
       const req = request(destination, {
@@ -46,11 +65,13 @@ export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopb
         headers: { ...headers, "Content-Length": Buffer.byteLength(body, "utf8"),
           ...(stream ? { Accept: "text/event-stream", "Accept-Encoding": "identity" } : {}) },
       }, res => {
+        phase = "response_body";
+        upstreamStatus = res.statusCode;
         if (stream && res.statusCode === 200) {
           const type = res.headers["content-type"] ?? "";
           const encoding = res.headers["content-encoding"] ?? "identity";
           if (!/^text\/event-stream(?:\s*;|$)/i.test(type) || !/^identity$/i.test(encoding)) {
-            reject(new Error("Invalid protected SSE response"));
+            reject(failure("response_envelope"));
             res.destroy();
             return;
           }
@@ -63,11 +84,11 @@ export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopb
         }
         let bytes = 0;
         const chunks = [];
-        res.on("error", () => reject(combined.reason ?? new Error("OpenAI response interrupted")));
+        res.on("error", () => reject(failure()));
         res.on("data", chunk => {
           bytes += chunk.length;
           if (bytes > MAX_RESPONSE_BYTES) {
-            reject(new Error("OpenAI response exceeds limit"));
+            reject(failure("response_envelope"));
             res.destroy();
           } else {
             chunks.push(chunk);
@@ -79,11 +100,15 @@ export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopb
             const payload = [204, 205, 304].includes(status) ? null : Buffer.concat(chunks);
             resolve(new Response(payload, { status, headers: res.headers }));
           } catch {
-            reject(new Error("Invalid OpenAI response"));
+            reject(failure("response_envelope"));
           }
         });
       });
-      req.on("error", () => reject(combined.reason ?? new Error("OpenAI transport failed")));
+      req.once("socket", socket => {
+        socket.once("connect", () => { phase = loopback ? "response_headers" : "tls_handshake"; });
+        if (!loopback) socket.once("secureConnect", () => { phase = "response_headers"; });
+      });
+      req.on("error", () => reject(failure()));
       req.end(body);
     });
   };

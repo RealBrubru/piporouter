@@ -101,6 +101,48 @@ the owner lock held that no database, attempt ledger or listener was created.
 If a database exists, inspect the ledger and recover only after ruling out
 possible dispatches. Preserve all financial records.
 
+### Live diagnostic outcome
+
+The first Gemini turn returned HTTP 200 and settled with 1,186 input and 80
+output tokens. The second turn recorded a dispatch barrier and then
+`uncertain / timeout` 30,013 ms later, consistent with the local 30-second
+transport deadline. It recorded no upstream acknowledgment, provider response
+ID or usage. The request passed local history and tool preparation before
+the barrier. The archived relay did not retain connection phases, and the
+dispatcher buffered the JSON response before acknowledging it. The evidence
+cannot distinguish a stalled connection or TLS relay, a wait for headers, a
+partial body or slow generation at the provider. No OpenRouter dispatch was
+recorded.
+
+Trial diagnostics distinguish transport deadlines, cancellation, transport
+errors, request conversion, upstream HTTP errors, response validation and
+accounting failures. A transport failure can report the last phase and a
+numeric upstream HTTP status if headers arrived. Its local attempt ID links
+the private diagnostic to the ledger. The host relay can record its peer
+label, connection phase and timing, with no payloads. These observations are
+diagnostic and do not settle a commitment or prove that the provider executed
+a request. The trial keeps its deadline and forbids retries after possible
+dispatch.
+
+Keep the second reservation in `dispatch_possible`. Gemini
+`generateContent` provides a response identifier in its response. The trial
+has no such identifier for the timed-out attempt, and project usage totals,
+timing and matching token counts cannot establish attribution. Google
+documents AI Studio log storage for paid-tier projects. Keep the Free Tier
+project configuration and existing evidence. A future reconciliation needs
+provider evidence attributable to this attempt and sufficient usage details.
+[GenerateContent response contract](https://ai.google.dev/api/generate-content) ·
+[AI Studio logging](https://ai.google.dev/gemini-api/docs/logs-datasets)
+
+The unresolved-commitment block across both providers is intentional in this
+operator-run pilot. It stops the entire experiment at the first ambiguous
+send, even though the two economic scopes and ledgers are independent.
+A future per-scope policy needs independently verified credentials and
+budgets, separate admission and ownership, a global submission cap, and tests
+that unresolved attempts cannot be replayed or fall back across providers.
+Such a change must also preserve history affinity and fail closed when scope
+identity or coverage is uncertain.
+
 The server accepts the Hermes client through a private Unix socket
 and a loopback relay. Its container has no network interface apart from
 loopback, and its TLS passthrough opens only the required Google APIs

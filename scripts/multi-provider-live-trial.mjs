@@ -77,7 +77,8 @@ async function main() {
         FROM inferenceAttempts a LEFT JOIN budgetCommitments b ON b.attemptId=a.id
         LEFT JOIN inferenceAttemptEvents u ON u.attemptId=a.id AND u.kind='usage'
         LEFT JOIN inferenceAttemptEvents k ON k.attemptId=a.id AND k.kind='acknowledge' ORDER BY a.rowid`).all();
-      console.log(JSON.stringify({ state: "ready", attempts: rows, possibleSubmissions: rows.filter(row => row.dispatchAt != null).length,
+      console.log(JSON.stringify({ state: "ready", attempts: rows,
+        ...(rows.some(row => row.settlement === "dispatch_possible") && { blockedReason: "unresolved_trial" }), possibleSubmissions: rows.filter(row => row.dispatchAt != null).length,
         openEpochs: sql.prepare("SELECT COUNT(*) AS n FROM inferenceCoverageEpochs WHERE closedAt IS NULL").get().n }));
     } finally { sql.close(); }
     return;
@@ -245,7 +246,11 @@ async function main() {
     const { createGuardPilotListener } = await import("../src/lib/quota/guardPilotListener.js");
     stage = "initialize_gateway";
     gateway = await createProtectedGateway({ db, conventionalDb: { all: () => [] }, mode: "multi_provider",
-      expectedKeyId: keyId, budgetProofKey: proofKey, verifyGeminiProject: verify, trialProvider: trial });
+      expectedKeyId: keyId, budgetProofKey: proofKey, verifyGeminiProject: verify, trialProvider: trial,
+      trialDiagnostic: ({ provider, attemptId, category, phase, elapsedMs, upstreamStatus }) => console.error(JSON.stringify({
+        command: "serve", stage: phase, reason: category, provider, attemptId, at: Date.now(),
+        elapsedMs: elapsedMs ?? null, upstreamStatus: upstreamStatus ?? null,
+      })) });
     const router = config.routes.find(item => item.provider === "openrouter");
     const evidence = createOpenRouterEvidenceStore(db, { proofKey });
     const listener = createGuardPilotListener({ async handle(request) {

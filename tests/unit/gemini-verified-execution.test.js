@@ -292,7 +292,7 @@ const logical = "piporouter/free-text";
 const mixedReq = values => req({ model: logical, ...values });
 
 async function mixed({ geminiFirst = false, verify, free = true, openRouterLimit = 2, shared = false,
-  evidence = "current", openRouterMaxOutput = 256, conversation = false, geminiLimit = 6, trialProvider } = {}) {
+  evidence = "current", openRouterMaxOutput = 256, conversation = false, geminiLimit = 6, trialProvider, timeoutMs, trialDiagnostic } = {}) {
   await start({ provisionOnly: true, verify, conversation, limit: geminiLimit });
   const approvedModel = openRouterModel;
   const opening = new Date(now()).toISOString();
@@ -332,7 +332,7 @@ async function mixed({ geminiFirst = false, verify, free = true, openRouterLimit
   writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), priorityOrder: geminiFirst ? [id,openRouterId] : [openRouterId,id] });
   const origin = "http://127.0.0.1:" + upstream.address().port;
   gateway = await createProtectedGateway({ db, conventionalDb: conventional, mode: "multi_provider", expectedKeyId: "pilot",
-    budgetProofKey: proofKey, now, verifyGeminiProject: verify ?? verifier(), trialProvider, loopbackOrigins: { gemini: origin, openrouter: origin } });
+    budgetProofKey: proofKey, now, verifyGeminiProject: verify ?? verifier(), trialProvider, trialDiagnostic, timeoutMs, loopbackOrigins: { gemini: origin, openrouter: origin } });
 }
 
 it.each([false, true])("selects the configured provider for the logical model (Gemini first: %s)", async geminiFirst => {
@@ -474,6 +474,81 @@ it("replays ordered Gemini parts across a tool turn with separate settled submis
     { provider: "gemini", state: "measured" }, { provider: "gemini", state: "measured" },
   ]);
   expect(db.all("SELECT details FROM inferenceAttemptEvents").map(row => row.details).join("")).not.toContain("c2Vjb25k");
+});
+
+it.each([
+  ["waiting for headers", "transport_deadline", "response_headers", null],
+  ["waiting for body", "transport_deadline", "response_body", 200],
+  ["connection reset", "transport_failure", "response_headers", null],
+])("keeps the second tool turn indeterminate when %s", async (fault, category, phase, upstreamStatus) => {
+  const diagnostics = [];
+  await mixed({ geminiFirst: true, conversation: true, trialProvider: "gemini", timeoutMs: 250,
+    trialDiagnostic: value => diagnostics.push(value) });
+  const user = { role: "user", content: "Remember the fixture value and reply OK." };
+  const first = await gateway.handle(mixedReq({ messages: [user], tools: [sum] }));
+  expect(first.status).toBe(200);
+  const assistant = (await first.json()).choices[0].message;
+  const secondTurn = [{ role: "system", content: "Use local tools only." }, user, assistant,
+    { role: "user", content: "Use local_sum to add 17 and 25." }];
+  upstream.removeAllListeners("request");
+  const submissions = [];
+  upstream.on("request", async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    submissions.push({ url: request.url, body: JSON.parse(Buffer.concat(chunks)) });
+    if (fault === "waiting for body") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.write("{");
+    }
+    if (fault === "connection reset") response.destroy();
+  });
+
+  const second = await gateway.handle(mixedReq({ messages: secondTurn, tools: [sum] }));
+  expect(second.status).toBe(502);
+  expect(await second.json()).toEqual({ error: { code: "budget_manager_unavailable", category } });
+  expect(submissions).toHaveLength(1);
+  expect(submissions[0].url).toContain(":generateContent");
+  expect(submissions[0].body.contents.map(item => item.role)).toEqual(["user", "model", "user"]);
+  expect(submissions[0].body.tools[0].functionDeclarations[0].name).toBe("local_sum");
+  expect(diagnostics).toEqual([expect.objectContaining({ provider: "gemini", category, phase, upstreamStatus,
+    attemptId: expect.any(String), elapsedMs: expect.any(Number) })]);
+  expect(JSON.stringify(diagnostics)).not.toContain("local_sum");
+  expect(db.all("SELECT state,outcome FROM inferenceAttempts ORDER BY rowid")).toEqual([
+    { state: "closed", outcome: "completed" },
+    { state: "uncertain", outcome: fault === "connection reset" ? "transport_error" : "timeout" },
+  ]);
+  expect(db.get("SELECT COUNT(*) AS n FROM inferenceAttemptEvents WHERE kind='acknowledge'").n).toBe(1);
+  expect(db.all("SELECT state FROM budgetCommitments ORDER BY rowid")).toEqual([{state: "measured"}, {state: "dispatch_possible"}]);
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(submissions).toHaveLength(1);
+});
+
+it("distinguishes received envelope failures from accounting failures", async () => {
+  const diagnostics = [];
+  await mixed({ geminiFirst: true, conversation: true, trialProvider: "gemini",
+    trialDiagnostic: value => diagnostics.push(value) });
+  response = { modelVersion: model, candidates: [{ finishReason: "STOP", content: { role: "invalid", parts: [{ text: "fixture" }] } }] };
+  const refused = await gateway.handle(mixedReq());
+  expect(refused.status).toBe(502);
+  expect(diagnostics[0]).toMatchObject({ category: "response_envelope", phase: "response_validation", upstreamStatus: 200 });
+  expect(sent).toHaveLength(1);
+  expect(db.get("SELECT outcome FROM inferenceAttempts").outcome).toBe("provider_error");
+});
+
+it("reports a settlement storage failure after an acknowledged response", async () => {
+  const diagnostics = [];
+  await mixed({ geminiFirst: true, conversation: true, trialProvider: "gemini",
+    trialDiagnostic: value => diagnostics.push(value) });
+  db.exec(`CREATE TRIGGER fail_fixture_settlement BEFORE UPDATE OF state ON budgetCommitments
+    WHEN NEW.state='measured' BEGIN SELECT RAISE(ABORT, 'fixture-private-error'); END`);
+  const result = await gateway.handle(mixedReq());
+  expect(result.status).toBe(502);
+  expect(await result.json()).toEqual({ error: { code: "budget_manager_unavailable", category: "accounting_failure" } });
+  expect(diagnostics).toEqual([expect.objectContaining({ category: "accounting_failure", phase: "accounting", upstreamStatus: 200 })]);
+  expect(JSON.stringify(diagnostics)).not.toContain("fixture-private-error");
+  expect(db.get("SELECT COUNT(*) AS n FROM inferenceAttemptEvents WHERE kind='acknowledge'").n).toBe(1);
+  expect(db.get("SELECT state FROM budgetCommitments").state).toBe("dispatch_possible");
+  expect(sent).toHaveLength(1);
 });
 
 it("refuses missing or altered Gemini context and excludes OpenRouter even during Gemini billing changes", async () => {

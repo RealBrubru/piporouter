@@ -38,7 +38,7 @@ function loopback(value) {
 }
 
 /** One isolated owner. Candidate budgets remain independent. */
-export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config, verifyGeminiProject, loopbackOrigins, trialProvider,
+export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config, verifyGeminiProject, loopbackOrigins, trialProvider, trialDiagnostic,
   now = Date.now, timeoutMs, isGatewayCurrent }) {
   const { logicalModel, routes, conversations = false } = config;
   const trial = trialProvider !== undefined;
@@ -176,6 +176,10 @@ export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config
           continue;
         }
         const result = await adapter.read(exact.clone(), routing, expectedKeyId);
+        if (trial && result.reason === "unsupported_direct_request") {
+          try { trialDiagnostic?.({ provider, attemptId: null, category: "request_conversion", phase: "planning" }); }
+          catch { /* Diagnostics never change admission. */ }
+        }
         const plan = result.snapshot && planSmartRoute(result.snapshot);
         const choice = result.budgetSelections?.get(connectionId);
         candidate.reasons = result.reason ? [result.reason] : [...(result.diagnostics?.filter(row => row.connectionId === connectionId)
@@ -194,7 +198,7 @@ export function createMultiProviderRouting({ db, expectedKeyId, proofKey, config
       const { item, exact, engine, choice, revision, bindings } = selected;
       const response = await engine.handle(item.connectionId, exact, body => current() && engine.isCurrent() && trialCapacity(item.provider) &&
         bindings.resolve(item.connectionId, item.model, now()).revision === revision && choice.isCurrent(body),
-      { ...context, previousAttemptId: previous });
+      { ...context, previousAttemptId: previous, diagnostic: trial ? trialDiagnostic : undefined });
       const predecessor = !trial && !response.ok && logical && !request.signal.aborted &&
         noSend(db, context.requestId, item.connectionId, engine.epochId);
       if (!predecessor) return response;
