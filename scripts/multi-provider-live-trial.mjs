@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
@@ -21,14 +22,83 @@ const [command, directory, trial, ...extra] = process.argv.slice(2);
 const supports = ["init", "preflight", "serve", "status"];
 process.umask(0o077);
 
+let stage = "command";
+let scratch;
+const knownFailures = new Set(["invalid_trial_command", "invalid_project", "preflight_required",
+  "store_already_exists", "project_binding_failed", "project_declaration_failed", "budget_binding_failed",
+  "invalid_budget_estimator", "gemini_route_unapproved", "openrouter_route_unapproved",
+  "budget_simulation_credential_unavailable", "budget_simulation_policy_or_tariff_unavailable",
+  "budget_execution_scope_conflict", "zero_additional_charges_required", "routing_preferences_unavailable", "dedicated_trial_store_required", "unresolved_trial", "trial_already_started",
+  "Protected gateway store is not private"]);
+function diagnostic(error) {
+  const systemCodes = ["EACCES", "EADDRINUSE", "EEXIST", "EINVAL", "EIO", "ELOOP", "ENOENT", "ENOSPC",
+    "ENOTDIR", "EPERM", "EROFS", "ERR_MODULE_NOT_FOUND", "ERR_DLOPEN_FAILED", "ERR_SQLITE_ERROR"];
+  const reason = systemCodes.includes(error?.code) ? error.code
+    : knownFailures.has(error?.message) ? error.message : "unexpected_error";
+  return { command: supports.includes(command) ? command : "unknown", stage, reason,
+    ...(reason === "ERR_SQLITE_ERROR" && Number.isInteger(error.errcode) ? { sqliteCode: error.errcode } : {}) };
+}
+const present = file => {
+  try { lstatSync(file); return true; }
+  catch (error) { if (error.code === "ENOENT") return false; throw error; }
+};
+
 async function main() {
   if (!directory || extra.length || !supports.includes(command) ||
       (command === "serve" ? !Object.hasOwn(caps, trial ?? "") : trial !== undefined)) throw new Error("invalid_trial_command");
   const root = resolve(directory);
   const { privateGatewayFile, protectedGatewayFile } = await import("../src/lib/routing/protectedGatewayStore.js");
+  stage = "inspect_directory";
   privateGatewayFile(root, true);
   const store = join(root, "store");
-  process.env.DATA_DIR = store;
+  if (command === "status") {
+    stage = "inspect_store";
+    const file = join(store, "db", "data.sqlite");
+    if (!present(store) || !present(file)) {
+      if (present(store)) privateGatewayFile(store, true);
+      console.log(JSON.stringify({ state: present(store) ? "incomplete" : "uninitialized",
+        attempts: [], possibleSubmissions: 0, openEpochs: 0 }));
+      return;
+    }
+    const sql = new DatabaseSync(protectedGatewayFile(store), { readOnly: true });
+    try {
+      const ready = sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='kv'").get()
+        && sql.prepare("SELECT value FROM kv WHERE scope='budgetExecutionPilot' AND key='listener'").get()
+        && present(join(store, "client-key"));
+      if (!ready) {
+        console.log(JSON.stringify({ state: "incomplete", possibleSubmissions: null, reason: "store_provisioning_incomplete" }));
+        return;
+      }
+      privateGatewayFile(join(store, "client-key"));
+      stage = "read_ledger";
+      const rows = sql.prepare(`SELECT a.provider, a.state, a.outcome, a.dispatchAt, b.state AS settlement, b.reserved, b.measured,
+        json_extract(u.details,'$.inputTokens') AS inputTokens, json_extract(u.details,'$.outputTokens') AS outputTokens,
+        json_extract(k.details,'$.httpStatus') AS httpStatus, json_extract(k.details,'$.providerReceipt.reportedCostUsd') AS reportedUsd
+        FROM inferenceAttempts a LEFT JOIN budgetCommitments b ON b.attemptId=a.id
+        LEFT JOIN inferenceAttemptEvents u ON u.attemptId=a.id AND u.kind='usage'
+        LEFT JOIN inferenceAttemptEvents k ON k.attemptId=a.id AND k.kind='acknowledge' ORDER BY a.rowid`).all();
+      console.log(JSON.stringify({ state: "ready", attempts: rows, possibleSubmissions: rows.filter(row => row.dispatchAt != null).length,
+        openEpochs: sql.prepare("SELECT COUNT(*) AS n FROM inferenceCoverageEpochs WHERE closedAt IS NULL").get().n }));
+    } finally { sql.close(); }
+    return;
+  }
+
+  stage = "prepare_storage";
+  let target = store;
+  if (command === "init") {
+    // DATA_DIR imports may create the configured directory. Provision outside
+    // the published store until SQLite and the client key are both ready.
+    if (present(store)) throw new Error("store_already_exists");
+    target = mkdtempSync(join(root, ".store-init-"));
+  } else if (command === "preflight") {
+    scratch = mkdtempSync(join(tmpdir(), "piporouter-trial-"));
+    target = scratch;
+  } else {
+    protectedGatewayFile(store);
+    privateGatewayFile(join(store, "client-key"));
+  }
+  process.env.DATA_DIR = target;
+  stage = "load_provider_configuration";
   const read = file => readFileSync(privateGatewayFile(join(root, file)), "utf8").trim();
   const project = JSON.parse(read("project.json")).projectNumber;
   if (typeof project !== "string" || !/^[1-9][0-9]{0,19}$/.test(project)) throw new Error("invalid_project");
@@ -74,42 +144,33 @@ async function main() {
   }
 
   if (command === "preflight") {
+    stage = "verify_providers";
     const result = await preflight();
     console.log(JSON.stringify(result));
     if (Object.values(result).some(item => item.state !== "verified" || item.maxOutput < 1024)) process.exitCode = 1;
     return;
   }
-  if (command === "status") {
-    const sql = new DatabaseSync(protectedGatewayFile(store), { readOnly: true });
-    try {
-      const rows = sql.prepare(`SELECT a.provider, a.state, a.outcome, a.dispatchAt, b.state AS settlement, b.reserved, b.measured,
-        json_extract(u.details,'$.inputTokens') AS inputTokens, json_extract(u.details,'$.outputTokens') AS outputTokens,
-        json_extract(k.details,'$.httpStatus') AS httpStatus, json_extract(k.details,'$.providerReceipt.reportedCostUsd') AS reportedUsd
-        FROM inferenceAttempts a LEFT JOIN budgetCommitments b ON b.attemptId=a.id
-        LEFT JOIN inferenceAttemptEvents u ON u.attemptId=a.id AND u.kind='usage'
-        LEFT JOIN inferenceAttemptEvents k ON k.attemptId=a.id AND k.kind='acknowledge' ORDER BY a.rowid`).all();
-      console.log(JSON.stringify({ attempts: rows, possibleSubmissions: rows.filter(row => row.dispatchAt != null).length,
-        openEpochs: sql.prepare("SELECT COUNT(*) AS n FROM inferenceCoverageEpochs WHERE closedAt IS NULL").get().n }));
-    } finally { sql.close(); }
-    return;
-  }
 
+  stage = "load_sqlite_dependencies";
   const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
   if (command === "init") {
+    stage = "verify_providers";
     const checked = await preflight();
     if (Object.values(checked).some(item => item.state !== "verified" || item.maxOutput < 1024)) {
       console.log(JSON.stringify(checked));
       throw new Error("preflight_required");
     }
-    mkdirSync(store, { mode: 0o700 });
-    mkdirSync(join(store, "db"), { mode: 0o700 });
+    stage = "create_sqlite_directory";
+    mkdirSync(join(target, "db"), { mode: 0o700, recursive: true });
     const proofKey = randomBytes(32);
-    writeFileSync(join(store, "proof-key"), proofKey, { flag: "wx" });
-    const file = join(store, "db", "data.sqlite");
+    writeFileSync(join(target, "proof-key"), proofKey, { flag: "wx" });
+    const file = join(target, "db", "data.sqlite");
     const { markGuardPilotDirectory } = await import("../src/lib/quota/guardPilotFiles.js");
     markGuardPilotDirectory(file);
+    stage = "open_sqlite_writer";
     const db = await openQuotaPilotWriter(file, { manageSignals: false });
     try {
+      stage = "migrate_sqlite";
       const { runMigrationOnce } = await import("../src/lib/db/migrate.js");
       const { createBudgetReservationRepository } = await import("../src/lib/db/repos/budgetReservationRepo.js");
       const { createBudgetExecutionBindings } = await import("../src/lib/budget/budgetSimulationBindings.js");
@@ -120,6 +181,7 @@ async function main() {
       const repo = createBudgetReservationRepository(db);
       const routes = [];
       for (const [provider, model] of Object.entries({ gemini, openrouter })) {
+        stage = "provision_" + provider;
         const connectionId = randomUUID(), scopeId = "live-validation-" + provider;
         const apiKey = read(provider + "-key");
         const timestamp = new Date().toISOString();
@@ -141,11 +203,13 @@ async function main() {
           route = { projectNumber: project, projectRevision: declaration.revision, revision: "r1",
             conversation: true, toolCalling: true, thinkingLevels: ["medium"] };
         }
-        createBudgetExecutionBindings(db, { now: Date.now, proofKey, provider }).enable({ connectionId, scopeId, model, route, enabled: true,
+        const binding = createBudgetExecutionBindings(db, { now: Date.now, proofKey, provider }).enable({ connectionId, scopeId, model, route, enabled: true,
           riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION,
           profile: { inputPaddingPercent: 150, maxBodyBytes: 32768, maxCompletionTokens: 1024 } });
+        if (!binding) throw new Error("budget_binding_failed");
         routes.push({ connectionId, provider, model });
       }
+      stage = "provision_logical_alias";
       const key = "pr-protected-" + randomBytes(32).toString("hex");
       db.run("INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy) VALUES (?,?,1,?,1,?,?)",
         [keyId, key, new Date().toISOString(), JSON.stringify([logicalModel, ...routes.map(item => item.provider + "/" + item.model)]),
@@ -156,15 +220,20 @@ async function main() {
       }
       db.run("INSERT INTO kv(scope,key,value) VALUES ('budgetExecutionPilot','listener',?)",
         [JSON.stringify({ provider: "multiple", conversations: true, liveValidation: true, logicalModel, routes })]);
-      writeFileSync(join(root, "client-key"), key + "\n", { flag: "wx" });
-      console.log("Dedicated trial store initialized.");
+      writeFileSync(join(target, "client-key"), key + "\n", { flag: "wx" });
     } finally { db.close(); }
+    stage = "publish_store";
+    if (present(store)) throw new Error("store_already_exists");
+    renameSync(target, store);
+    console.log("Dedicated trial store initialized.");
     return;
   }
 
+  stage = "open_sqlite_writer";
   const db = await openQuotaPilotWriter(protectedGatewayFile(store), { manageSignals: false });
   let gateway;
   try {
+    stage = "verify_trial_ledger";
     const config = JSON.parse(db.get("SELECT value FROM kv WHERE scope='budgetExecutionPilot' AND key='listener'").value);
     if (config.liveValidation !== true) throw new Error("dedicated_trial_store_required");
     if (db.get("SELECT 1 FROM budgetCommitments WHERE state='dispatch_possible' LIMIT 1")) throw new Error("unresolved_trial");
@@ -174,6 +243,7 @@ async function main() {
     const { createOpenRouterEvidenceStore } = await import("../src/lib/openrouter/budgetProvider.js");
     const { createProtectedGateway } = await import("../src/lib/routing/protectedGateway.js");
     const { createGuardPilotListener } = await import("../src/lib/quota/guardPilotListener.js");
+    stage = "initialize_gateway";
     gateway = await createProtectedGateway({ db, conventionalDb: { all: () => [] }, mode: "multi_provider",
       expectedKeyId: keyId, budgetProofKey: proofKey, verifyGeminiProject: verify, trialProvider: trial });
     const router = config.routes.find(item => item.provider === "openrouter");
@@ -186,6 +256,7 @@ async function main() {
       }
       return gateway.handle(request);
     } }, { maxBodyBytes: 32768 });
+    stage = "listen";
     await new Promise((done, failed) => listener.once("error", failed).listen(join(root, "gateway.sock"), done));
     let stopping = false;
     const stop = async () => {
@@ -203,8 +274,11 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  const code = /^[a-z][a-z0-9_]{1,48}$/.test(error?.code ?? error?.message ?? "") ? error.code ?? error.message : "trial_unavailable";
-  console.error(code);
+try {
+  await main();
+} catch (error) {
+  console.error(JSON.stringify(diagnostic(error)));
   process.exitCode = 1;
-});
+} finally {
+  if (scratch) rmSync(scratch, { recursive: true, force: true });
+}

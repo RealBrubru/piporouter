@@ -83,6 +83,24 @@ terminal for the affected request. Tool calling keeps its originating
 provider metadata, and only the local synthetic sum tool is available
 in trial A.
 
+### Initialization and diagnostics
+
+`manage status` distinguishes an uninitialized, incomplete or ready store.
+Preflight uses scratch storage and leaves the store untouched. Init provisions
+SQLite, the proof key, both provider bindings and the local client key in a
+private staging directory. It publishes the directory only after provisioning
+and closing the database. An existing store is refused. The Gemini and
+OpenRouter API keys remain in separate private files.
+
+Failures report the command, stage and a bounded reason code. SQLite failures
+may include a numeric SQLite code. The host wrapper keeps these diagnostics in
+its private directory. Credentials, request bodies, database queries and raw
+exception text are excluded. Keep incomplete stores for offline inspection.
+Before moving an empty directory left by the earlier initializer, confirm with
+the owner lock held that no database, attempt ledger or listener was created.
+If a database exists, inspect the ledger and recover only after ruling out
+possible dispatches. Preserve all financial records.
+
 The server accepts the Hermes client through a private Unix socket
 and a loopback relay. Its container has no network interface apart from
 loopback, and its TLS passthrough opens only the required Google APIs
