@@ -38,7 +38,7 @@ export function copyStandaloneAssets({ projectRoot = process.cwd(), distDir = pr
   // Package the experimental offline provisioning and recovery commands in
   // both distributions. They run only when an operator invokes them.
   for (const name of ["src/lib", "src/shared", "src/sse", "src/i18n",
-    "scripts/quota-guard-pilot.mjs", "scripts/budget-manager-pilot.mjs", "scripts/protected-gateway-recovery.mjs"]) {
+    "scripts/quota-guard-pilot.mjs", "scripts/budget-manager-pilot.mjs", "scripts/multi-provider-live-trial.mjs", "scripts/protected-gateway-recovery.mjs"]) {
     cpSync(resolve(projectRoot, name), resolve(standaloneDir, name), { recursive: true, force: true });
   }
 

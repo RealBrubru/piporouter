@@ -1,9 +1,11 @@
 import liveMetadata from "../fixtures/gemini-live-metadata.json";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createHttp2Server } from "node:http2";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { BUDGET_EXECUTION_RISK_VERSION } from "@/lib/budget/budgetExecutionConstants.js";
 import { createBudgetExecutionBindings } from "@/lib/budget/budgetSimulationBindings.js";
@@ -290,7 +292,7 @@ const logical = "piporouter/free-text";
 const mixedReq = values => req({ model: logical, ...values });
 
 async function mixed({ geminiFirst = false, verify, free = true, openRouterLimit = 2, shared = false,
-  evidence = "current", openRouterMaxOutput = 256, conversation = false, geminiLimit = 6 } = {}) {
+  evidence = "current", openRouterMaxOutput = 256, conversation = false, geminiLimit = 6, trialProvider, timeoutMs, trialDiagnostic } = {}) {
   await start({ provisionOnly: true, verify, conversation, limit: geminiLimit });
   const approvedModel = openRouterModel;
   const opening = new Date(now()).toISOString();
@@ -324,13 +326,13 @@ async function mixed({ geminiFirst = false, verify, free = true, openRouterLimit
     [JSON.stringify([logical, "gemini/" + model, "openrouter/" + approvedModel]),
       JSON.stringify({ mode: "restricted", connectionIds: [id, openRouterId] })]);
   db.run("UPDATE kv SET value=? WHERE scope='budgetExecutionPilot' AND key='listener'",
-    [JSON.stringify({ provider: "multiple", logicalModel: logical, conversations: conversation, routes: [
+    [JSON.stringify({ provider: "multiple", logicalModel: logical, conversations: conversation, ...(trialProvider && { liveValidation: true }), routes: [
       { provider: "gemini", model, connectionId: id }, { provider: "openrouter", model: approvedModel, connectionId: openRouterId },
     ] })]);
   writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), priorityOrder: geminiFirst ? [id,openRouterId] : [openRouterId,id] });
   const origin = "http://127.0.0.1:" + upstream.address().port;
   gateway = await createProtectedGateway({ db, conventionalDb: conventional, mode: "multi_provider", expectedKeyId: "pilot",
-    budgetProofKey: proofKey, now, verifyGeminiProject: verify ?? verifier(), loopbackOrigins: { gemini: origin, openrouter: origin } });
+    budgetProofKey: proofKey, now, verifyGeminiProject: verify ?? verifier(), trialProvider, trialDiagnostic, timeoutMs, loopbackOrigins: { gemini: origin, openrouter: origin } });
 }
 
 it.each([false, true])("selects the configured provider for the logical model (Gemini first: %s)", async geminiFirst => {
@@ -474,6 +476,81 @@ it("replays ordered Gemini parts across a tool turn with separate settled submis
   expect(db.all("SELECT details FROM inferenceAttemptEvents").map(row => row.details).join("")).not.toContain("c2Vjb25k");
 });
 
+it.each([
+  ["waiting for headers", "transport_deadline", "response_headers", null],
+  ["waiting for body", "transport_deadline", "response_body", 200],
+  ["connection reset", "transport_failure", "response_headers", null],
+])("keeps the second tool turn indeterminate when %s", async (fault, category, phase, upstreamStatus) => {
+  const diagnostics = [];
+  await mixed({ geminiFirst: true, conversation: true, trialProvider: "gemini", timeoutMs: 250,
+    trialDiagnostic: value => diagnostics.push(value) });
+  const user = { role: "user", content: "Remember the fixture value and reply OK." };
+  const first = await gateway.handle(mixedReq({ messages: [user], tools: [sum] }));
+  expect(first.status).toBe(200);
+  const assistant = (await first.json()).choices[0].message;
+  const secondTurn = [{ role: "system", content: "Use local tools only." }, user, assistant,
+    { role: "user", content: "Use local_sum to add 17 and 25." }];
+  upstream.removeAllListeners("request");
+  const submissions = [];
+  upstream.on("request", async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    submissions.push({ url: request.url, body: JSON.parse(Buffer.concat(chunks)) });
+    if (fault === "waiting for body") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.write("{");
+    }
+    if (fault === "connection reset") response.destroy();
+  });
+
+  const second = await gateway.handle(mixedReq({ messages: secondTurn, tools: [sum] }));
+  expect(second.status).toBe(502);
+  expect(await second.json()).toEqual({ error: { code: "budget_manager_unavailable", category } });
+  expect(submissions).toHaveLength(1);
+  expect(submissions[0].url).toContain(":generateContent");
+  expect(submissions[0].body.contents.map(item => item.role)).toEqual(["user", "model", "user"]);
+  expect(submissions[0].body.tools[0].functionDeclarations[0].name).toBe("local_sum");
+  expect(diagnostics).toEqual([expect.objectContaining({ provider: "gemini", category, phase, upstreamStatus,
+    attemptId: expect.any(String), elapsedMs: expect.any(Number) })]);
+  expect(JSON.stringify(diagnostics)).not.toContain("local_sum");
+  expect(db.all("SELECT state,outcome FROM inferenceAttempts ORDER BY rowid")).toEqual([
+    { state: "closed", outcome: "completed" },
+    { state: "uncertain", outcome: fault === "connection reset" ? "transport_error" : "timeout" },
+  ]);
+  expect(db.get("SELECT COUNT(*) AS n FROM inferenceAttemptEvents WHERE kind='acknowledge'").n).toBe(1);
+  expect(db.all("SELECT state FROM budgetCommitments ORDER BY rowid")).toEqual([{state: "measured"}, {state: "dispatch_possible"}]);
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(submissions).toHaveLength(1);
+});
+
+it("distinguishes received envelope failures from accounting failures", async () => {
+  const diagnostics = [];
+  await mixed({ geminiFirst: true, conversation: true, trialProvider: "gemini",
+    trialDiagnostic: value => diagnostics.push(value) });
+  response = { modelVersion: model, candidates: [{ finishReason: "STOP", content: { role: "invalid", parts: [{ text: "fixture" }] } }] };
+  const refused = await gateway.handle(mixedReq());
+  expect(refused.status).toBe(502);
+  expect(diagnostics[0]).toMatchObject({ category: "response_envelope", phase: "response_validation", upstreamStatus: 200 });
+  expect(sent).toHaveLength(1);
+  expect(db.get("SELECT outcome FROM inferenceAttempts").outcome).toBe("provider_error");
+});
+
+it("reports a settlement storage failure after an acknowledged response", async () => {
+  const diagnostics = [];
+  await mixed({ geminiFirst: true, conversation: true, trialProvider: "gemini",
+    trialDiagnostic: value => diagnostics.push(value) });
+  db.exec(`CREATE TRIGGER fail_fixture_settlement BEFORE UPDATE OF state ON budgetCommitments
+    WHEN NEW.state='measured' BEGIN SELECT RAISE(ABORT, 'fixture-private-error'); END`);
+  const result = await gateway.handle(mixedReq());
+  expect(result.status).toBe(502);
+  expect(await result.json()).toEqual({ error: { code: "budget_manager_unavailable", category: "accounting_failure" } });
+  expect(diagnostics).toEqual([expect.objectContaining({ category: "accounting_failure", phase: "accounting", upstreamStatus: 200 })]);
+  expect(JSON.stringify(diagnostics)).not.toContain("fixture-private-error");
+  expect(db.get("SELECT COUNT(*) AS n FROM inferenceAttemptEvents WHERE kind='acknowledge'").n).toBe(1);
+  expect(db.get("SELECT state FROM budgetCommitments").state).toBe("dispatch_possible");
+  expect(sent).toHaveLength(1);
+});
+
 it("refuses missing or altered Gemini context and excludes OpenRouter even during Gemini billing changes", async () => {
   let paid = false;
   await mixed({ geminiFirst: true, conversation: true, verify: input => verifier({ billingEnabled: paid })(input) });
@@ -517,8 +594,10 @@ it("holds Gemini after possible send and keeps OpenRouter out of that request", 
 
 it.runIf(Boolean(process.env.PIPOROUTER_HERMES_FIXTURE))("serves the isolated Hermes loopback probe", async () => {
   const directory = process.env.PIPOROUTER_HERMES_FIXTURE;
-  const geminiFirst = process.env.PIPOROUTER_FIXTURE_PRIORITY !== "openrouter";
-  await mixed({ geminiFirst, conversation: true, openRouterMaxOutput: 1024, openRouterLimit: 6,
+  const trialProvider = process.env.PIPOROUTER_MANUAL_TRIAL;
+  const geminiFirst = (trialProvider ?? process.env.PIPOROUTER_FIXTURE_PRIORITY) !== "openrouter";
+  const expected = trialProvider === "openrouter" ? 1 : 3;
+  await mixed({ geminiFirst, trialProvider, conversation: true, openRouterMaxOutput: 1024, openRouterLimit: 6,
     verify: verifier({ listed: { ...listing, inputTokenLimit: 32768, outputTokenLimit: 1024 } }) });
   syntheticReply = request => {
     const gemini = request.path.includes(":generateContent");
@@ -532,6 +611,7 @@ it.runIf(Boolean(process.env.PIPOROUTER_HERMES_FIXTURE))("serves the isolated He
       }
       return completionWith(round === 2 ? signedParts : [{ text: round === 1 ? "OK" : "42" }]);
     }
+    if (trialProvider === "openrouter") expect(request.body.tools).toBeUndefined();
     if (round > 1) expect(JSON.stringify(request.body.messages)).toContain("BYFRANGOS-42");
     const message = { role: "assistant", content: round === 1 ? "OK" : round === 2 ? null : "42" };
     if (round === 2) message.tool_calls = [{ id: "call-fixture", type: "function",
@@ -561,8 +641,87 @@ it.runIf(Boolean(process.env.PIPOROUTER_HERMES_FIXTURE))("serves the isolated He
     const deadline = Date.now() + 180000;
     while (!existsSync(join(directory, "done")) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 100));
     expect(existsSync(join(directory, "done"))).toBe(true);
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(expected);
     expect(db.all("SELECT provider,state FROM budgetCommitments")).toEqual(
-      Array.from({ length: 3 }, () => ({ provider: geminiFirst ? "gemini" : "openrouter", state: "measured" })));
+      Array.from({ length: expected }, () => ({ provider: geminiFirst ? "gemini" : "openrouter", state: "measured" })));
   } finally { await new Promise(resolve => { listener.close(resolve); listener.closeAllConnections(); }); }
 }, 190000);
+
+it("keeps preflight out of the trial store and reports provisioning state without credentials", () => {
+  const directory = mkdtempSync(join(tmpdir(), "trial-cli-"));
+  const store = join(directory, "store");
+  const script = fileURLToPath(new URL("../../scripts/multi-provider-live-trial.mjs", import.meta.url));
+  const run = command => spawnSync(process.execPath, [script, command, directory], { encoding: "utf8" });
+  try {
+    const empty = run("status");
+    expect(empty.status).toBe(0);
+    expect(JSON.parse(empty.stdout)).toMatchObject({ state: "uninitialized", possibleSubmissions: 0 });
+
+    for (const [file, value] of Object.entries({
+      "project.json": JSON.stringify({ projectNumber }), "gemini-key": "fixture-key", "gemini-verifier-token": "",
+    })) writeFileSync(join(directory, file), value, { mode: 0o600 });
+    const preflight = run("preflight");
+    expect(preflight.status).toBe(1);
+    expect(JSON.parse(preflight.stdout)).toMatchObject({ gemini: { state: "closed" }, openrouter: { state: "closed" } });
+    expect(existsSync(store)).toBe(false);
+
+    mkdirSync(store, { mode: 0o700 });
+    const partial = run("status");
+    expect(JSON.parse(partial.stdout)).toMatchObject({ state: "incomplete", possibleSubmissions: 0 });
+    const refused = run("init");
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain('{"command":"init","stage":"prepare_storage","reason":"store_already_exists"}');
+    expect(refused.stderr).not.toContain("fixture-key");
+    expect(existsSync(store)).toBe(true);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("enforces the isolated trial's lifetime cap and fixed provider at the dispatch barrier", async () => {
+  await mixed({ conversation: true, trialProvider: "gemini", geminiLimit: 10 });
+  expect((await gateway.handle(mixedReq({ model: "openrouter/" + openRouterModel }))).status).toBe(403);
+  for (let turn = 0; turn < 3; turn++) expect((await gateway.handle(mixedReq())).status).toBe(200);
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  clock += 86_400_000;
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(sent).toHaveLength(3);
+  expect(sent.every(row => row.path.endsWith(":generateContent"))).toBe(true);
+});
+
+it("closes the trial on expired or revoked verifier evidence and accepts an atomic token replacement", async () => {
+  const { renameSync, readFileSync } = await import("node:fs");
+  const tokenFile = join(folder, "verifier");
+  writeFileSync(tokenFile, "fixture-token-live", { mode: 0o600 });
+  const base = verifier();
+  let allowed = "fixture-token-live", billingEnabled = false, permissionGranted = true;
+  const verify = async input => {
+    const token = readFileSync(tokenFile, "utf8");
+    if (token !== allowed || !permissionGranted) return { reason: "gemini_verification_failed" };
+    return (billingEnabled ? verifier({ billingEnabled }) : base)(input);
+  };
+  await mixed({ conversation: true, trialProvider: "gemini", verify });
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  allowed = "fixture-token-replacement";
+  // Expiry and permission loss both deny the next submission.
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(readFileSync(tokenFile, "utf8")).toBe("fixture-token-live");
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  writeFileSync(tokenFile + ".new", allowed, { mode: 0o600 });
+  renameSync(tokenFile + ".new", tokenFile);
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  permissionGranted = false;
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  permissionGranted = true;
+  billingEnabled = true;
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(sent).toHaveLength(2);
+});
+
+it("allows only one OpenRouter trial dispatch even with spare daily capacity", async () => {
+  await mixed({ conversation: true, trialProvider: "openrouter", openRouterLimit: 9 });
+  expect((await gateway.handle(mixedReq())).status).toBe(200);
+  expect((await gateway.handle(mixedReq())).status).toBe(403);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].path).toBe("/api/v1/chat/completions");
+});
