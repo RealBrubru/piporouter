@@ -117,7 +117,7 @@ export function createResourceLifecycle(db, { provider, namespace, proofKey, now
     let partial = false;
     try {
       ({ partial, ...published } = await observe({
-        target, previous, focusModel, signal: operationSignal,
+        target, previous, manual, focusModel, signal: operationSignal,
         readShared: key => get(db, GLOBAL, key),
         writeShared: (key, value) => write(() => {
           if (lease()?.token === ticket.token) set(db, GLOBAL, key, value);

@@ -17,6 +17,7 @@ import { copilotBillingEnabled, refreshCopilotBilling, geminiDiscoveryEnabled, o
 import { exactFields, readSmartRouterPreferences, validId, writeSmartRouterPreferences } from "./smartRouterPreferences.js";
 
 const LIMIT = 100;
+const COPILOT_ACCOUNT = /^(personal|organization|enterprise)-[0-9]{1,20}$/;
 const MODEL = /^openai\/(?!sk-|gh[pousr]_|github_pat_)[a-z0-9][a-z0-9_.:-]{0,100}$/;
 const isGeminiIdentity = value => typeof value === "string" && value.startsWith("gemini/") && isGeminiModel(value.slice(7));
 const SECRET = /AIza[\w-]+|sk[-_][\w-]+|gh[pousr]_[\w-]+|github_pat_|bearer\s/i;
@@ -144,6 +145,13 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
       if (session.oidc || session.saml) return reply({ code: "local_admin_required" }, 403);
       if (request.method === "GET") {
         const db = await read();
+        const params = new URL(request.url).searchParams;
+        if (params.has("copilotAccount")) {
+          const id = params.get("copilotAccount");
+          if (params.size !== 1 || !COPILOT_ACCOUNT.test(id)) return reply({ code: "invalid_router_input" }, 400);
+          const resource = createCopilotLifecycle(db, { now }).status(id);
+          return resource ? reply({ resource, dispatch: "not_authorized" }) : reply({ code: "invalid_router_input" }, 404);
+        }
         let protectedFreeDiscovery;
         try { protectedFreeDiscovery = readProtectedFree(now); }
         catch { protectedFreeDiscovery = null; }
@@ -174,7 +182,7 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         } else {
           const configure = action === "configure_copilot_billing";
           if (!exactFields(input, configure ? ["action", "id", "enabled", "intervalMinutes"] : ["action", "id"]) ||
-              typeof id !== "string" || !/^(personal|organization|enterprise)-[0-9]{1,20}$/.test(id) ||
+              typeof id !== "string" || !COPILOT_ACCOUNT.test(id) ||
               !service.status(id) || (configure && !service.configure(id, input.enabled, input.intervalMinutes))) {
             return reply({ code: "invalid_router_input" }, 400);
           }

@@ -41,7 +41,7 @@ function fixture({ profile, credits, premium } = {}) {
     if (address.pathname === "/user") return profile ?? Response.json({ id: 12345, login: "Fixture-User", type: "User" });
     const month = Number(address.searchParams.get("month"));
     if (address.pathname === "/users/fixture-user/settings/billing/ai_credit/usage") {
-      expect(address.searchParams.get("product")).toBe("Copilot AI Credits");
+      expect(address.searchParams.get("product")).toBe("Copilot");
       return credits ? credits(month) : Response.json(report(month, [usage()]));
     }
     if (address.pathname === "/users/fixture-user/settings/billing/premium_request/usage") {
@@ -89,6 +89,43 @@ it("verifies the token owner and preserves decimal lexemes, discounts, tokens an
   }] });
   expect(result.premiumRequests).toMatchObject({ month: "2026-03", unit: "requests",
     rows: [{ netAmount: "0", tokens: { tokenInput: null } }] });
+});
+
+it("collects two prior months in addition to current reports and reuses a selected legacy month", async () => {
+  const fetcher = fixture();
+  const client = createCopilotBillingClient({ fetcher, now });
+  const result = await client({ ...target, legacyMonth: "2026-11", includeHistory: true });
+  expect(fetcher).toHaveBeenCalledTimes(6);
+  expect(result.credits.month).toBe("2026-12");
+  expect(result.history.credits.map(x => x.month)).toEqual(["2026-11", "2026-10"]);
+  expect(result.history.premiumRequests.map(x => x.month)).toEqual(["2026-11", "2026-10"]);
+  expect(result.history.premiumRequests[0]).toEqual(result.premiumRequests);
+});
+
+it("retains archived report evidence on one failed historical read", async () => {
+  const lifecycle = service();
+  lifecycle.declare(declaration(), null);
+  await lifecycle.collect(scope, { manual: true });
+  const partial = service({ client: createCopilotBillingClient({ now, fetcher: fixture({
+    credits: month => month === 11 ? Response.json({}, { status: 503 }) : Response.json(report(month, [usage()])),
+  }) }) });
+  clock += 60_000;
+  expect(await partial.collect(scope, { manual: true })).toEqual({ state: "partial_response" });
+  const billing = partial.status(scope).economics.consumption.billable;
+  expect(billing.credits.state).toBe("observed");
+  expect(billing.historical.credits[0]).toMatchObject({ state: "observed", month: "2026-11",
+    availability: "unavailable", code: "http_error", observedAt: at });
+  expect(billing.historical.credits[1]).toMatchObject({ state: "observed", month: "2026-10", observedAt: clock });
+});
+
+it("accepts the live Copilot product and AI Credits SKU without dropping explicit reported zeroes", async () => {
+  const fetcher = fixture({ credits: month => Response.json(report(month, [
+    usage({ product: "Copilot", sku: "Copilot AI Credits", tokenInput: 0, netAmount: 0 }),
+  ])) });
+  const result = await createCopilotBillingClient({ fetcher, now })(target);
+  expect(result.credits.rows[0]).toMatchObject({
+    product: "Copilot", sku: "Copilot AI Credits", netAmount: "0", tokens: { tokenInput: "0" },
+  });
 });
 
 it("keeps empty reports and unavailable reports distinct from a reported zero", async () => {
@@ -238,6 +275,12 @@ it("restricts administrative actions and keeps runtime collection disabled by de
   expect((await create({ authenticated: true, oidc: true })(makeRequest())).status).toBe(403);
   const admin = create({ authenticated: true });
   expect((await admin(makeRequest("http://other"))).status).toBe(403);
+  const get = id => new Request("http://localhost/api/smart-router?copilotAccount=" + id);
+  expect((await create(null)(get(scope))).status).toBe(401);
+  expect((await admin(get("wrong"))).status).toBe(400);
+  const read = await admin(get(scope));
+  expect(read.status).toBe(200);
+  expect(await read.json()).toMatchObject({ resource: { id: scope }, dispatch: "not_authorized" });
   expect(refresh).not.toHaveBeenCalled();
   const result = await admin(makeRequest());
   expect(result.status).toBe(200);

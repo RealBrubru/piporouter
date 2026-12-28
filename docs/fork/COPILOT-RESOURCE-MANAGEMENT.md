@@ -17,8 +17,8 @@ does not require an additional fine-grained permission.
 
 | Endpoint | Evidence |
 | --- | --- |
-| `/users/{username}/settings/billing/ai_credit/usage` | Current UTC calendar month for product Copilot AI Credits, with model, SKU, AI Credits, USD usage amounts, discounts and optional token counts |
-| `/users/{username}/settings/billing/premium_request/usage` | Separate legacy report for product Copilot, using the current month or an explicitly selected historical month within the documented 24-month window |
+| `/users/{username}/settings/billing/ai_credit/usage` | Current UTC calendar month and, on manual refresh, the two preceding months for product Copilot and the Copilot AI Credits SKU, with model, SKU, AI Credits, USD usage amounts, discounts and optional token counts |
+| `/users/{username}/settings/billing/premium_request/usage` | Separate legacy report for product Copilot, using the current month or an explicitly selected historical month within the documented 24-month window, plus the two preceding months on manual refresh |
 
 An empty successful report shows that no usage rows were returned. An
 unavailable report, incomplete response and an explicit zero in a row
@@ -135,3 +135,46 @@ This collector does not use credentials extracted from Hermes, VS Code
 or Copilot CLI.
 
 [Creating a fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#creating-a-fine-grained-personal-access-token)
+
+## Comparing a usage report with a payment
+
+Compare each receipt in **Billing and licensing → Payment history** with
+the product, plan, billing period and line items it records. Look for
+proration, subscription charges, metered charges, discounts, taxes and
+adjustments only when those lines are present. Current Copilot Pro+ list
+price is USD 39 per month, with 3,900 base and 3,100 flex AI Credits in the
+published plan. This does not establish the account's plan or explain a
+different receipt. Additional usage can be billed separately and its usage
+dates can differ from the payment date. Use the same month and model filters
+in **AI usage** for the usage reconciliation. Keep final paid amounts,
+reported net usage and current plan or allowance evidence separate.
+[Copilot individual billing](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/billing) ·
+[Payment history and receipts](https://docs.github.com/en/billing/how-tos/set-up-payment/manage-payment-info#viewing-payment-history)
+
+See the [SDK, CLI and ACP review](COPILOT-PROTECTED-EXECUTION-REVIEW.md)
+for the limits of a future protected execution pilot.
+
+For loopback deployments that use the administrative relay, the persisted
+Copilot evidence can be viewed through the authenticated
+`GET /api/smart-router?copilotAccount=<account-id>` route. Keep declarations,
+manual collection and schedule configuration on the private operator path
+unless the deployment explicitly permits those individual administrative
+actions. The existing inference ingress restrictions continue to apply.
+
+## Personal live validation
+
+A dedicated fine-grained PAT returned the expected authenticated personal
+identity and GitHub's `plan=read` permission header. The filtered AI Credits
+report returned three monthly observations. The live API uses product
+`Copilot` with SKU `Copilot AI Credits`. The product name in the published
+sample produced HTTP 404 when used as a filter. A regression fixture covers
+both the documented sample and the verified live envelope. The separately
+filtered Copilot usage summary agreed with the monthly monetary totals and
+was used for comparison only. The premium request report returned empty
+monthly rows.
+
+Usage, discounts and net amounts are visible in Smart Router. Plan,
+allowance components, current balance, overage settings and actual
+payments remain separate evidence. A month of recorded usage with zero net
+metered charges does not establish the subscription charge or plan. User
+reports, receipts and credentials remain outside the repository.

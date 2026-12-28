@@ -30,9 +30,12 @@ function normalizeReport(payload, login, month, kind, at) {
       (payload.total_count != null && payload.total_count !== payload.usageItems.length)) throw unknown();
 
   const unit = kind === "ai_credit" ? "ai-credits" : "requests";
-  const product = kind === "ai_credit" ? "Copilot AI Credits" : "Copilot";
+  // The AI Credits API uses Copilot as the product filter. Its live
+  // rows put Copilot AI Credits in the SKU. Keep the documented example
+  // product compatible for the same endpoint and unit.
+  const products = kind === "ai_credit" ? ["Copilot", "Copilot AI Credits"] : ["Copilot"];
   const rows = payload.usageItems.map(row => {
-    if (row?.product !== product || row.unitType !== unit || !safeLabel(row.sku) ||
+    if (!products.includes(row?.product) || row.unitType !== unit || !safeLabel(row.sku) ||
         ["organization", "organizationName", "enterprise", "enterpriseName", "billingEntity"].some(field => row[field] != null) ||
         (row.model != null && !safeLabel(row.model))) throw unknown();
     const values = Object.fromEntries(fields.map(key => [key, billingDecimal(row[key])]));
@@ -42,7 +45,7 @@ function normalizeReport(payload, login, month, kind, at) {
       if (value != null && !/^(0|[1-9]\d{0,31})$/.test(value)) throw unknown();
       return [key, value ?? null];
     }));
-    return { model: row.model ?? null, sku: row.sku, ...values, tokens };
+    return { model: row.model ?? null, product: row.product, sku: row.sku, ...values, tokens };
   });
   return { state: rows.length ? "observed" : "empty", month, unit, currency: "USD", rows,
     source: "/users/{username}/settings/billing/" + kind + "/usage", scope: "personal_billing_account",
@@ -54,6 +57,11 @@ function retryDelay(headers, at) {
   const reset = headers.get("x-ratelimit-remaining") === "0" ? Number(headers.get("x-ratelimit-reset")) * 1000 - at : 0;
   const wait = retry && /^\d{1,10}$/.test(retry) ? Number(retry) * 1000 : retry ? Date.parse(retry) - at : 0;
   return Math.min(86_400_000, Math.max(0, Number.isFinite(wait) ? wait : 0, Number.isFinite(reset) ? reset : 0));
+}
+
+export function precedingCopilotMonths(month) {
+  const [year, number] = month.split("-").map(Number);
+  return [2, 3].map(offset => new Date(Date.UTC(year, number - offset, 1)).toISOString().slice(0, 7));
 }
 
 export function createCopilotBillingClient({ fetcher = fetch, now = Date.now } = {}) {
@@ -86,7 +94,7 @@ export function createCopilotBillingClient({ fetcher = fetch, now = Date.now } =
     } catch { throw unknown(); }
   }
 
-  return async function collect({ accountId, username, token, legacyMonth, signal }) {
+  return async function collect({ accountId, username, token, legacyMonth, includeHistory = false, signal }) {
     if (!githubAccountId(accountId) || !githubLogin(username) || !copilotBillingToken(token)) throw lifecycleIssue("configuration");
     const profile = await get("/user", token, signal);
     const login = username.toLowerCase();
@@ -99,17 +107,35 @@ export function createCopilotBillingClient({ fetcher = fetch, now = Date.now } =
     if (!billingMonth(legacy) || legacy > currentMonth || monthOffset(currentMonth) - monthOffset(legacy) >= 24) {
       throw lifecycleIssue("configuration");
     }
-    async function report(kind, month, product) {
+    async function report(kind, month) {
       const [year, number] = month.split("-");
-      const query = new URLSearchParams({ year, month: String(Number(number)), product });
+      const query = new URLSearchParams({ year, month: String(Number(number)), product: "Copilot" });
       const payload = await get(`/users/${login}/settings/billing/${kind}/usage?${query}`, token, signal, true);
       return payload === null ? { state: "unavailable", month, observedAt, validUntil: observedAt + 86_400_000 }
         : normalizeReport(payload, login, month, kind, observedAt);
     }
-    const [credits, premiumRequests] = await Promise.all([
-      report("ai_credit", currentMonth, "Copilot AI Credits"), report("premium_request", legacy, "Copilot"),
-    ]);
+    const definitions = {
+      credits: ["ai_credit", currentMonth],
+      premiumRequests: ["premium_request", legacy],
+    };
+    const primary = Object.fromEntries(await Promise.all(Object.entries(definitions).map(async ([key, [kind, month]]) =>
+      [key, await report(kind, month)])));
+    async function historicalReport(key, [kind, month], period) {
+      if (period === month) return primary[key];
+      try {
+        return await report(kind, period);
+      } catch (error) {
+        if (signal?.aborted || error.code === "rate_limited") throw error;
+        const code = ["authorization", "http_error", "partial_response"].includes(error.code) ? error.code : "lookup_failed";
+        return { state: "unavailable", month: period, code, observedAt, validUntil: observedAt + 86_400_000 };
+      }
+    }
+    const history = includeHistory ? Object.fromEntries(await Promise.all(Object.entries(definitions).map(
+      async ([key, definition]) => [key, await Promise.all(precedingCopilotMonths(currentMonth).map(period =>
+        historicalReport(key, definition, period)
+      ))]
+    ))) : undefined;
     return { identity: { login, source: "/user", scope: "personal_billing_account", observedAt, validUntil: observedAt + 86_400_000 },
-      credits, premiumRequests };
+      ...primary, ...(history && { history }) };
   };
 }
