@@ -81,6 +81,9 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | Hermes Multi-Provider Integration | Replay Gemini JSON history and signed tool turns through the protected logical route | [Isolated profile](HERMES-MULTI-PROVIDER.md). Live rollout requires verifier renewal and separate approval. |
 | Multi-Provider Live Validation | Prepare capped, operator-run Hermes trials and short-lived Gemini verifier renewal | [Dedicated trial procedure](MULTI-PROVIDER-LIVE-VALIDATION.md) covers staged SQLite provisioning and private transport diagnostics. One live Gemini turn settled and a second remains indeterminate at the local deadline. OpenRouter live validation, provider-scoped recovery and automatic token renewal remain pending. |
 | GitHub Copilot Resource Management | Read personal AI Credits and historical premium request usage through official GitHub APIs | [Read-only collector, account scope, evidence and acceptance](COPILOT-RESOURCE-MANAGEMENT.md). Corporate license declarations remain separate. Live personal read-only acceptance and evaluation of officially supported protected execution remain pending. |
+| Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
+| 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
+| 7.4b — Cost & Savings dashboard | Show expenses, reference prices and independent usage for one closed UTC day | Completed and accepted in the read-only administrative scope. ARM64 development upgrade verified at `31b665d`. [Dashboard contract](COST-AND-SAVINGS.md#74b-administrative-dashboard) |
 
 Remaining multi-provider pilot work:
 
@@ -90,10 +93,6 @@ Remaining multi-provider pilot work:
 - Design independent admission and recovery by verified financial scope.
 - Complete OpenRouter trial B live homologation under an explicitly authorized policy.
 - Renew the Gemini verifier automatically through a verified workload identity.
-
-| Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
-| 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
-| 7.4b — Cost & Savings dashboard | Show expenses, reference prices and independent usage for one closed UTC day | Completed and accepted in the read-only administrative scope. ARM64 development upgrade verified at `31b665d`. [Dashboard contract](COST-AND-SAVINGS.md#74b-administrative-dashboard) |
 
 Os três primeiros incrementos preservam o roteamento atual. A etapa 7.1.1 encerra o aceite da coleta passiva. A renovação UTC foi homologada retrospectivamente. Defasagem, classificação incompleta de modelos e observação direta dos estados transitórios da virada seguem abertas. [Homologação real e limitações](QUOTA-COLLECTOR.md#homologação-real-na-imagem-arm64) · [Experimento administrativo anterior](RUNBOOK.md#experimento-com-a-openai-admin-usage-api)
 
