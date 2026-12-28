@@ -1,11 +1,11 @@
 # GitHub Copilot integration review
 
-This review prepares a protected execution experiment. It does not
-introduce an inference adapter or authorize calls.
+This review records an offline SDK adapter and its protection boundary.
+Production Copilot execution remains `dispatch: not_authorized`.
 
 | Path | Identity and models | Streaming, tools and cancellation | Accounting and integration fit |
 | --- | --- | --- | --- |
-| Copilot SDK | Explicit per-user OAuth, GitHub App user token, or supported fine-grained execution PAT. Disable logged-in-user fallback. Discover account-visible model IDs, capabilities, billing and policy with the SDK. Organization installation auth and BYOK are different economic scopes. | Session events with text deltas, custom tool handlers and in-flight abort. Keep permission handling deny by default and explicitly restrict tool inventory, MCP, workspace and subprocess access. | `assistant.usage` is a per-model-call event, including subagents, and is ephemeral. Session metrics and usage checkpoints cover session totals. Capture both with deduplication. Quota and published prices are estimates or observations. This is the best documented option for an isolated spike, pending a bounded-call contract. |
+| Copilot SDK | Explicit per-user OAuth, GitHub App user token, or supported fine-grained execution PAT. Disable logged-in-user fallback. Discover account-visible model IDs, capabilities, billing and policy with the SDK. Organization installation auth and BYOK are different economic scopes. | Session events with text deltas, custom tool handlers and in-flight abort. Keep permission handling deny by default and explicitly restrict tool inventory, MCP, workspace and subprocess access. | `assistant.usage` is a per-model-call event, including subagents, and is ephemeral. Session metrics and usage checkpoints cover session totals. Capture both with deduplication. Quota and published prices are estimates or observations. This is the option exercised in the loopback investigation below. |
 | Copilot CLI | OAuth or a dedicated supported execution token. Use a clean isolated CLI home, remove ambient credential fallback and pin an exact model supported for the account. | Interactive or headless agent, with tool execution and permission controls. Initial tool allowlist is not a process sandbox. Cancel through the supported session or process interface. | Personal GitHub-authenticated programmatic use can consume subscribed AI Credits and incur additional usage. The CLI agent can call the model more than once per prompt. CLI session totals and console output are weaker evidence for per-attempt settlement. |
 | Copilot CLI ACP | Inherits Copilot CLI authentication. Negotiate ACP capabilities and verify model selection in the pinned Copilot CLI before sending. | NDJSON/JSON-RPC session and tool updates over stdio, with permission requests. ACP v1 specifies `session/cancel`. Check support and cancellation behavior on the pinned agent. | ACP is a client-to-agent protocol. Usage or tool updates alone do not prove a provider submission, tariff or charge. Prefer a separate ACP agent integration when Hermes supports the required client behavior. It does not have the existing Protected Gateway Chat Completions contract. |
 
@@ -52,87 +52,106 @@ content. A documented SDK integration does not itself authorize
 redistribution or shared subscriber access. [GitHub Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#j-ai-features-training-and-your-data) ·
 [Additional product terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot)
 
-## Step 235 v1 proposal
+## Step 235 offline experiment
 
-Pin the official TypeScript SDK and compatible CLI runtime. Begin with
-one text-only session, one explicit model and a sterile workspace. Disable
-logged-in-user fallback, automatic tools, MCP, subagents, autopilot and
-automatic continuation. Use separate execution and billing identities.
-Keep the initial harness off the provider network. Do not classify SDK
-session creation or a turn prompt as a provider dispatch.
+The lab pins `@microsoft/copilot-sdk@2.0.16` with its matching packaged
+in-process runtime. It starts an empty client with logged-in-user fallback
+disabled, CAPI disabled, an explicit local BYOK model, and a sterile runtime
+directory. The default fixture enables zero tools. The tool fixture grants
+permission for a single synthetic sum handler. All traffic stays inside a
+disposable container started with `--network none`; the request handler
+allows exactly the configured HTTP loopback Chat Completions endpoint,
+rejects redirects and WebSockets, and does not forward authentication headers.
+There is no gateway route or runtime flag for Copilot execution.
 
-### Admission and attribution
+GitHub's SDK offers model discovery through `listModels` and model selection
+through session options. The lab verifies the selected synthetic model via
+`session.rpc.model.getCurrent` and the actual request body. Discovery of the
+subscriber's entitled models requires a separate approved execution identity
+and was not exercised here. A future execution adapter must use a supported
+explicit user token or OAuth identity with logged-in-user fallback disabled.
+The personal Collector's `Plan: Read` credential is for read-only billing.
+It is outside the execution credential path and is never loaded by the lab.
 
-Before a turn can start, evaluate local key policy, entitlement scope,
-approved model and tariff revision, maximum context/output, evidence age,
-remaining allocation and the explicit overage authorization. Serialize
-admission under the verified financial scope and reserve the worst
-supported exposure with Budget Manager. A provider-facing barrier must
-still count and authorize **each** physical attempt atomically, including
-model retries and calls made by session internals. Deny a second eligible
-model call in the first pilot. No documented SDK hook has been identified
-that is guaranteed to run before every upstream model send. The prompt
-transformation hook applies at the submitted-message boundary. Tool hooks
-apply to tool execution. Neither proves coverage of the runtime loop.
+### Three boundaries
 
-An approved transport boundary must be unbypassable, know whether a
-send is possible and allow verification of request shape and bound
-before transmission. A BYOK local endpoint gives a useful wire fixture
-but changes the billing scope. It cannot establish that a GitHub
-subscription dispatch passes an equivalent gate. Keep the personal
-subscription path at `dispatch: not_authorized` unless GitHub documents
-such a boundary and a pinned runtime passes the contract tests. A
-separate turn-level product would need an independently enforceable
-cost bound and explicit acceptance. The SDK session limit is evaluated
-after a model response, so it cannot certify that bound.
+1. **Turn admission.** The lab binds a caller-owned turn to one SDK session.
+   A refused turn never invokes the SDK. Future gateway integration must
+   evaluate the local key, Eligibility Policies, exact approved candidate
+   and financial scope before submitting a turn.
+2. **Submission admission.** The experimental `CopilotRequestHandler` is
+   documented at the runtime model layer for BYOK and the Copilot service
+   (CAPI), for HTTP and WebSocket. Its HTTP callback supplies a physical
+   request ID and can expose a session ID and a logical invocation ID. The
+   latter is shared by physical retries. The lab checks the final wire model
+   and output cap and obtains a synchronous admission decision before each
+   loopback send. There is no default forwarding. A tool turn produced two
+   separate sends when allowed. With a limit of one, the SDK attempted a
+   continuation and the loopback server received exactly one request.
+   An attempt recorded before transmission remains possible on timeout.
+3. **Post-execution reconciliation.** The callback's request ID and a
+   provider's receipt ID are separate identities. An attributable receipt
+   needs a verified association with the local attempt, session, selected
+   model, and credential scope. Usage events and idle notifications are
+   post-send signals. BYOK reported tokens but AI Credits were unavailable.
+   A disposable SQLite test reuses Attempt Registry to record possible
+   dispatch before transmission and recover unknown use as indeterminate.
+   Journal recovery and hard process exits are also exercised by the
+   existing Attempt Registry regression suite.
 
-Subscribe to `assistant.usage` before admitting any prompt. Correlate
-its optional `serviceRequestId`, `providerCallId` and `apiCallId` in the
-same authority, account and session. Preserve the runtime event ID
-and any agent/turn attribution separately. Persist the receipt before
-delivering content and deduplicate on verified stable identities.
-Do not create identities from timing, model or token counts. Record a
-separate local attempt for each observed model submission, including
-runtime-driven calls. Events without definitive identity or gap-free
-coverage remain indeterminate. An acknowledged cancel or `session.idle`
-does not prove that a preceding request went unsent.
+The eventual financial boundary must use existing eligibility, routing,
+reservation and Attempt Registry mechanisms. Before forwarding, revalidate
+the approved model, tariff, evidence and authorization, and enforce a
+persisted per-submission exposure bound under an exclusive financial scope.
+Budget Manager currently reserves nano-USD. No authority in this experiment
+converts AI Credits to USD or reserves native Copilot credits against that
+ledger. Addition of a second ledger is outside this change.
 
-Normalize precision-preserving native charge evidence, such as
-`copilotUsage` when attributable and dimensionally understood. The
-legacy `cost` multiplier is not a credit charge. Use a fenced
-`session.usage.getMetrics` / `totalNanoAiu` delta as a session cross-check
-and as session-only evidence when per-call completeness is unavailable.
-Never add the delta to individually counted events. Compare the
-read-only billing reports out of band by billing scope, model and UTC
-month. These aggregates do not settle a specific request by themselves,
-and a final payment amount requires a receipt.
+### Usage and evidence
 
-### Loopback acceptance
+The offline normalizer exercises fixtures for `assistant.usage` with
+`copilotUsage.totalNanoAiu`. Accept only exact nonnegative quantities with
+complete usage status. One billion nano-AI units represents one AI Credit.
+Keep input, output and cache counts, per-submission estimate and observed
+amount, and scope-specific identities separate. Cache reads are included in
+the SDK input count. Compare the estimate and observed amount without
+capping or rounding observed use. The legacy `cost` multiplier and reported
+USD remain separate from credit usage.
 
-Use the official SDK against a synthetic stdio runtime and a loopback
-upstream counter. Add an optional separate test using the pinned CLI
-with an explicitly local BYOK endpoint and no provider route or real
-credentials. Distinguish successful synthetic coverage of the harness
-from verified subscription transport coverage. Tests should exercise:
+Deduplicate per attributed receipt, retain conflicts and unknowns, and leave
+identity gaps unresolved. The lab exercises reordered receipts, exact zero,
+unsafe integers and observed consumption exceeding the estimate. A complete,
+fenced session checkpoint is an independent cross-check and is never added
+to the individually attributed events. Collector reports remain historical
+aggregate evidence. They cannot settle an individual submission or establish
+the composition of a final invoice. The effective plan, included allotment
+and available balance remain unknown from the Step 234 evidence.
 
-- An eligible admitted send and an ineligible or stale candidate with no send.
-- An attempted second upstream call after a tool, replan, retry, subagent
-  or background/compaction action. Verify the counter does not increment.
-- Duplicate and out-of-order usage, lost telemetry, missing request IDs,
-  mismatched sessions and conflicting session checkpoints.
-- Budget races across sessions, day/month boundary, credential and tariff
-  changes, overshoot beyond a soft cap, and fail-closed behavior.
-- Cancellation before dispatch, cancellation after possible dispatch,
-  and retaining an indeterminate commitment across process restart.
-- One measured call reconciled without counting its event, session delta
-  and billing aggregate more than once. Keep zero and unknown distinct.
+### Verification and decision
 
-Go for the offline SDK contract spike. Keep live personal-subscription
-Protected Execution closed pending proof of per-send admission and
-attributable bounded exposure.
+Verified with the official runtime in Linux ARM64 loopback: session startup
+and teardown, explicit selection, text streaming, multi-turn history,
+automatic tool continuation, refusal before sending, physical send limits,
+cancel and timeout. The test dependency is scoped to `tests/copilot-sdk`
+and is outside the application's dependency tree. To repeat, run
+`npm --prefix tests/copilot-sdk ci --include=dev --ignore-scripts` to obtain
+verified packages, then run `node --test tests/copilot-sdk/adapter.test.mjs`
+with Node.js 22.23.5 in a disposable Linux environment without external
+network access. No operational credentials are needed.
 
-[SDK hooks](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/hooks) ·
-[Agent loop](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/agent-loop) ·
-[Streaming and per-call events](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/streaming-events#assistantusage) ·
+**No-go for protected execution through a Copilot subscription.** The native
+path was not exercised. The loopback result establishes a BYOK hook boundary
+for the traffic tested. Native coverage of retries, reconnects, hidden or
+auxiliary model calls and separately metered runtime tools remains unproven.
+Binding every such send to an admitted turn, an enforceable credit bound
+and a durable attributable receipt also remains open. SDK session credit
+limits are checked after the model responds. An abort after possible
+dispatch does not release exposure. A future observed-execution mode would
+require separate authorization and would carry a different financial
+contract. No live pilot is ready for approval.
+
+[Official SDK request handler](https://github.com/microsoft/copilot-sdk/blob/main/nodejs/src/copilotRequestHandler.ts) ·
+[Official SDK changelog](https://github.com/microsoft/copilot-sdk/blob/main/CHANGELOG.md) ·
+[SDK usage events](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/streaming-events#assistantusage) ·
 [SDK usage metrics](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing) ·
-[Session limits](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/session-limits)
+[SDK session limits](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/session-limits)
