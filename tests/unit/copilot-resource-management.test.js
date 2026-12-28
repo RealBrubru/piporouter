@@ -132,7 +132,7 @@ it("shares one report for multiple connections and keeps organization coverage d
   expect(lifecycle.declare(declaration(corporate), null)).toBe("organization-444");
   expect(await lifecycle.collect("organization-444", { manual: true })).toEqual({ state: "unavailable" });
   expect(lifecycle.status("organization-444")).toMatchObject({ collector: null, economics: {
-    access: { billingScope: "organization", source: "administrator_declaration" },
+    access: { kind: "organization_license", billingScope: "organization", source: "administrator_declaration" },
     consumption: { quota: { renewal: null, verifiedRemaining: null } }, dispatch: "not_authorized",
   } });
   expect(lifecycle.list().filter(x => x.billingScope === "personal")).toEqual([expect.objectContaining({ connectionIds: ids.slice(0, 2) })]);
@@ -194,6 +194,20 @@ it("persists Collector configuration, prevents concurrent runs and backs off wit
   expect(await service().collect(scope, { manual: true })).toEqual({ state: "backoff" });
   expect(service().status(scope)).toMatchObject({ collector: { nextAt: clock + 600000, lastSuccess: at },
     economics: { consumption: { billable: { credits: { state: "observed", collectionStatus: "rate_limited" } } } } });
+});
+
+it("retains prior reports while withdrawing current identity after a permission loss", async () => {
+  const lifecycle = service();
+  lifecycle.declare(declaration(), null);
+  await lifecycle.collect(scope, { manual: true });
+  const denied = service({ client: createCopilotBillingClient({ now, fetcher: fixture({
+    credits: () => Response.json({}, { status: 403 }),
+  }) }) });
+  expect(await denied.collect(scope, { manual: true })).toEqual({ state: "authorization" });
+  expect(denied.status(scope).economics).toMatchObject({ accountIdentity: { status: "unknown" },
+    consumption: { billable: { credits: { state: "observed", collectionStatus: "authorization" } } },
+    dispatch: "not_authorized",
+  });
 });
 
 it("reads an allowlisted private billing credential without accepting broader tokens or readable files", async () => {

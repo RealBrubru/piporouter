@@ -2,6 +2,8 @@ const unknown = reason => ({ status: "unknown", reason });
 
 export function readCopilotResourceEconomics(account, observation, at) {
   const scope = account.billingScope === "personal" ? "personal_billing_account" : account.billingScope;
+  const kind = account.billingScope !== "personal" ? account.billingScope + "_license"
+    : ["pro", "pro_plus", "max"].includes(account.plan) ? "personal_subscription" : "individual_plan";
   const declared = { source: "administrator_declaration", scope, revision: account.revision, declaredAt: account.declaredAt };
   const month = new Date(at).toISOString().slice(0, 7);
   const [year, number] = month.split("-").map(Number);
@@ -20,10 +22,14 @@ export function readCopilotResourceEconomics(account, observation, at) {
   const credits = report("credits", month);
   const premiumRequests = report("premiumRequests", account.legacyMonth ?? month);
 
+  const identity = observation?.reports?.identity;
+  const identityCurrent = fresh(identity) && identity.login === account.username &&
+    !["authorization", "configuration"].includes(observation?.lastAttempt?.code);
+
   return {
-    access: { status: "declared", kind: "subscription", billingScope: account.billingScope, plan: account.plan,
+    access: { status: "declared", kind, billingScope: account.billingScope, plan: account.plan,
       responsibility: unknown("subscription_ownership_not_verified"), ...declared },
-    accountIdentity: fresh(observation?.reports?.identity) ? { status: "verified", ...observation.reports.identity }
+    accountIdentity: identityCurrent ? { status: "verified", ...identity }
       : unknown("current_provider_account_identity_unavailable"),
     consumption: {
       quota: { status: account.baseCredits !== null || account.flexCredits !== null ? "declared" : "unknown",

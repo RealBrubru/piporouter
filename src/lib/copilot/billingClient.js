@@ -109,7 +109,7 @@ export function createCopilotBillingClient({ fetcher = fetch, now = Date.now } =
     const [credits, premiumRequests] = await Promise.all([
       report("ai_credit", currentMonth, "Copilot AI Credits"), report("premium_request", legacy, "Copilot"),
     ]);
-    return { identity: { source: "/user", scope: "personal_billing_account", observedAt, validUntil: observedAt + 86_400_000 },
+    return { identity: { login, source: "/user", scope: "personal_billing_account", observedAt, validUntil: observedAt + 86_400_000 },
       credits, premiumRequests };
   };
 }
