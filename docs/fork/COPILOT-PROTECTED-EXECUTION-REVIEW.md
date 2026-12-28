@@ -51,3 +51,88 @@ data-use settings and applicable provider terms before sending user
 content. A documented SDK integration does not itself authorize
 redistribution or shared subscriber access. [GitHub Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#j-ai-features-training-and-your-data) ·
 [Additional product terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot)
+
+## Step 235 v1 proposal
+
+Pin the official TypeScript SDK and compatible CLI runtime. Begin with
+one text-only session, one explicit model and a sterile workspace. Disable
+logged-in-user fallback, automatic tools, MCP, subagents, autopilot and
+automatic continuation. Use separate execution and billing identities.
+Keep the initial harness off the provider network. Do not classify SDK
+session creation or a turn prompt as a provider dispatch.
+
+### Admission and attribution
+
+Before a turn can start, evaluate local key policy, entitlement scope,
+approved model and tariff revision, maximum context/output, evidence age,
+remaining allocation and the explicit overage authorization. Serialize
+admission under the verified financial scope and reserve the worst
+supported exposure with Budget Manager. A provider-facing barrier must
+still count and authorize **each** physical attempt atomically, including
+model retries and calls made by session internals. Deny a second eligible
+model call in the first pilot. No documented SDK hook has been identified
+that is guaranteed to run before every upstream model send. The prompt
+transformation hook applies at the submitted-message boundary. Tool hooks
+apply to tool execution. Neither proves coverage of the runtime loop.
+
+An approved transport boundary must be unbypassable, know whether a
+send is possible and allow verification of request shape and bound
+before transmission. A BYOK local endpoint gives a useful wire fixture
+but changes the billing scope. It cannot establish that a GitHub
+subscription dispatch passes an equivalent gate. Keep the personal
+subscription path at `dispatch: not_authorized` unless GitHub documents
+such a boundary and a pinned runtime passes the contract tests. A
+separate turn-level product would need an independently enforceable
+cost bound and explicit acceptance. The SDK session limit is evaluated
+after a model response, so it cannot certify that bound.
+
+Subscribe to `assistant.usage` before admitting any prompt. Correlate
+its optional `serviceRequestId`, `providerCallId` and `apiCallId` in the
+same authority, account and session. Preserve the runtime event ID
+and any agent/turn attribution separately. Persist the receipt before
+delivering content and deduplicate on verified stable identities.
+Do not create identities from timing, model or token counts. Record a
+separate local attempt for each observed model submission, including
+runtime-driven calls. Events without definitive identity or gap-free
+coverage remain indeterminate. An acknowledged cancel or `session.idle`
+does not prove that a preceding request went unsent.
+
+Normalize precision-preserving native charge evidence, such as
+`copilotUsage` when attributable and dimensionally understood. The
+legacy `cost` multiplier is not a credit charge. Use a fenced
+`session.usage.getMetrics` / `totalNanoAiu` delta as a session cross-check
+and as session-only evidence when per-call completeness is unavailable.
+Never add the delta to individually counted events. Compare the
+read-only billing reports out of band by billing scope, model and UTC
+month. These aggregates do not settle a specific request by themselves,
+and a final payment amount requires a receipt.
+
+### Loopback acceptance
+
+Use the official SDK against a synthetic stdio runtime and a loopback
+upstream counter. Add an optional separate test using the pinned CLI
+with an explicitly local BYOK endpoint and no provider route or real
+credentials. Distinguish successful synthetic coverage of the harness
+from verified subscription transport coverage. Tests should exercise:
+
+- An eligible admitted send and an ineligible or stale candidate with no send.
+- An attempted second upstream call after a tool, replan, retry, subagent
+  or background/compaction action. Verify the counter does not increment.
+- Duplicate and out-of-order usage, lost telemetry, missing request IDs,
+  mismatched sessions and conflicting session checkpoints.
+- Budget races across sessions, day/month boundary, credential and tariff
+  changes, overshoot beyond a soft cap, and fail-closed behavior.
+- Cancellation before dispatch, cancellation after possible dispatch,
+  and retaining an indeterminate commitment across process restart.
+- One measured call reconciled without counting its event, session delta
+  and billing aggregate more than once. Keep zero and unknown distinct.
+
+Go for the offline SDK contract spike. Keep live personal-subscription
+Protected Execution closed pending proof of per-send admission and
+attributable bounded exposure.
+
+[SDK hooks](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/hooks) ·
+[Agent loop](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/agent-loop) ·
+[Streaming and per-call events](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/streaming-events#assistantusage) ·
+[SDK usage metrics](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing) ·
+[Session limits](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/session-limits)

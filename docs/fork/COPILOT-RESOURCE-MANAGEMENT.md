@@ -160,3 +160,21 @@ Copilot evidence can be viewed through the authenticated
 manual collection and schedule configuration on the private operator path
 unless the deployment explicitly permits those individual administrative
 actions. The existing inference ingress restrictions continue to apply.
+
+## Personal live validation
+
+A dedicated fine-grained PAT returned the expected authenticated personal
+identity and GitHub's `plan=read` permission header. The filtered AI Credits
+report returned three monthly observations. The live API uses product
+`Copilot` with SKU `Copilot AI Credits`. The product name in the published
+sample produced HTTP 404 when used as a filter. A regression fixture covers
+both the documented sample and the verified live envelope. The separately
+filtered Copilot usage summary agreed with the monthly monetary totals and
+was used for comparison only. The premium request report returned empty
+monthly rows.
+
+Usage, discounts and net amounts are visible in Smart Router. Plan,
+allowance components, current balance, overage settings and actual
+payments remain separate evidence. A month of recorded usage with zero net
+metered charges does not establish the subscription charge or plan. User
+reports, receipts and credentials remain outside the repository.
