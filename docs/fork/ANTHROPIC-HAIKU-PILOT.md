@@ -71,7 +71,13 @@ writes, USD 2 for 1-hour cache writes and USD 5 output.
    evidence records what the administrator saw, its capture or declaration
    time and the applicable scope. A historical capture grants no current
    spend authority.
-2. Use the private terminal helper to store the developer key separately.
+2. Use the private terminal helper to store a dedicated [Developer API key](
+   https://platform.claude.com/docs/en/manage-claude/api-keys) separately.
+   Enter the key at the hidden prompt. The helper checks only local input
+   safety and rejects recognizable Admin keys. The preflight verifies
+   Developer access by successfully counting tokens and matching the actual
+   organization and workspace. Use the real workspace ID even for Default
+   workspace. Confirm the account that created the key in Claude Console.
    Run the funding confirmation helper with the non-secret organization
    UUID and workspace ID, the observed USD balance and the control state.
    The approval expires in 15 minutes.

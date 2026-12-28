@@ -1,4 +1,4 @@
-import { isAnthropicCatalogKey, isAnthropicOrganization, isAnthropicWorkspace } from "./analyticsClient.js";
+import { isAnthropicDeveloperCredential, isAnthropicOrganization, isAnthropicWorkspace } from "./analyticsClient.js";
 import { ANTHROPIC_COUNTED_MODEL, ANTHROPIC_PILOT_CONTEXT, ANTHROPIC_PILOT_OUTPUT, ANTHROPIC_VERSION,
   anthropicPilotInputBound, anthropicPilotWire, anthropicReviewedRates, anthropicWireDigest } from "./countedPilot.js";
 
@@ -26,6 +26,7 @@ export function createAnthropicPilotVerifier({ approval, fetcher = fetch, now = 
     });
     if (response.status !== 200 || !response.body || !/^application\/json\b/i.test(response.headers.get("content-type") ?? "")) {
       await response.body?.cancel();
+      if (response.status === 401 || response.status === 403) throw new Error("anthropic_preflight_credential_refused");
       throw new Error(response.status === 429 ? "anthropic_preflight_rate_limited" : "anthropic_preflight_http_error");
     }
     const chunks = [];
@@ -41,7 +42,8 @@ export function createAnthropicPilotVerifier({ approval, fetcher = fetch, now = 
   return async function verify({ apiKey, model, route, wire, signal }) {
     const at = now();
     const expected = anthropicPilotWire();
-    if (!validAnthropicFunding(approval, at) || !isAnthropicCatalogKey(apiKey) ||
+    if (!isAnthropicDeveloperCredential(apiKey)) throw new Error("anthropic_preflight_invalid_developer_credential");
+    if (!validAnthropicFunding(approval, at) ||
         model !== ANTHROPIC_COUNTED_MODEL || wire !== JSON.stringify(expected) ||
         route?.organizationId !== approval.organizationId || route.workspaceId !== approval.workspaceId) {
       throw new Error("anthropic_preflight_approval_required");

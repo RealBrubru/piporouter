@@ -12,6 +12,7 @@ import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
 import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
 import { ANTHROPIC_COUNTED_MODEL, ANTHROPIC_PILOT_PROMPT, anthropicPilotWire,
   anthropicReviewedRates, anthropicWireDigest } from "@/lib/anthropic/countedPilot.js";
+import { isAnthropicAdminKey, isAnthropicDeveloperCredential } from "@/lib/anthropic/analyticsClient.js";
 import { createAnthropicPilotVerifier } from "@/lib/anthropic/pilotVerifier.js";
 import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
 import { readSmartRouterPreferences, writeSmartRouterPreferences } from "@/lib/routing/smartRouterPreferences.js";
@@ -23,7 +24,7 @@ let model;
 const sonnet = "claude-sonnet-5-6";
 const proofKey = Buffer.alloc(32, 12);
 const localKey = "pr-protected-" + "a".repeat(64);
-const developerKey = "sk-ant-api" + "-fixture-not-a-provider-credential";
+const developerKey = "opaque.fixture+developer/only";
 const scopeId = "anthropic-test";
 const route = { organizationId, workspaceId, revision: "r1" };
 let rates;
@@ -278,11 +279,24 @@ it.each(["digest", "count", "body"])("refuses a mismatched %s before dispatching
   expect(received).toHaveLength(0);
 });
 
+it("checks opaque developer key transport safety without treating it as provider authentication", () => {
+  expect(isAnthropicDeveloperCredential(developerKey)).toBe(true);
+  expect(isAnthropicDeveloperCredential("sk-ant-api" + "_legacy_fixture")).toBe(true);
+  expect(isAnthropicDeveloperCredential("x".repeat(4095))).toBe(true);
+  const admin = "sk-ant-admin" + "_fixture_only_012345";
+  expect(isAnthropicAdminKey(admin)).toBe(true);
+  expect(isAnthropicAdminKey(developerKey)).toBe(false);
+  for (const invalid of [null, "", "fixture key", "fixture\n", "fixture\x00", "fixtureé", "x".repeat(4096), admin]) {
+    expect(isAnthropicDeveloperCredential(invalid)).toBe(false);
+  }
+});
+
 it("verifies the developer scope and counts only the fixed body without calling Messages", async () => {
   const approval = { organizationId, workspaceId, billingMode: "prepaid", autoReload: false,
     balanceNanoUsd: "5000000000", confirmedAt: clock };
   const headers = { "anthropic-organization-id": organizationId, "anthropic-workspace-id": workspaceId };
   const observed = [];
+  let countResponse;
   const verify = createAnthropicPilotVerifier({ approval, now, fetcher: async (url, options) => {
     const path = new URL(url).pathname;
     expect(new URL(url).origin).toBe("https://api.anthropic.com");
@@ -295,13 +309,23 @@ it("verifies the developer scope and counts only the fixed body without calling 
     expect(path).toBe("/v1/messages/count_tokens");
     expect(JSON.parse(options.body)).toEqual({ model: ANTHROPIC_COUNTED_MODEL, messages: anthropicPilotWire().messages,
       thinking: { type: "disabled" } });
-    return Response.json({ input_tokens: 11 }, { headers });
+    return countResponse ?? Response.json({ input_tokens: 11 }, { headers });
   } });
   const input = { apiKey: developerKey, model: ANTHROPIC_COUNTED_MODEL, route, wire: JSON.stringify(anthropicPilotWire()) };
   await expect(verify(input)).resolves.toMatchObject({ inputTokenCount: 11, wireDigest: anthropicWireDigest(input.wire) });
   expect(observed).toEqual([["/v1/organizations/me", "GET"], ["/v1/models/" + ANTHROPIC_COUNTED_MODEL, "GET"],
     ["/v1/messages/count_tokens", "POST"]]);
+  observed.length = 0;
+  await expect(verify({ ...input, apiKey: "sk-ant-admin" + "_fixture_only_012345" }))
+    .rejects.toThrow("anthropic_preflight_invalid_developer_credential");
+  expect(observed).toHaveLength(0);
+  countResponse = Response.json({ error: "fixture provider denial" }, { status: 403 });
+  await expect(verify(input)).rejects.toThrow("anthropic_preflight_credential_refused");
+  countResponse = Response.json({ input_tokens: 11 }, { headers: { ...headers, "anthropic-workspace-id": "wrkspc_wrong" } });
+  await expect(verify(input)).rejects.toThrow("anthropic_preflight_count_unverified");
+
+  observed.length = 0;
   clock += 15 * 60_000;
   await expect(verify(input)).rejects.toThrow("anthropic_preflight_approval_required");
-  expect(observed).toHaveLength(3);
+  expect(observed).toHaveLength(0);
 });

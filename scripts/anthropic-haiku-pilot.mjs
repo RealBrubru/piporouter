@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { isAbsolute, join } from "node:path";
 import { createAnthropicPilotVerifier, validAnthropicFunding } from "../src/lib/anthropic/pilotVerifier.js";
-import { isAnthropicCatalogKey } from "../src/lib/anthropic/analyticsClient.js";
+import { isAnthropicDeveloperCredential } from "../src/lib/anthropic/analyticsClient.js";
 import { ANTHROPIC_COUNTED_MODEL, ANTHROPIC_PILOT_DAILY, ANTHROPIC_PILOT_MONTHLY, ANTHROPIC_PILOT_OUTPUT,
   anthropicPilotClientBody, anthropicPilotInputBound, anthropicPilotWire, anthropicReviewedRates,
   anthropicWireDigest } from "../src/lib/anthropic/countedPilot.js";
@@ -142,8 +142,9 @@ async function main() {
   if (!existsSync(join(root, "funding-confirmation.json"))) throw new Error("anthropic_funding_confirmation_missing");
   if (!existsSync(join(root, "developer/api-key"))) throw new Error("anthropic_developer_key_missing");
   const approval = JSON.parse(read(root, "funding-confirmation.json"));
-  const apiKey = read(root, "developer/api-key").trim();
-  if (!isAnthropicCatalogKey(apiKey)) throw new Error("anthropic_pilot_invalid_developer_key");
+  const apiKey = read(root, "developer/api-key").replace(/\r?\n$/, "");
+  if (!apiKey) throw new Error("anthropic_pilot_empty_developer_key");
+  if (!isAnthropicDeveloperCredential(apiKey)) throw new Error("anthropic_pilot_invalid_developer_key");
   const route = { organizationId: approval.organizationId, workspaceId: approval.workspaceId, revision: "haiku-counted-v1" };
   const verify = createAnthropicPilotVerifier({ approval });
   if (command === "run") return execute(root, approval, apiKey, route, verify);

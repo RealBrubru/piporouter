@@ -17,7 +17,7 @@ const workspace = "wrkspc_fixture";
 const id = "console-" + org;
 const model = "claude-sonnet-5-6";
 const adminKey = "sk-ant-admin" + "_fixture_only_012345";
-const catalogKey = "sk-ant-api" + "_fixture_only_012345";
+const catalogKey = "fixture.catalog+developer/only";
 const key = Buffer.alloc(32);
 const consoleResource = {
   kind: "console", organizationId: org, workspaceIds: [workspace], connectionIds: ["00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b"],
