@@ -9,6 +9,7 @@ import { assertQuotaEnforcementStorage, createQuotaEnforcementRepository } from 
 import { isProtectedChatRoute, readClientConnectionPolicy } from "@/sse/services/connectionEligibility.js";
 import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isOpenAiModelShadowed, prepareOpenAiDirectBody, validTextRequest } from "./openAiProtectedRequest.js";
 import { normalizeUsage } from "./openAiDirectAttemptPilot.js";
+import { ProtectedTransportError } from "./openAiSingleSend.js";
 import { relayOpenRouterSse } from "../openrouter/protectedSse.js";
 
 const ROUTE = "chat_completions";
@@ -55,7 +56,9 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
     throw new TypeError("Invalid protected pilot mode");
   }
   const quantityField = isBudget ? "monetary" : mode === "quota_guard" ? "estimate" : "bound";
-  const failure = (status, code) => Response.json({ error: { code: code.replace(/^quota_only/, mode) } }, { status });
+  const failure = (status, code, category) => Response.json({ error: {
+    code: code.replace(/^quota_only/, mode), ...(category && { category }),
+  } }, { status });
   const registry = createAttemptRegistryRepository(db, { now });
   const executor = new DefaultExecutor("openai");
   const epochId = coverageEpochId ?? randomUUID();
@@ -89,7 +92,14 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
     if (!valid) return failure(400, "quota_only_unsupported_body");
 
     let stage = "no_attempt";
+    let phase = "preparation";
+    let upstreamStatus = null;
+    let storageFailed = false;
     const attemptId = randomUUID();
+    const report = (category, detail = {}) => {
+      try { requestContext?.diagnostic?.({ provider, attemptId, category, phase, upstreamStatus, ...detail }); }
+      catch { /* Diagnostics never change admission or accounting. */ }
+    };
     let version = 0;
     let enforcement;
     const event = () => {
@@ -100,6 +110,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       try {
         return operation();
       } catch (error) {
+        storageFailed = true;
         if (coverageEpochId) {
           failedCoverageEpochs.add(epochId);
           try {
@@ -133,10 +144,13 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       // proxies, provider workspace headers or connection refresh are used.
       const credentials = { apiKey };
       const url = providerAdapter?.url ?? executor.buildUrl(model, false, 0, credentials);
+      phase = "request_conversion";
       const finalBody = providerAdapter ? providerAdapter.prepare(body, connectionId) : prepareOpenAiDirectBody(executor, model, body, credentials);
       if (providerAdapter ? !finalBody : (url !== PROVIDERS.openai.baseUrl || !validTextRequest(finalBody, model))) {
+        report("request_conversion");
         return failure(403, "quota_only_unsupported_submission");
       }
+      phase = "admission";
       const streaming = finalBody.stream === true;
       if (streaming && (provider !== "openrouter" || !streamOwner)) return failure(403, "quota_only_unsupported_submission");
       const authHeader = providerAdapter?.authHeader ?? "Authorization";
@@ -188,7 +202,9 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       stage = "reserved";
       const credentialVersionId = proof.binding?.credentialVersionId;
       const expectedWindow = isBudget ? decision.window : proof[quantityField].windowStart;
+      phase = "transport_setup";
       const send = await prepareTransport(streaming);
+      phase = "admission";
       if (typeof send !== "function") throw new TypeError("Protected pilot transport unavailable");
       if (coverageEpochId && failedCoverageEpochs.has(epochId)) {
         closeWithoutSend("internal_error");
@@ -213,9 +229,12 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         write("finish", { state: "uncertain", outcome: transportSignal.aborted ? transportFailure(transportSignal.reason, transportSignal) : "timeout" });
         return failure(409, "quota_only_permit_unusable");
       }
+      phase = "transport";
       const response = await send(isBudget && !budgetNative ? Object.freeze({
         method: submission.method, body: submission.body, signal: submission.signal,
       }) : submission);
+      upstreamStatus = response.status;
+      phase = "response_processing";
       const redirect = response.redirected || (response.status >= 300 && response.status < 400);
       const acknowledge = providerReceipt => write("acknowledge", {
         source: "transport", providerAccepted: "unknown", httpStatus: response.status,
@@ -223,6 +242,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         ...(providerReceipt ? { providerReceipt } : {}),
       });
       function observeAccounting(json, receipt, completeResponse) {
+        phase = "accounting";
         if (!redirect && (isBudget || reviewedGuardResponses) && typeof json?.model === "string" &&
             (providerAdapter ? /^[a-z0-9][a-z0-9_.:/-]{0,199}$/i : /^[a-z0-9][a-z0-9_.:-]{0,199}$/i).test(json.model) &&
             !/^sk-/i.test(json.model)) write("observeReturnedModel", { returnedModel: json.model });
@@ -284,22 +304,32 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         try { providerAdapter.toolDiagnostics(json, finalBody, response.status); }
         catch { /* Diagnostics never change admission or accounting. */ }
       }
+      phase = "response_validation";
       const validCompletion = !providerAdapter || !json || !response.ok || streaming ||
         providerAdapter.validateCompletion(json, finalBody);
+      if (!validCompletion || (response.ok && !json && !redirect)) report("response_envelope");
+      else if (!response.ok) report("upstream_http_error");
+      phase = "accounting";
       await finishAccounting(upstreamComplete && validCompletion ? "completed" : "provider_error", accounting, null, json);
       if (!validCompletion) return failure(502, "quota_only_unsupported_tool_response");
       if (redirect) return failure(502, "quota_only_redirect");
       if (response.ok && (streaming || !json)) return failure(502, "quota_only_unexpected_response");
+      phase = "client_response";
       return providerAdapter?.clientResponse ? providerAdapter.clientResponse(response, json, attemptId) : response;
     } catch (error) {
       const status = stage === "possible" || stage === "done" ? 502 : 503;
+      const transport = error instanceof ProtectedTransportError ? error : null;
+      const category = storageFailed || phase === "accounting" ? "accounting_failure"
+        : transport?.category ?? (phase === "request_conversion" ? "request_conversion"
+          : phase === "transport" ? "transport_failure" : "internal_failure");
+      report(category, transport ? { phase: transport.phase, elapsedMs: transport.elapsedMs, upstreamStatus: transport.upstreamStatus } : {});
       try {
         if (stage === "prepared" || stage === "reserved") closeWithoutSend("internal_error");
         else if (stage === "possible") write("finish", { state: "uncertain", outcome: transportFailure(error, request.signal) });
       } catch {
         // Without a persisted outcome, the Registry and reservation remain for recovery.
       }
-      return failure(status, "quota_only_unavailable");
+      return failure(status, "quota_only_unavailable", requestContext?.diagnostic ? category : undefined);
     }
   };
 }
