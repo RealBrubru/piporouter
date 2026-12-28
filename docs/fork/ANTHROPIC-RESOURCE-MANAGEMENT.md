@@ -86,7 +86,16 @@ this Collector's initial scope. [Analytics and legacy comparison](https://platfo
 [Admin keys and tokens](https://platform.claude.com/docs/en/manage-claude/admin-api-keys) ·
 [Models API](https://platform.claude.com/docs/en/api/typescript/models/list)
 
-## Future personal validation
+## Personal validation
+
+Step 238 verified authenticated Claude Console organization and workspace
+identity, usage and pre-credit cost reports, and configured rate limits in
+a read-only run. The dashboard was validated against the same organization
+scope, with periodic collection disabled. Account-specific evidence stays
+in the private deployment archive. Empty reports, credits, actual provider
+charges and available capacity remain distinct.
+
+## Reproducing personal validation
 
 1. Use a dedicated Claude Console organization and identify its UUID and any
    workspace IDs in Console. Use the organization UUID rather than a

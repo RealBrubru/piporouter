@@ -1,3 +1,4 @@
+import { createAnthropicBudgetProvider } from "../anthropic/budgetProvider.js";
 import { createGeminiBudgetProvider } from "../gemini/budgetProvider.js";
 import { createOpenRouterBudgetProvider } from "../openrouter/budgetProvider.js";
 import { timingSafeEqual } from "node:crypto";
@@ -14,7 +15,7 @@ const refuse = protectedGatewayError;
 const MODES = new Set(["quota_guard", "budget_manager", "unified", "multi_provider"]);
 
 export async function createProtectedGateway({ db, conventionalDb, mode, expectedKeyId, budgetProofKey,
-  now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, toolDiagnostics, verifyGeminiProject, trialProvider, trialDiagnostic }) {
+  now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, toolDiagnostics, verifyGeminiProject, verifyAnthropicConsole, trialProvider, trialDiagnostic }) {
   if (!MODES.has(mode)) throw new Error("Invalid protected gateway mode");
   const key = db.get("SELECT key FROM apiKeys WHERE id=?", [expectedKeyId])?.key;
   if (!validProtectedGatewayKey(key)) throw new Error("Provision a protected gateway local key");
@@ -30,10 +31,13 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
     throw new Error("Protected gateway mode does not match the provisioned inventory");
   }
   const provider = config.provider === undefined ? "openai" : config.provider;
-  if (multiProvider ? provider !== "multiple" : provider !== "openai" && !(budgetMode && ["openrouter", "gemini"].includes(provider))) {
+  if (multiProvider ? provider !== "multiple" : provider !== "openai" && !(budgetMode && ["openrouter", "gemini", "anthropic"].includes(provider))) {
     throw new Error("Protected gateway provider does not match the provisioned mode");
   }
   if (provider === "gemini" && config.connectionIds?.length !== 1) throw new Error("Gemini requires one isolated connection");
+  if (provider === "anthropic" && (config.connectionIds?.length !== 1 || loopbackOrigin === undefined)) {
+    throw new Error("Anthropic protected execution requires one isolated loopback connection");
+  }
   let closing = false;
   const allowed = () => {
     if (closing) return false;
@@ -44,7 +48,9 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
   if (!allowed()) throw new Error("Protected and conventional inventories overlap");
 
   const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs, isGatewayCurrent: allowed };
-  const providerAdapter = provider === "openrouter"
+  const providerAdapter = provider === "anthropic"
+    ? createAnthropicBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
+      connectionId: config.connectionIds[0], verify: verifyAnthropicConsole }) : provider === "openrouter"
     ? createOpenRouterBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now, toolDiagnostics })
     : provider === "gemini" ? createGeminiBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
       verify: verifyGeminiProject, live: loopbackOrigin === undefined }) : undefined;

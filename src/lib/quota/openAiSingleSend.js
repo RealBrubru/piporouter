@@ -26,7 +26,7 @@ export function prepareOpenAiSingleSend({ timeoutMs = 30_000, loopbackOrigin } =
   return prepareProtectedSingleSend(OPENAI_ENDPOINT.href, { timeoutMs, loopbackOrigin });
 }
 
-export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopbackOrigin, stream = false, authHeader = "Authorization" } = {}) {
+export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopbackOrigin, stream = false, authHeader = "Authorization", fixedHeaders = {} } = {}) {
   const official = new URL(endpoint);
   if (official.protocol !== "https:") throw new TypeError("Protected submission requires HTTPS");
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
@@ -62,7 +62,7 @@ export function prepareProtectedSingleSend(endpoint, { timeoutMs = 30_000, loopb
       // No agent pool, fetch wrapper, proxy, redirect or application retry.
       const req = request(destination, {
         agent: false, method, signal: combined, ...(loopback ? {} : { rejectUnauthorized: true }),
-        headers: { ...headers, "Content-Length": Buffer.byteLength(body, "utf8"),
+        headers: { ...headers, ...fixedHeaders, "Content-Length": Buffer.byteLength(body, "utf8"),
           ...(stream ? { Accept: "text/event-stream", "Accept-Encoding": "identity" } : {}) },
       }, res => {
         phase = "response_body";

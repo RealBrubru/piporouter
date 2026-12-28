@@ -236,17 +236,17 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       upstreamStatus = response.status;
       phase = "response_processing";
       const redirect = response.redirected || (response.status >= 300 && response.status < 400);
-      const acknowledge = providerReceipt => write("acknowledge", {
+      const acknowledge = (providerReceipt, transportReceipt) => write("acknowledge", {
         source: "transport", providerAccepted: "unknown", httpStatus: response.status,
         ...(providerReceipt?.scope ? { returnedModel: providerReceipt.scope.model } : {}),
-        ...(providerReceipt ? { providerReceipt } : {}),
+        ...(providerReceipt ? { providerReceipt } : {}), ...(transportReceipt ? { transportReceipt } : {}),
       });
       function observeAccounting(json, receipt, completeResponse) {
         phase = "accounting";
         if (!redirect && (isBudget || reviewedGuardResponses) && typeof json?.model === "string" &&
             (providerAdapter ? /^[a-z0-9][a-z0-9_.:/-]{0,199}$/i : /^[a-z0-9][a-z0-9_.:-]{0,199}$/i).test(json.model) &&
             !/^sk-/i.test(json.model)) write("observeReturnedModel", { returnedModel: json.model });
-        const usage = redirect ? null : normalizeUsage(json?.usage);
+        const usage = redirect ? null : (providerAdapter?.normalizeUsage ?? normalizeUsage)(json?.usage);
         const returnedModelMatches = json?.model === model ||
           ((!providerAdapter && (budgetNative || (mode === "quota_guard" && reviewedGuardResponses))) &&
             resolveReviewedModel("openai", json?.model)?.model === model);
@@ -267,7 +267,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       async function finishAccounting(outcome, { complete, usageEventId, usage, financialReceipt }, providerReceipt, json) {
         const state = ["completed", "provider_error"].includes(outcome) ? "closed" : "uncertain";
         const reason = json?.choices?.[0]?.finish_reason;
-        const finishReason = (provider === "openrouter" || provider === "gemini") && outcome === "completed" &&
+        const finishReason = (["openrouter", "gemini", "anthropic"].includes(provider)) && outcome === "completed" &&
           ["stop", "length", "tool_calls", "content_filter"].includes(reason) ? reason : undefined;
         write("finish", { state, outcome, ...(providerReceipt ? { providerReceipt } : {}),
           ...(finishReason ? { finishReason } : {}) });
@@ -291,13 +291,13 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
           track: streamOwner.track });
       }
       const json = !redirect && /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
-        ? await (providerAdapter ? response.clone().text().then(value => providerAdapter.parse(value, proof, attemptId)) : response.clone().json()).catch(() => null)
+        ? await (providerAdapter ? response.clone().text().then(value => providerAdapter.parse(value, proof, attemptId, response.headers)) : response.clone().json()).catch(() => null)
         : null;
       // Persist the response receipt and usage before interpreting tool or text output.
       const receipt = providerAdapter && !redirect
         ? providerAdapter.jsonReceipt(json, proof, streaming ? null : response.status, response.headers.get("x-generation-id"))
         : null;
-      acknowledge(receipt);
+      acknowledge(receipt, !redirect ? providerAdapter?.transportReceipt?.(response.headers, json) : null);
       const upstreamComplete = response.ok && Boolean(json) && !streaming && !redirect;
       const accounting = observeAccounting(json, receipt, upstreamComplete);
       if (!streaming && finalBody.tools && providerAdapter?.toolDiagnostics) {
@@ -311,7 +311,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       else if (!response.ok) report("upstream_http_error");
       phase = "accounting";
       await finishAccounting(upstreamComplete && validCompletion ? "completed" : "provider_error", accounting, null, json);
-      if (!validCompletion) return failure(502, "quota_only_unsupported_tool_response");
+      if (!validCompletion) return failure(502, providerAdapter?.invalidResponseCode ?? "quota_only_unsupported_tool_response");
       if (redirect) return failure(502, "quota_only_redirect");
       if (response.ok && (streaming || !json)) return failure(502, "quota_only_unexpected_response");
       phase = "client_response";

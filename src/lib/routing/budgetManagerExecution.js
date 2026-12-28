@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BUDGET_EXECUTION_BINDINGS_SCOPE, BUDGET_NATIVE_LIVE_EPOCH,
   BUDGET_NATIVE_LOOPBACK_EPOCH, OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH,
-  GEMINI_BUDGET_LIVE_EPOCH, GEMINI_BUDGET_LOOPBACK_EPOCH, BUDGET_LIVE_EPOCHS, BUDGET_LOOPBACK_EPOCHS } from "../budget/budgetExecutionConstants.js";
+  ANTHROPIC_BUDGET_LOOPBACK_EPOCH, GEMINI_BUDGET_LIVE_EPOCH, GEMINI_BUDGET_LOOPBACK_EPOCH, BUDGET_LIVE_EPOCHS, BUDGET_LOOPBACK_EPOCHS } from "../budget/budgetExecutionConstants.js";
 import { recordProtectedPlanningRefusal } from "../budget/protectedOperations.js";
 import { createOpenAiNativeBudgetPilot } from "../budget/openAiBudgetPilot.js";
 import { createAttemptRegistryRepository } from "../db/repos/attemptRegistryRepo.js";
@@ -18,7 +18,9 @@ export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, i
   const registry = createAttemptRegistryRepository(db, { now });
   const epochId = randomUUID();
   const live = loopbackOrigin === undefined;
-  const [liveVersion, loopbackVersion] = providerAdapter?.id === "gemini"
+  if (providerAdapter?.id === "anthropic" && live) throw new Error("Anthropic protected execution requires loopback");
+  const [liveVersion, loopbackVersion] = providerAdapter?.id === "anthropic"
+    ? [null, ANTHROPIC_BUDGET_LOOPBACK_EPOCH] : providerAdapter?.id === "gemini"
     ? [GEMINI_BUDGET_LIVE_EPOCH, GEMINI_BUDGET_LOOPBACK_EPOCH] : providerAdapter
     ? [OPENROUTER_BUDGET_LIVE_EPOCH, OPENROUTER_BUDGET_LOOPBACK_EPOCH] : [BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH];
   const incompatible = live ? BUDGET_LOOPBACK_EPOCHS : BUDGET_LIVE_EPOCHS;

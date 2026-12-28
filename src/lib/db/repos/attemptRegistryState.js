@@ -38,7 +38,8 @@ export function timestamp(value) {
 }
 
 export function tokenUsage(usage) {
-  fields(usage, ["quality", "source", "completeness", "inputTokens", "outputTokens", "cachedInputTokens", "reasoningTokens", "evidenceId"]);
+  const cacheFields = ["cacheWrite5mTokens", "cacheWrite1hTokens"];
+  fields(usage, [...cacheFields, "quality", "source", "completeness", "inputTokens", "outputTokens", "cachedInputTokens", "reasoningTokens", "evidenceId"]);
   const { quality, source, completeness } = usage;
   requireValue((quality === "measured" && source === "provider") || (quality === "estimated" && source === "gateway") ||
     (quality === "unknown" && source === null));
@@ -48,7 +49,15 @@ export function tokenUsage(usage) {
     requireValue(amount === null || (typeof amount === "string" && /^(?:0|[1-9][0-9]{0,39})$/.test(amount) && amount.trim() === amount));
     quantities[field] = amount;
   }
-  const { inputTokens, outputTokens, cachedInputTokens, reasoningTokens } = quantities;
+  for (const field of cacheFields) {
+    if (!Object.hasOwn(usage, field)) continue;
+    const amount = usage[field];
+    requireValue(amount === null || (typeof amount === "string" && /^(?:0|[1-9][0-9]{0,39})$/.test(amount)));
+    quantities[field] = amount;
+  }
+  const { inputTokens, outputTokens, cachedInputTokens, reasoningTokens, cacheWrite5mTokens, cacheWrite1hTokens } = quantities;
+  const written = BigInt(cacheWrite5mTokens ?? "0") + BigInt(cacheWrite1hTokens ?? "0");
+  if (written > 0n) requireValue(inputTokens !== null && written + BigInt(cachedInputTokens ?? "0") <= BigInt(inputTokens));
   if (quality === "unknown") {
     requireValue(completeness === "unknown" && Object.values(quantities).every(value => value === null) && usage.evidenceId == null);
   } else {

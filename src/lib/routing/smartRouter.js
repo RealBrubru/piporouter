@@ -1,5 +1,6 @@
 import { exactOpenRouterModel } from "../modelCatalog/openRouterCatalog.js";
 
+import { isAnthropicModel } from "../modelCatalog/anthropicCatalog.js";
 import { isGeminiModel } from "../modelCatalog/geminiCatalog.js";
 
 const STRATEGIES = new Set(["priority_order", "quota_first", "lowest_estimated_cost"]);
@@ -25,7 +26,8 @@ const time = value => Number.isSafeInteger(value) && value >= 0;
 const id = value => typeof value === "string" && CONNECTION_ID.test(value);
 const model = value => typeof value === "string" && ((value.startsWith("openai/") && MODEL_ID.test(value)) ||
   (value.startsWith("openrouter/") && exactOpenRouterModel(value.slice(11))) ||
-  (value.startsWith("gemini/") && isGeminiModel(value.slice(7))));
+  (value.startsWith("gemini/") && isGeminiModel(value.slice(7))) ||
+  (value.startsWith("anthropic/") && isAnthropicModel(value.slice(10))));
 const costUnits = value => typeof value === "string" && NANO_USD.test(value);
 const validAt = (fact, at) => time(fact?.observedAt) && time(fact?.validUntil) && fact.observedAt <= at && at < fact.validUntil;
 const matches = (fact, candidate) => fact?.connectionId === candidate.connectionId && fact.model === candidate.model;
@@ -102,7 +104,7 @@ function checkFinancial(candidate, request, at, reasons) {
 function assess(candidate, request, at, strategy) {
   const reasons = [];
   if (candidate.path !== "direct" || typeof candidate.model !== "string" || !candidate.model.startsWith(candidate.provider + "/") ||
-      (candidate.provider !== "openai" && !(["openrouter", "gemini"].includes(candidate.provider) && candidate.mode === "budget_manager"))) {
+      (candidate.provider !== "openai" && !(["openrouter", "gemini", "anthropic"].includes(candidate.provider) && candidate.mode === "budget_manager"))) {
     reasons.push("unsupported_candidate");
   }
   if (!request.access.connectionIds.includes(candidate.connectionId)) reasons.push("connection_not_authorized");
