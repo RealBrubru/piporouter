@@ -1,3 +1,4 @@
+import { isAnthropicOrganization, isAnthropicWorkspace, isAnthropicCatalogKey } from "../anthropic/analyticsClient.js";
 import { isGeminiModel } from "../modelCatalog/geminiCatalog.js";
 import { exactOpenRouterModel, exactOpenRouterEndpoint } from "../modelCatalog/openRouterCatalog.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
@@ -22,10 +23,11 @@ export function createBudgetExecutionBindings(db, options) {
 function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = {}, live) {
   requireValue(Buffer.isBuffer(proofKey) && proofKey.length >= 32,
     live ? "budget_execution_proof_key_required" : "budget_simulation_proof_key_required");
-  requireValue(provider === "openai" || (live && ["openrouter", "gemini"].includes(provider)), "unsupported_budget_provider");
+  requireValue(provider === "openai" || (live && ["openrouter", "gemini", "anthropic"].includes(provider)), "unsupported_budget_provider");
   const openrouter = provider === "openrouter";
   const gemini = provider === "gemini";
-  const explicitRoute = openrouter || gemini;
+  const anthropic = provider === "anthropic";
+  const explicitRoute = openrouter || gemini || anthropic;
   const key = Buffer.from(proofKey);
   const scope = live ? BUDGET_EXECUTION_BINDINGS_SCOPE : BUDGET_BINDINGS_SCOPE;
   const riskVersion = live ? BUDGET_EXECUTION_RISK_VERSION : BUDGET_RISK_VERSION;
@@ -56,7 +58,7 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
     if (!live && db.get("SELECT 1 FROM kv WHERE scope=? AND substr(key,1,instr(key,'/')-1)=? LIMIT 1",
       [BUDGET_EXECUTION_BINDINGS_SCOPE, connectionId])) return null;
     const apiKey = data?.apiKey;
-    if (typeof apiKey !== "string" || !apiKey || apiKey.trim() !== apiKey) return null;
+    if (typeof apiKey !== "string" || !apiKey || apiKey.trim() !== apiKey || (anthropic && !isAnthropicCatalogKey(apiKey))) return null;
     return apiKey;
   }
 
@@ -96,6 +98,11 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
           route.thinkingLevels.length > 0 && route.thinkingLevels.length <= 4 &&
           new Set(route.thinkingLevels).size === route.thinkingLevels.length &&
           route.thinkingLevels.every(level => ["minimal", "low", "medium", "high"].includes(level)))), "gemini_route_unapproved");
+    } else if (anthropic) {
+      fields(route, ["organizationId", "workspaceId", "revision"]);
+      requireValue(model === "claude-sonnet-5-6" && isAnthropicOrganization(route.organizationId) &&
+        isAnthropicWorkspace(route.workspaceId) && typeof route.revision === "string" && LABEL.test(route.revision),
+      "anthropic_route_unapproved");
     } else textId(model, LABEL);
     fields(profile, ["inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens"]);
     const estimateProfile = { ...profile, model };

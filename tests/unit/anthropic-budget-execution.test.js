@@ -1,0 +1,238 @@
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { BUDGET_EXECUTION_RISK_VERSION } from "@/lib/budget/budgetExecutionConstants.js";
+import { createBudgetExecutionBindings } from "@/lib/budget/budgetSimulationBindings.js";
+import { MIGRATIONS } from "@/lib/db/migrations/index.js";
+import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
+import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
+import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
+import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
+import { readSmartRouterPreferences, writeSmartRouterPreferences } from "@/lib/routing/smartRouterPreferences.js";
+
+const connectionId = "10000000-0000-4000-8000-000000000001";
+const organizationId = "00000000-0000-4000-8000-000000000002";
+const workspaceId = "wrkspc_fixture";
+const model = "claude-sonnet-5-6";
+const proofKey = Buffer.alloc(32, 12);
+const localKey = "pr-protected-" + "a".repeat(64);
+const developerKey = "sk-ant-api" + "-fixture-not-a-provider-credential";
+const scopeId = "anthropic-test";
+const route = { organizationId, workspaceId, revision: "r1" };
+const rates = { input: "2", cachedInput: "0.10", cacheWrite: "2.50", cacheWrite1h: "4", output: "10", reasoning: "10" };
+const measured = { input_tokens: 12, output_tokens: 4, cache_read_input_tokens: 8, cache_creation_input_tokens: 5,
+  cache_creation: { ephemeral_5m_input_tokens: 2, ephemeral_1h_input_tokens: 3 }, output_tokens_details: { thinking_tokens: 2 },
+  inference_geo: "global", speed: "standard", service_tier: "standard" };
+const reply = { id: "msg_fixture", model, type: "message", role: "assistant", stop_reason: "end_turn",
+  content: [{ type: "thinking", signature: "fixture-signature" }, { type: "text", text: "OK" }], usage: measured };
+
+let folder, db, gateway, upstream, clock, received, result, status, stall, responseWorkspace, isolated;
+const now = () => clock;
+const request = (body = {}, signal) => new Request("http://127.0.0.1/v1/chat/completions", {
+  method: "POST", signal, headers: { authorization: "Bearer " + localKey, "content-type": "application/json" },
+  body: JSON.stringify({ model: "anthropic/" + model, messages: [{ role: "user", content: "Return OK" }], max_completion_tokens: 32, ...body }),
+});
+const commitments = () => db.all("SELECT reserved, measured, state FROM budgetCommitments ORDER BY rowid");
+const attempts = () => db.all("SELECT state, outcome, dispatchAt, provider FROM inferenceAttempts ORDER BY rowid");
+let repo, bindings;
+
+async function start({ verify, loopback = true, timeoutMs = 1000, daily = "8000640000", ...flags } = {}) {
+  const date = new Date(clock).toISOString();
+  db.run("INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt) VALUES (?,'anthropic','apikey',1,?,?,?)",
+    [connectionId, JSON.stringify({ apiKey: developerKey }), date, date]);
+  db.run("INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy) VALUES ('pilot',?,1,?,1,?,?)",
+    [localKey, date, JSON.stringify(["anthropic/" + model]), JSON.stringify({ mode: "restricted", connectionIds: [connectionId] })]);
+  db.run("INSERT INTO kv(scope,key,value) VALUES ('budgetExecutionPilot','listener',?)",
+    [JSON.stringify({ provider: "anthropic", model, connectionIds: [connectionId] })]);
+  repo.savePolicy({ scopeId, revision: "p1", mode: "fixed_daily", dailyLimit: daily, monthlyLimit: "25000000000",
+    currency: "USD", timeZone: "UTC", eligibleWeekdays: [0,1,2,3,4,5,6], zeroAdditionalChargesRequired: false });
+  repo.saveTariff({ scopeId, provider: "anthropic", model, revision: "t1", currency: "USD", priceKind: "standard", rates });
+  bindings.enable({ connectionId, scopeId, model, enabled: true, riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION,
+    route, profile: { inputPaddingPercent: 100, maxBodyBytes: 4096, maxCompletionTokens: 32 } });
+  writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), strategy: "priority_order",
+    allowColdStart: true, allowedModes: ["budget_manager"], allowMonetarySpend: true, ...flags });
+  const current = () => ({ organizationId, workspaceId, model, rates, maxInputTokens: 1_000_000, maxOutputTokens: 128000,
+    observedAt: clock, validUntil: clock + 60_000 });
+  gateway = await createProtectedGateway({ db, conventionalDb: isolated, mode: "budget_manager", expectedKeyId: "pilot",
+    budgetProofKey: proofKey, now, timeoutMs, loopbackOrigin: loopback ? "http://127.0.0.1:" + upstream.address().port : undefined,
+    verifyAnthropicConsole: async values => {
+      expect(values.apiKey).toBe(developerKey);
+      expect(values.route).toEqual(route);
+      return verify ? verify(current()) : current();
+    } });
+}
+
+beforeEach(async () => {
+  gateway = null;
+  folder = await mkdtemp(join(tmpdir(), "anthropic-protected-"));
+  const file = join(folder, "fixture.sqlite");
+  markGuardPilotDirectory(file);
+  db = await openQuotaPilotWriter(file, { manageSignals: false });
+  for (const item of MIGRATIONS) db.transaction(() => item.up(db));
+  isolated = { all: () => [] };
+  clock = Date.UTC(2026, 11, 28, 18);
+  repo = createBudgetReservationRepository(db, { now });
+  bindings = createBudgetExecutionBindings(db, { provider: "anthropic", proofKey, now });
+  received = [];
+  result = reply;
+  status = 200;
+  stall = false;
+  responseWorkspace = workspaceId;
+  upstream = createServer(async (req, res) => {
+    const body = JSON.parse(Buffer.concat(await Array.fromAsync(req)));
+    received.push({ path: req.url, method: req.method, headers: req.headers, body, ledger: commitments() });
+    if (stall) return;
+    res.writeHead(status, { "content-type": "application/json", "request-id": "req_fixture",
+      "anthropic-organization-id": organizationId, "anthropic-workspace-id": responseWorkspace });
+    res.end(JSON.stringify(result));
+  }).listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+});
+
+afterEach(async () => {
+  await gateway?.close();
+  upstream.closeAllConnections();
+  await new Promise(resolve => upstream.close(resolve));
+  db.close();
+  await rm(folder, { force: true, recursive: true });
+});
+
+it("writes the barrier before the single Messages POST and settles distinct cache TTLs and thinking in nano-USD", async () => {
+  await start();
+  const response = await gateway.handle(request());
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(response.headers.get("x-piporouter-protected-provider")).toBe("anthropic");
+  expect(await response.json()).toMatchObject({ model, choices: [{ message: { content: "OK" } }],
+    usage: { prompt_tokens: 25, completion_tokens: 4, completion_tokens_details: { reasoning_tokens: 2 } } });
+  expect(received).toHaveLength(1);
+  expect(received[0]).toMatchObject({ path: "/v1/messages", method: "POST", ledger: [{ reserved: "4000320000", state: "dispatch_possible" }],
+    headers: { "x-api-key": developerKey, "anthropic-version": "2026-10-21", "accept-encoding": "identity" },
+    body: { model, max_tokens: 32, stream: false, service_tier: "standard_only", inference_geo: "global",
+      thinking: { type: "adaptive", display: "omitted" }, output_config: { effort: "low" } } });
+  expect(received[0].body.fallbacks).toBeUndefined();
+  expect(received[0].headers.authorization).toBeUndefined();
+  expect(commitments()).toEqual([{ reserved: "4000320000", measured: "81800", state: "measured" }]);
+  expect(attempts()).toMatchObject([{ provider: "anthropic", state: "closed", outcome: "completed" }]);
+  expect(db.all("SELECT details FROM inferenceAttemptEvents WHERE kind='acknowledge'").map(row => JSON.parse(row.details)))
+    .toMatchObject([{ transportReceipt: { requestId: "req_fixture", messageId: "msg_fixture", organizationId, workspaceId } }]);
+});
+
+it("refuses when the published hard bound exceeds the daily budget", async () => {
+  await start({ daily: "4000000000" });
+  expect((await gateway.handle(request())).status).toBe(403);
+  expect(received).toHaveLength(0);
+  expect(commitments()).toHaveLength(0);
+});
+
+it.each([
+  { max_completion_tokens: 33 }, { stream: true }, { tools: [] }, { fallbacks: [] },
+  { messages: [{ role: "assistant", content: "unbound history" }, { role: "user", content: "OK" }] },
+])("refuses unsupported shape %o before attempting transport", async body => {
+  await start();
+  expect((await gateway.handle(request(body))).status).toBe(403);
+  expect(received).toHaveLength(0);
+});
+
+it.each(["expired", "scope", "tariff", "consent", "rotation", "model-limit"])("revalidates %s before any provider send", async change => {
+  await start({ verify: evidence => {
+    if (change === "expired") evidence.validUntil = clock;
+    if (change === "scope") evidence.workspaceId = "wrkspc_other";
+    if (change === "tariff") repo.saveTariff({ scopeId, provider: "anthropic", model, revision: "t2", currency: "USD", priceKind: "standard", rates });
+    if (change === "consent") bindings.revoke(connectionId, model);
+    if (change === "rotation") db.run("UPDATE providerConnections SET data=? WHERE id=?",
+      [JSON.stringify({ apiKey: developerKey + "-rotated" }), connectionId]);
+    if (change === "model-limit") evidence.maxOutputTokens = 31;
+    return evidence;
+  } });
+  expect((await gateway.handle(request())).status).toBe(403);
+  expect(received).toHaveLength(0);
+  expect(commitments()).toHaveLength(0);
+});
+
+it.each(["timeout", "cancelled", "429", "redirect", "missing usage", "cache mismatch", "response scope"])(
+  "keeps exposure for %s after possible send without retry or fallback", async condition => {
+    await start({ timeoutMs: condition === "timeout" ? 70 : 1000 });
+    const abort = new AbortController();
+    if (["timeout", "cancelled"].includes(condition)) stall = true;
+    if (condition === "cancelled") upstream.once("request", () => setTimeout(() => abort.abort(), 30));
+    if (condition === "429") status = 429;
+    if (condition === "redirect") status = 302;
+    if (condition === "missing usage") result = { ...reply, usage: null };
+    if (condition === "cache mismatch") result = { ...reply, usage: { ...measured, cache_creation_input_tokens: 9 } };
+    if (condition === "response scope") responseWorkspace = "wrkspc_other";
+    await gateway.handle(request({}, abort.signal));
+    expect(received).toHaveLength(1);
+    expect(commitments()).toMatchObject([{ measured: null, state: "dispatch_possible" }]);
+    expect(attempts()[0].dispatchAt).not.toBeNull();
+    if (stall) expect(attempts()[0]).toMatchObject({ state: "uncertain", outcome: condition });
+    const next = await gateway.handle(request());
+    expect(await next.json()).toMatchObject({ error: { code: "anthropic_commitment_unresolved" } });
+    expect(received).toHaveLength(1);
+  },
+);
+
+it("does not authorize a second concurrent send against one full reservation", async () => {
+  await start({ daily: "4000320000", timeoutMs: 150 });
+  stall = true;
+  const entered = once(upstream, "request");
+  const first = gateway.handle(request());
+  await entered;
+  expect((await gateway.handle(request())).status).toBe(403);
+  await first;
+  expect(received).toHaveLength(1);
+});
+
+it("does not settle two local attempts for the same provider receipt", async () => {
+  await start();
+  expect((await gateway.handle(request())).status).toBe(200);
+  expect((await gateway.handle(request())).status).toBe(200);
+  expect(received).toHaveLength(2);
+  expect(commitments().map(item => item.state)).toEqual(["measured", "dispatch_possible"]);
+});
+
+it("fails closed when started without loopback", async () => {
+  await expect(start({ loopback: false })).rejects.toThrow(/requires one isolated loopback connection/);
+  expect(received).toHaveLength(0);
+});
+
+it("accounts a truncated response with usage higher than the output parameter without adding thinking twice", async () => {
+  await start();
+  result = { ...reply, stop_reason: "max_tokens", usage: { ...measured, output_tokens: 33 } };
+  const response = await gateway.handle(request());
+  expect(await response.json()).toMatchObject({ choices: [{ finish_reason: "length" }],
+    usage: { completion_tokens: 33, completion_tokens_details: { reasoning_tokens: 2 } } });
+  expect(commitments()).toEqual([{ reserved: "4000320000", measured: "371800", state: "measured" }]);
+});
+
+it("a cancelled client cannot reserve or send before dispatch", async () => {
+  await start();
+  const response = await gateway.handle(request({}, AbortSignal.abort()));
+  expect(response.status).toBe(499);
+  expect(received).toHaveLength(0);
+  expect(attempts()).toHaveLength(0);
+});
+
+it.each(["evidence expiry", "policy change", "UTC rollover"])("releases only a provably unsent reservation on %s after reserve", async change => {
+  await start();
+  const run = db.run.bind(db);
+  db.run = (sql, params) => {
+    const result = run(sql, params);
+    if (!sql.includes("INSERT INTO budgetCommitments")) return result;
+    if (change === "evidence expiry") clock += 60_000;
+    if (change === "UTC rollover") clock = Date.UTC(2026, 11, 29);
+    if (change === "policy change") {
+      const settings = { ...readSmartRouterPreferences(db), allowMonetarySpend: false,
+        revision: "00000000-0000-4000-8000-000000000005" };
+      run("UPDATE kv SET value=? WHERE scope='smartRouter' AND key='preferences'", [JSON.stringify(settings)]);
+    }
+    return result;
+  };
+  const response = await gateway.handle(request());
+  expect(response.status, await response.clone().text()).toBe(403);
+  expect(received).toHaveLength(0);
+  expect(commitments()).toMatchObject([{ state: "released", measured: null }]);
+  expect(attempts()).toMatchObject([{ state: "not_sent", dispatchAt: null }]);
+});

@@ -8,6 +8,7 @@ import { writeReservation } from "./reservationTransaction.js";
 
 const LABEL = /^[a-z0-9][a-z0-9_.:-]{0,159}$/i;
 const QUANTITIES = ["input", "output", "cachedInput", "cacheWrite", "reasoning"];
+const quantitiesFor = provider => provider === "anthropic" ? [...QUANTITIES, "cacheWrite1h"] : QUANTITIES;
 const deny = reason => ({ state: "denied", reason });
 const exposure = ({ spent, pending }) => BigInt(spent) + BigInt(pending);
 const totals = ({ spent, pending }) => ({ spent: String(spent), pending: String(pending) });
@@ -64,12 +65,14 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     for (const id of [scopeId, provider, revision]) textId(id, LABEL);
     textId(model, provider === "openrouter" ? /^[a-z0-9_.:/-]{1,149}$/ : LABEL);
     if (provider === "openrouter") requireValue(exactOpenRouterModel(model), "invalid_budget_model");
-    fields(rates, QUANTITIES);
-    const tariff = { provider, model, revision, currency, priceKind, rates: Object.fromEntries(QUANTITIES.map(key => [key, rates[key]])) };
+    const quantities = quantitiesFor(provider);
+    fields(rates, quantities);
+    const tariff = { provider, model, revision, currency, priceKind, rates: Object.fromEntries(quantities.map(key => [key, rates[key]])) };
     const provided = key => Object.hasOwn(rates, key) ? 1 : 0;
     const sample = rateBudgetUsage({ scopeId, provider, model, basis: "estimated", tariff, usage: {
-      input: String(provided("input") + provided("cachedInput") + provided("cacheWrite")),
+      input: String(provided("input") + provided("cachedInput") + provided("cacheWrite") + provided("cacheWrite1h")),
       cachedInput: String(provided("cachedInput")), cacheWrite: String(provided("cacheWrite")),
+      cacheWrite1h: String(provided("cacheWrite1h")),
       output: String(provided("output") + provided("reasoning")), reasoning: String(provided("reasoning")),
     } });
     requireValue(sample.amount !== null, "invalid_budget_tariff");
@@ -95,7 +98,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     const events = db.all(`SELECT details FROM inferenceAttemptEvents WHERE attemptId=?
       AND kind IN ('acknowledge','returned_model') ORDER BY version DESC`, [row.attemptId]);
     const returnedModel = events.map(entry => JSON.parse(entry.details).returnedModel).find(Boolean);
-    if (["openrouter", "gemini"].includes(row.provider)) return returnedModel === row.model;
+    if (["openrouter", "gemini", "anthropic"].includes(row.provider)) return returnedModel === row.model;
     if (!returnedModel || returnedModel === row.model) return true;
     const epoch = attemptRow(row.attemptId)?.instrumentationVersion;
     return [BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH].includes(epoch) && row.provider === "openai" &&
@@ -117,6 +120,16 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     const measured = JSON.parse(event.details);
     if (measured.quality !== "measured" || measured.completeness !== "complete") return null;
     if (!matchesObservedModel(row)) return null;
+    if (row.provider === "anthropic") {
+      const response = db.get("SELECT details FROM inferenceAttemptEvents WHERE attemptId=? AND kind='acknowledge'", [row.attemptId]);
+      const receipt = response && JSON.parse(response.details).transportReceipt;
+      if (!receipt?.requestId || !receipt.messageId || !receipt.organizationId || !receipt.workspaceId ||
+          db.get(`SELECT 1 FROM budgetCommitments b JOIN inferenceAttemptEvents e ON b.attemptId=e.attemptId
+            WHERE b.provider='anthropic' AND b.attemptId<>? AND b.state='measured' AND e.kind='acknowledge'
+            AND json_extract(e.details,'$.transportReceipt.organizationId')=?
+            AND (json_extract(e.details,'$.transportReceipt.requestId')=? OR json_extract(e.details,'$.transportReceipt.messageId')=?)
+            LIMIT 1`, [row.attemptId, receipt.organizationId, receipt.requestId, receipt.messageId])) return null;
+    }
     const tariff = pinnedTariff(row);
     const { input, cachedInput, cacheWrite, output, reasoning } = tariff.rates;
     // The Registry lacks a separate cache-write count. An unknown subcategory
@@ -125,7 +138,9 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     const reasoningCount = measured.reasoningTokens ?? (measured.outputTokens === "0" || output === reasoning ? "0" : null);
     const usage = {
       input: measured.inputTokens, output: measured.outputTokens, cachedInput: cached, reasoning: reasoningCount,
-      cacheWrite: (cached === measured.inputTokens || input === cacheWrite) ? "0" : null,
+      cacheWrite: row.provider === "anthropic" ? measured.cacheWrite5mTokens ?? null
+        : (cached === measured.inputTokens || input === cacheWrite) ? "0" : null,
+      ...(row.provider === "anthropic" && { cacheWrite1h: measured.cacheWrite1hTokens ?? null }),
     };
     return rateBudgetUsage({ scopeId: row.scopeId, provider: row.provider, model: row.model,
       basis: "measured_at_rate", usage, tariff }).amount;
@@ -266,8 +281,8 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     const model = textId(input.model, exactOpenRouterModel(input.model) ? /^[a-z0-9_.:/-]{1,149}$/ : LABEL);
     const tariffRevision = textId(input.tariffRevision, LABEL);
     const bindingRevision = input.bindingRevision === undefined ? undefined : opaqueId(input.bindingRevision);
-    fields(input.usage, QUANTITIES);
-    const usage = Object.fromEntries(QUANTITIES.map(key => [key, input.usage[key]]));
+    fields(input.usage, [...QUANTITIES, "cacheWrite1h"]);
+    const usage = Object.fromEntries([...QUANTITIES, "cacheWrite1h"].map(key => [key, input.usage[key]]));
     const evidence = input.priceEvidence;
     if (evidence !== undefined) {
       fields(evidence, ["endpoint", "routeRevision", "observedAt", "validUntil"]);
@@ -285,7 +300,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       const at = timestamp(now());
       const attempt = attemptRow(attemptId);
       if (!canUseBudget(attempt) || attempt.receivedAt > at) return deny("attempt_unavailable");
-      if (["openrouter", "gemini"].includes(attempt.provider) && (!evidence || evidence.observedAt > at || at >= evidence.validUntil)) return deny("price_evidence_unavailable");
+      if (["openrouter", "gemini", "anthropic"].includes(attempt.provider) && (!evidence || evidence.observedAt > at || at >= evidence.validUntil)) return deny("price_evidence_unavailable");
       if (!checkSubmission({ scopeId, attempt, model, tariffRevision, bindingRevision }, at)) return deny("submission_changed");
       const row = tariffRow(scopeId, attempt.provider, model);
       if (row?.revision !== tariffRevision || row.savedAt > at) return deny("stale_or_missing_tariff_revision");
@@ -322,7 +337,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       if (ctx.policy.revision !== row.policyRevision) return blocked("policy_changed");
       if (ctx.calendar.day !== row.day || ctx.calendar.period !== row.period) return blocked("budget_window_changed");
       const { bindingRevision, priceEvidence } = JSON.parse(row.estimateInput);
-      if (["openrouter", "gemini"].includes(row.provider) && (!priceEvidence || at >= priceEvidence.validUntil)) return blocked("price_evidence_expired");
+      if (["openrouter", "gemini", "anthropic"].includes(row.provider) && (!priceEvidence || at >= priceEvidence.validUntil)) return blocked("price_evidence_expired");
       if (ctx.submissions && ctx.submissions.used >= ctx.submissions.limit) return blocked("daily_submission_limit_reached");
       if (!checkSubmission({ ...row, attempt, bindingRevision }, at)) return blocked("submission_changed");
       const view = assess(ctx);

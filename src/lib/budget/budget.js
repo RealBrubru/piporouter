@@ -3,7 +3,7 @@ const TOKENS_PER_RATE = 1_000_000n;
 const MODES = new Set(["fixed_daily", "adaptive_daily", "monthly_only"]);
 const PRICE_BASES = new Set(["theoretical", "estimated", "measured_at_rate"]);
 const PRICE_KINDS = new Set(["standard", "discounted"]);
-const CATEGORIES = ["input", "cachedInput", "cacheWrite", "output", "reasoning"];
+const CATEGORIES = ["input", "cachedInput", "cacheWrite", "cacheWrite1h", "output", "reasoning"];
 const nonnegative = value => value < 0n ? 0n : value;
 const min = (left, right) => left < right ? left : right;
 const identifier = value => typeof value === "string" && value.length > 0 && value.length <= 160;
@@ -35,11 +35,12 @@ export function rateBudgetUsage({ scopeId, provider, model, basis, usage, tariff
   const output = money(usage?.output);
   const cachedInput = money(usage?.cachedInput);
   const cacheWrite = money(usage?.cacheWrite);
+  const cacheWrite1h = money(usage?.cacheWrite1h === undefined ? "0" : usage.cacheWrite1h);
   const reasoning = money(usage?.reasoning);
-  if ([input, output, cachedInput, cacheWrite, reasoning].some(value => value === null)) return unknown("unknown_token_counts");
-  if (cachedInput + cacheWrite > input || reasoning > output) return unknown("incompatible_token_counts");
+  if ([input, output, cachedInput, cacheWrite, cacheWrite1h, reasoning].some(value => value === null)) return unknown("unknown_token_counts");
+  if (cachedInput + cacheWrite + cacheWrite1h > input || reasoning > output) return unknown("incompatible_token_counts");
 
-  const quantities = [input - cachedInput - cacheWrite, cachedInput, cacheWrite, output - reasoning, reasoning];
+  const quantities = [input - cachedInput - cacheWrite - cacheWrite1h, cachedInput, cacheWrite, cacheWrite1h, output - reasoning, reasoning];
   let numerator = 0n;
   for (const [index, category] of CATEGORIES.entries()) {
     if (quantities[index] === 0n) continue;

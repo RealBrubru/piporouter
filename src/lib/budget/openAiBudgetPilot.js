@@ -24,7 +24,7 @@ export function createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKe
   loopbackOrigin, now = Date.now, providerAdapter, streamOwner }) {
   const bindings = createBudgetExecutionBindings(db, { proofKey, now, provider: providerAdapter?.id });
   return createBudgetPilot({ db, connectionId, model, now, bindings, instanceId, coverageEpochId: epochId, budgetNative: true, providerAdapter, streamOwner, streamTimeoutMs: timeoutMs,
-    prepareTransport: stream => providerAdapter ? prepareProtectedSingleSend(providerAdapter.url, { timeoutMs, loopbackOrigin, stream, authHeader: providerAdapter.authHeader })
+    prepareTransport: stream => providerAdapter ? prepareProtectedSingleSend(providerAdapter.url, { timeoutMs, loopbackOrigin, stream, authHeader: providerAdapter.authHeader, fixedHeaders: providerAdapter.fixedHeaders })
       : prepareOpenAiSingleSend({ timeoutMs, loopbackOrigin }) });
 }
 
@@ -40,7 +40,7 @@ function createBudgetPilot({ db, connectionId, model, now, bindings, prepareTran
       const estimate = providerAdapter ? providerAdapter.estimate(body, binding, connectionId, at)
         : estimateOpenAiBudgetUsage(body, binding.profile, binding.tariff, at);
       if (estimate.reason) return estimate;
-      return { submissionIdentity, bindingRevision: binding.revision, ...(estimate.endpoint ? { endpoint: estimate.endpoint, validUntil: estimate.validUntil } : {}), window: {
+      return { submissionIdentity, bindingRevision: binding.revision, ...(providerAdapter?.id === "anthropic" ? { providerScope: binding.route } : {}), ...(estimate.endpoint ? { endpoint: estimate.endpoint, validUntil: estimate.validUntil } : {}), window: {
         day: dayAt(at, binding.timeZone), timeZone: binding.timeZone,
       }, monetary: { scopeId: binding.scopeId, tariffRevision: binding.tariff.revision, usage: estimate.usage, ...(estimate.endpoint ? { priceEvidence: { endpoint: estimate.endpoint.tag,
         routeRevision: binding.route.revision, observedAt: estimate.observedAt, validUntil: estimate.validUntil } } : {}) } };

@@ -262,7 +262,7 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
   }
 
   function acknowledge(input) {
-    fields(input, [...EVENT_FIELDS, "source", "providerAccepted", "httpStatus", "returnedModel", "evidenceId", "providerReceipt"]);
+    fields(input, [...EVENT_FIELDS, "source", "providerAccepted", "httpStatus", "returnedModel", "evidenceId", "providerReceipt", "transportReceipt"]);
     const { source, providerAccepted } = input;
     requireValue(["transport", "provider"].includes(source) && ["unknown", "confirmed"].includes(providerAccepted));
     const evidenceId = input.evidenceId == null ? null : opaqueId(input.evidenceId);
@@ -271,8 +271,20 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
     requireValue(httpStatus === null || (Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599));
     const providerReceipt = input.providerReceipt === undefined ? undefined :
       normalizeProviderReceipt(input.attemptId, input.providerReceipt);
+    let transportReceipt;
+    if (input.transportReceipt !== undefined) {
+      requireValue(getAttempt(input.attemptId)?.provider === "anthropic");
+      fields(input.transportReceipt, ["requestId", "messageId", "organizationId", "workspaceId"]);
+      const { requestId, messageId, organizationId, workspaceId } = input.transportReceipt;
+      transportReceipt = {
+        requestId: textId(requestId, /^req_[A-Za-z0-9_-]{1,140}$/),
+        messageId: textId(messageId, /^msg_[A-Za-z0-9_-]{1,140}$/, true),
+        organizationId: organizationId === null ? null : opaqueId(organizationId),
+        workspaceId: textId(workspaceId, /^wrkspc_[A-Za-z0-9]{1,80}$/, true),
+      };
+    }
     return change(input, "acknowledge", { source, providerAccepted, httpStatus, returnedModel: modelId(input.returnedModel),
-      evidenceId, ...(providerReceipt ? { providerReceipt } : {}) });
+      evidenceId, ...(providerReceipt ? { providerReceipt } : {}), ...(transportReceipt ? { transportReceipt } : {}) });
   }
 
   function normalizeProviderReceipt(attemptId, receipt) {
@@ -342,7 +354,7 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
     const details = { state: input.state, outcome: input.outcome };
     if (input.noSendEvidence) details.noSendEvidence = input.noSendEvidence;
     if (input.finishReason !== undefined) {
-      requireValue(input.state === "closed" && input.outcome === "completed" && ["openrouter", "gemini"].includes(getAttempt(input.attemptId)?.provider) &&
+      requireValue(input.state === "closed" && input.outcome === "completed" && ["openrouter", "gemini", "anthropic"].includes(getAttempt(input.attemptId)?.provider) &&
         ["stop", "length", "tool_calls", "content_filter"].includes(input.finishReason));
       details.finishReason = input.finishReason;
     }
