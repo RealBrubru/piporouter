@@ -56,6 +56,11 @@ function retryDelay(headers, at) {
   return Math.min(86_400_000, Math.max(0, Number.isFinite(wait) ? wait : 0, Number.isFinite(reset) ? reset : 0));
 }
 
+export function precedingCopilotMonths(month) {
+  const [year, number] = month.split("-").map(Number);
+  return [2, 3].map(offset => new Date(Date.UTC(year, number - offset, 1)).toISOString().slice(0, 7));
+}
+
 export function createCopilotBillingClient({ fetcher = fetch, now = Date.now } = {}) {
   async function get(path, token, signal, optional = false) {
     const timeout = AbortSignal.timeout(10_000);
@@ -86,7 +91,7 @@ export function createCopilotBillingClient({ fetcher = fetch, now = Date.now } =
     } catch { throw unknown(); }
   }
 
-  return async function collect({ accountId, username, token, legacyMonth, signal }) {
+  return async function collect({ accountId, username, token, legacyMonth, includeHistory = false, signal }) {
     if (!githubAccountId(accountId) || !githubLogin(username) || !copilotBillingToken(token)) throw lifecycleIssue("configuration");
     const profile = await get("/user", token, signal);
     const login = username.toLowerCase();
@@ -106,10 +111,28 @@ export function createCopilotBillingClient({ fetcher = fetch, now = Date.now } =
       return payload === null ? { state: "unavailable", month, observedAt, validUntil: observedAt + 86_400_000 }
         : normalizeReport(payload, login, month, kind, observedAt);
     }
-    const [credits, premiumRequests] = await Promise.all([
-      report("ai_credit", currentMonth, "Copilot AI Credits"), report("premium_request", legacy, "Copilot"),
-    ]);
+    const definitions = {
+      credits: ["ai_credit", "Copilot AI Credits", currentMonth],
+      premiumRequests: ["premium_request", "Copilot", legacy],
+    };
+    const primary = Object.fromEntries(await Promise.all(Object.entries(definitions).map(async ([key, [kind, product, month]]) =>
+      [key, await report(kind, month, product)])));
+    async function historicalReport(key, [kind, product, month], period) {
+      if (period === month) return primary[key];
+      try {
+        return await report(kind, period, product);
+      } catch (error) {
+        if (signal?.aborted || error.code === "rate_limited") throw error;
+        const code = ["authorization", "http_error", "partial_response"].includes(error.code) ? error.code : "lookup_failed";
+        return { state: "unavailable", month: period, code, observedAt, validUntil: observedAt + 86_400_000 };
+      }
+    }
+    const history = includeHistory ? Object.fromEntries(await Promise.all(Object.entries(definitions).map(
+      async ([key, definition]) => [key, await Promise.all(precedingCopilotMonths(currentMonth).map(period =>
+        historicalReport(key, definition, period)
+      ))]
+    ))) : undefined;
     return { identity: { login, source: "/user", scope: "personal_billing_account", observedAt, validUntil: observedAt + 86_400_000 },
-      credits, premiumRequests };
+      ...primary, ...(history && { history }) };
   };
 }

@@ -78,9 +78,9 @@ export function createCopilotLifecycle(db, { proofKey, now = Date.now, resolveCr
       if (account?.billingScope !== "personal") return null;
       return { ...account, identity: account.accountId };
     },
-    async observe({ target, previous, signal }) {
+    async observe({ target, previous, manual, signal }) {
       const token = await resolveCredential(target.credentialRef);
-      const reports = await client({ ...target, token, signal });
+      const reports = await client({ ...target, token, includeHistory: manual, signal });
       const changes = [];
       const declaredTerms = Object.fromEntries(terms.map(key => [key, target[key]]));
       for (const key of terms) {
@@ -88,8 +88,7 @@ export function createCopilotLifecycle(db, { proofKey, now = Date.now, resolveCr
           changes.push({ kind: "declaration_changed", field: key, before: previous?.declaredTerms?.[key] ?? null, after: declaredTerms[key] });
         }
       }
-      for (const key of ["credits", "premiumRequests"]) {
-        const prior = previous?.reports?.[key], current = reports[key];
+      function observeReport(key, prior, current) {
         if (prior?.month !== current.month || (prior?.availability ?? prior?.state) !== current.state) {
           changes.push({ kind: "report_changed", report: key, month: current.month, before: prior?.availability ?? prior?.state ?? null, after: current.state });
         }
@@ -105,10 +104,21 @@ export function createCopilotLifecycle(db, { proofKey, now = Date.now, resolveCr
             rowCount: current.rows.length, revision: digest });
         }
         if (current.state === "unavailable" && prior?.month === current.month && ["observed", "empty"].includes(prior.state)) {
-          reports[key] = { ...prior, availability: "unavailable" };
+          return { ...prior, availability: "unavailable", ...(current.code && { code: current.code }) };
+        }
+        return current;
+      }
+      const previousReports = previous?.reports;
+      for (const key of ["credits", "premiumRequests"]) {
+        reports[key] = observeReport(key, previousReports?.[key], reports[key]);
+        if (reports.history) {
+          reports.history[key] = reports.history[key].map(current => observeReport(key,
+            previousReports?.history?.[key]?.find(item => item.month === current.month), current));
         }
       }
-      return { reports, declaredTerms, changes, partial: false };
+      if (!reports.history && previousReports?.history) reports.history = previousReports.history;
+      return { reports, declaredTerms, changes,
+        partial: Boolean(manual && Object.values(reports.history ?? {}).some(rows => rows.some(row => row.code))) };
     },
   });
 

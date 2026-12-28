@@ -23,7 +23,8 @@ const optional = (form, field) => String(form.get(field) ?? "").trim() || null;
 function BillingReport({ title, report }) {
   return <details className="rounded-lg border border-border p-3">
     <summary className="cursor-pointer font-medium">{t(title)} · {report.month} · {status(report.state)}</summary>
-    <p className="my-2 text-text-muted">{status(report.freshness)}{report.availability && <> · {status(report.availability)}</>}</p>
+    <p className="my-2 text-text-muted">{status(report.freshness)}{report.availability && <> · {status(report.availability)}</>}
+      {report.code && <> · {status(report.code)}</>}</p>
     {report.rows?.length > 0 && <div className="overflow-x-auto">
       <table className="w-full text-left text-sm">
         <thead><tr>{["Model", "Reported unit price (USD)", "Gross", "Discount", "Net", "Input / output tokens", "Cache read / write tokens"]
@@ -167,6 +168,10 @@ export default function CopilotResources({ accounts, connections, runtimeEnabled
           </form>
           <BillingReport title="AI Credits usage" report={economics.consumption.billable.credits} />
           <BillingReport title="Historical premium requests" report={economics.consumption.billable.premiumRequests} />
+          {economics.consumption.billable.historical.credits.map(report =>
+            <BillingReport key={report.month} title="AI Credits usage" report={report} />)}
+          {economics.consumption.billable.historical.premiumRequests.map(report =>
+            <BillingReport key={report.month} title="Historical premium requests" report={report} />)}
           {collector.history.length > 0 && <details>
             <summary className="cursor-pointer">{t("Collection history")}</summary>
             <ul className="mt-2 space-y-1">{collector.history.map(run => <li key={run.startedAt}>

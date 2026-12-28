@@ -1,3 +1,5 @@
+import { precedingCopilotMonths } from "../copilot/billingClient.js";
+
 const unknown = reason => ({ status: "unknown", reason });
 
 export function readCopilotResourceEconomics(account, observation, at) {
@@ -13,14 +15,18 @@ export function readCopilotResourceEconomics(account, observation, at) {
   const remaining = balance && balance.month === month && balance.validUntil > at && account.declaredAt <= at
     ? { status: balance.amount === "0" ? "exhausted" : "declared", ...declared, ...balance, unit: "ai-credits" }
     : unknown("remaining_allowance_unverified");
-  const report = (key, period) => {
-    const value = observation?.reports?.[key];
+  const report = (value, period) => {
     if (!value || value.month !== period) return { state: "unknown", month: period };
     return { ...value, freshness: fresh(value) ? "current" : "expired",
       ...(observation.lastAttempt?.code !== "succeeded" && observation.lastAttempt && { collectionStatus: observation.lastAttempt.code }) };
   };
-  const credits = report("credits", month);
-  const premiumRequests = report("premiumRequests", account.legacyMonth ?? month);
+  const reports = observation?.reports;
+  const credits = report(reports?.credits, month);
+  const premiumRequests = report(reports?.premiumRequests, account.legacyMonth ?? month);
+  const historical = Object.fromEntries(["credits", "premiumRequests"].map(key => [
+    key, precedingCopilotMonths(month).map(period => report(reports?.history?.[key]?.find(item => item.month === period), period))
+      .filter(item => item.state !== "unknown" && item.month !== (key === "premiumRequests" && premiumRequests.month)),
+  ]));
 
   const identity = observation?.reports?.identity;
   const identityCurrent = fresh(identity) && identity.login === account.username &&
@@ -40,7 +46,7 @@ export function readCopilotResourceEconomics(account, observation, at) {
       promotionalCredits: unknown("promotional_balance_unavailable"),
       purchasedCredits: unknown("purchased_balance_unavailable"),
       billable: { status: observation?.reports ? "provider_usage_report" : "unknown",
-        credits, premiumRequests, scope },
+        credits, premiumRequests, historical, scope },
     },
     exposure: account.additionalSpend === true && account.billingScope === "personal"
       ? { status: "possible", ...declared }
