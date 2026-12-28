@@ -78,10 +78,12 @@ writes, USD 2 for 1-hour cache writes and USD 5 output.
    Developer access by successfully counting tokens and matching the actual
    organization and workspace. Use the real workspace ID even for Default
    workspace. Confirm the account that created the key in Claude Console.
-   Run the funding confirmation helper with the non-secret organization
-   UUID and workspace ID, the observed USD balance and the control state.
-   The approval expires in 15 minutes.
-3. Run the private preflight command. Verify the model, count estimate,
+   Run `./confirm-funding` in an interactive terminal. Explicitly confirm
+   the organization UUID and workspace ID suggested by the private Console
+   inventory, when available, or enter the correct IDs. Enter the current
+   prepaid API balance in USD and confirm that Console auto-reload is off.
+   The local confirmation expires in 15 minutes.
+3. Run `./manage preflight`. Verify the model, count estimate,
    estimated cost and exact reserve. Preflight makes no inference. A
    future live run requires a separate operator action and a fresh
    preflight in that run. Its privately persisted verification precedes
