@@ -7,6 +7,7 @@ import { hasProtectedOpenAiAuth, validTextRequest } from "../quota/openAiProtect
 import { isAnthropicModel } from "../modelCatalog/anthropicCatalog.js";
 import { ANTHROPIC_COUNTED_MODEL, ANTHROPIC_PILOT_CONTEXT, ANTHROPIC_PILOT_OUTPUT, ANTHROPIC_PILOT_PROMPT, ANTHROPIC_VERSION,
   anthropicPilotInputBound, anthropicPilotWire, anthropicReviewedRates, anthropicWireDigest } from "./countedPilot.js";
+import { eligibleAnthropicPilotFollowup } from "./rejectedPilot.js";
 import { describeAnthropicError, normalizeAnthropicError } from "./messagesError.js";
 import { isAnthropicOrganization, isAnthropicWorkspace } from "./analyticsClient.js";
 
@@ -56,7 +57,7 @@ function receipt(headers, json) {
     ...(json?.upstreamError ? { upstreamError: json.upstreamError } : {}) };
 }
 
-export function createAnthropicBudgetProvider({ db, model, proofKey, verify, connectionId, nativePilot = false, now = Date.now }) {
+export function createAnthropicBudgetProvider({ db, model, proofKey, verify, connectionId, nativePilot = false, followupAttemptId, now = Date.now }) {
   const counted = model === ANTHROPIC_COUNTED_MODEL;
   if ((!counted && (model !== MODEL || nativePilot)) || typeof verify !== "function") throw new Error("Anthropic loopback evidence is required");
   const canonical = "anthropic/" + model;
@@ -94,7 +95,8 @@ export function createAnthropicBudgetProvider({ db, model, proofKey, verify, con
 
   function estimate(serialized, binding, id, at) {
     if (binding.reason) return binding;
-    if (counted && db.get("SELECT 1 FROM inferenceAttempts WHERE provider='anthropic' AND dispatchAt IS NOT NULL LIMIT 1")) {
+    if (counted && db.get("SELECT 1 FROM inferenceAttempts WHERE provider='anthropic' AND dispatchAt IS NOT NULL LIMIT 1") &&
+        (!followupAttemptId || !eligibleAnthropicPilotFollowup(db, followupAttemptId, at))) {
       return { reason: "anthropic_pilot_submission_used" };
     }
     if (db.get("SELECT 1 FROM budgetCommitments WHERE scopeId=? AND provider='anthropic' AND state='dispatch_possible' LIMIT 1",

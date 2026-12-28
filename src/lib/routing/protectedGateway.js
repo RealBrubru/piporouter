@@ -15,7 +15,7 @@ const refuse = protectedGatewayError;
 const MODES = new Set(["quota_guard", "budget_manager", "unified", "multi_provider"]);
 
 export async function createProtectedGateway({ db, conventionalDb, conventionalCredentialHashes, mode, expectedKeyId, budgetProofKey,
-  now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, toolDiagnostics, verifyGeminiProject, verifyAnthropicConsole, anthropicManualPilot = false, trialProvider, trialDiagnostic }) {
+  now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, toolDiagnostics, verifyGeminiProject, verifyAnthropicConsole, anthropicManualPilot = false, anthropicFollowupAttemptId, trialProvider, trialDiagnostic }) {
   if (!MODES.has(mode)) throw new Error("Invalid protected gateway mode");
   const key = db.get("SELECT key FROM apiKeys WHERE id=?", [expectedKeyId])?.key;
   if (!validProtectedGatewayKey(key)) throw new Error("Provision a protected gateway local key");
@@ -57,7 +57,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs, isGatewayCurrent: allowed };
   const providerAdapter = provider === "anthropic"
     ? createAnthropicBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
-      connectionId: config.connectionIds[0], verify: verifyAnthropicConsole, nativePilot: anthropicManualPilot && loopbackOrigin === undefined }) : provider === "openrouter"
+      connectionId: config.connectionIds[0], verify: verifyAnthropicConsole, followupAttemptId: anthropicFollowupAttemptId, nativePilot: anthropicManualPilot && loopbackOrigin === undefined }) : provider === "openrouter"
     ? createOpenRouterBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now, toolDiagnostics })
     : provider === "gemini" ? createGeminiBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
       verify: verifyGeminiProject, live: loopbackOrigin === undefined }) : undefined;

@@ -117,20 +117,33 @@ description to the pilot launcher. Raw provider messages and payloads
 are discarded. HTTP rejection and incomplete usage do not settle a
 commitment automatically.
 
-Anthropic documents that failed requests are not charged. Aggregate spend
-or balance does not establish an individual billing outcome. Retain the
-original closed attempt and its outstanding commitment until the provider
-can confirm the outcome by request ID and the commitment can be resolved
-through an auditable mechanism. The Spend Limits list is in early access
-for Claude Console organizations. If it is unavailable, inspect organization
-and workspace settings on the Console Spend limits page.
+Anthropic documents that failed requests are not charged. The isolated
+pilot can reconcile a confirmed HTTP 400 validation rejection using the
+native coverage epoch, persisted barrier, scoped transport receipt and
+provider request ID, final provider-error event, and the matching
+pre-dispatch payload digest and tariff evidence. The historical payload
+is accepted because Haiku 4.5 explicitly rejects its geography field.
+For the corrected payload the receipt must carry the provider's
+`invalid_request_error` type. Timeouts, local errors, ambiguous receipts,
+and any contrary usage or cost evidence leave the commitment outstanding.
 
-Stage the corrected runner separately for review. Keep the original
-one-shot launcher spent. Before a separately authorized manual run,
-resolve the original commitment without deleting its ledger, verify headroom
-under the existing submission and USD limits, confirm current funding and
-obtain a fresh preflight. Do not create an empty ledger to bypass those
-checks.
+`./manage reconcile` runs offline against the original isolated database.
+One transaction records a policy-versioned audit entry linked to the
+original events and releases the budget commitment. Replaying identical
+evidence returns the same result. It leaves the original attempt,
+reservation amount, dispatch barrier and count in place. Reported charge
+and measured usage remain unknown. The Spend Limits list is in early
+access for Claude Console organizations. If it is unavailable, inspect the
+organization and workspace on the Console Spend limits page.
+
+The reviewed follow-up uses the same database, budget, submission counter,
+connection and credential. Run `./confirm-funding` and `./manage preflight`
+in the review directory to verify fresh funding and the corrected wire.
+After the original UTC day has ended and the operator explicitly approves,
+`./manage run` requires a terminal confirmation phrase and allows one
+additional submission, with its own barrier, on a new budget day. A
+reconciled attempt still counts toward its original daily submission limit.
+An inconclusive follow-up closes access to further sends for this pilot.
 
 [Inference geography support](https://platform.claude.com/docs/en/manage-claude/data-residency#model-availability) ·
 [Messages API](https://platform.claude.com/docs/en/api/messages/create) ·

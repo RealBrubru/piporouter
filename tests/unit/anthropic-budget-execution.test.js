@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { BUDGET_EXECUTION_RISK_VERSION } from "@/lib/budget/budgetExecutionConstants.js";
+import { ANTHROPIC_BUDGET_LIVE_EPOCH, ANTHROPIC_BUDGET_LOOPBACK_EPOCH, BUDGET_EXECUTION_RISK_VERSION } from "@/lib/budget/budgetExecutionConstants.js";
 import { createBudgetExecutionBindings } from "@/lib/budget/budgetSimulationBindings.js";
 import { MIGRATIONS } from "@/lib/db/migrations/index.js";
 import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
@@ -13,6 +13,7 @@ import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
 import { ANTHROPIC_COUNTED_MODEL, ANTHROPIC_PILOT_PROMPT, anthropicPilotWire,
   anthropicReviewedRates, anthropicWireDigest } from "@/lib/anthropic/countedPilot.js";
 import { isAnthropicAdminKey, isAnthropicDeveloperCredential } from "@/lib/anthropic/analyticsClient.js";
+import { ANTHROPIC_PILOT_SCOPE, eligibleAnthropicPilotFollowup, reconcileAnthropicPilotRejection } from "@/lib/anthropic/rejectedPilot.js";
 import { createAnthropicPilotVerifier } from "@/lib/anthropic/pilotVerifier.js";
 import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
 import { readSmartRouterPreferences, writeSmartRouterPreferences } from "@/lib/routing/smartRouterPreferences.js";
@@ -25,7 +26,7 @@ const sonnet = "claude-sonnet-5-6";
 const proofKey = Buffer.alloc(32, 12);
 const localKey = "pr-protected-" + "a".repeat(64);
 const developerKey = "opaque.fixture+developer/only";
-const scopeId = "anthropic-test";
+const scopeId = ANTHROPIC_PILOT_SCOPE;
 const route = { organizationId, workspaceId, revision: "r1" };
 let rates;
 const sonnetRates = { input: "2", cachedInput: "0.10", cacheWrite: "2.50", cacheWrite1h: "4", output: "10", reasoning: "10" };
@@ -60,10 +61,14 @@ async function start({ verify, loopback = true, timeoutMs = 1000, daily = "80006
     route, profile: { inputPaddingPercent: 100, maxBodyBytes: 4096, maxCompletionTokens: 32 } });
   writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), strategy: "priority_order",
     allowColdStart: true, allowedModes: ["budget_manager"], allowMonetarySpend: true, ...flags });
+  await openTestGateway({ verify, loopback, timeoutMs });
+}
+
+async function openTestGateway({ verify, loopback = true, timeoutMs = 1000, anthropicFollowupAttemptId } = {}) {
   const current = () => ({ organizationId, workspaceId, model, rates, maxInputTokens: model === sonnet ? 1_000_000 : 200_000, maxOutputTokens: 128000,
     observedAt: clock, validUntil: clock + 60_000 });
   gateway = await createProtectedGateway({ db, conventionalDb: isolated, mode: "budget_manager", expectedKeyId: "pilot",
-    budgetProofKey: proofKey, now, timeoutMs, loopbackOrigin: loopback ? "http://127.0.0.1:" + upstream.address().port : undefined,
+    budgetProofKey: proofKey, now, timeoutMs, anthropicFollowupAttemptId, loopbackOrigin: loopback ? "http://127.0.0.1:" + upstream.address().port : undefined,
     verifyAnthropicConsole: async values => {
       expect(values.apiKey).toBe(developerKey);
       expect(values.route).toEqual(route);
@@ -304,6 +309,75 @@ it("does not settle Haiku usage when the response reports a different inference 
   expect((await response.json()).usage).toBeNull();
   expect(commitments()).toEqual([{ reserved: "672000", measured: null, state: "dispatch_possible" }]);
 });
+
+async function rejectedEvidence({ legacy = false } = {}) {
+  haikuReply();
+  status = 400;
+  result = { type: "error", error: { type: "invalid_request_error", message: "fixture validation rejection" } };
+  await start({ daily: "1000000", verify: countEvidence });
+  repo.configureDailySubmissionLimit(scopeId, 1);
+  expect((await gateway.handle(request())).status).toBe(400);
+  await gateway.close();
+  gateway = null;
+  const { attemptId, estimateInput } = db.get("SELECT attemptId, estimateInput FROM budgetCommitments");
+  const { priceEvidence } = JSON.parse(estimateInput);
+  const { thinking, ...wire } = anthropicPilotWire();
+  const wireDigest = anthropicWireDigest(JSON.stringify(legacy ? { ...wire, inference_geo: "global", thinking } : { ...wire, thinking }));
+  if (legacy) db.run(`UPDATE inferenceAttemptEvents SET details=json_remove(details,'$.transportReceipt.upstreamError')
+    WHERE attemptId=? AND kind='acknowledge'`, [attemptId]);
+  const evidence = { attemptId, now,
+    result: { wireDigest, status: 400, requestId: "req_fixture", responseWasOK: false, errorCode: "anthropic_upstream_error",
+      selectedModel: model, tariffRevision: "t1", returnedModel: null, possibleSubmissions: 1, measuredUsage: null,
+      creditsConsumed: null, providerBilledNanoUsd: null, commitment: { state: "dispatch_possible", reserved: "672000", measured: null } },
+    preflight: { wireDigest, model, tariffRevision: "t1", expectedReservationNanoUsd: "672000", organizationId, workspaceId,
+      observedAt: priceEvidence.observedAt, validUntil: priceEvidence.validUntil } };
+  return evidence;
+}
+
+it("reconciles the original Haiku rejection idempotently and allows only one follow-up in a new UTC day on the same ledger", async () => {
+  const evidence = await rejectedEvidence({ legacy: true });
+  const events = db.all("SELECT * FROM inferenceAttemptEvents");
+  expect(reconcileAnthropicPilotRejection(db, evidence).state).toBe("unresolved");
+  db.run("UPDATE inferenceCoverageEpochs SET instrumentationVersion=?", [ANTHROPIC_BUDGET_LIVE_EPOCH]);
+  const release = reconcileAnthropicPilotRejection(db, evidence);
+  expect(release).toMatchObject({ state: "released", replay: false, audit: { releasedNanoUsd: "672000",
+    basis: "documented_invalid_haiku_wire", measuredUsage: null, providerReportedCharge: null } });
+  expect(reconcileAnthropicPilotRejection(db, evidence)).toEqual({ ...release, replay: true });
+  expect(db.all("SELECT * FROM inferenceAttemptEvents")).toEqual(events);
+  expect(db.get("SELECT count(*) AS n FROM kv WHERE scope='anthropicPilotRejections'").n).toBe(1);
+  expect(commitments()).toEqual([{ reserved: "672000", measured: null, state: "provider_rejected" }]);
+  expect(repo.inspect(scopeId).submissions).toMatchObject({ used: 1, limit: 1 });
+  expect(eligibleAnthropicPilotFollowup(db, evidence.attemptId, clock)).toBe(false);
+  clock = Date.UTC(2026, 11, 29);
+  expect(eligibleAnthropicPilotFollowup(db, evidence.attemptId, clock)).toBe(true);
+  db.run("UPDATE inferenceCoverageEpochs SET instrumentationVersion=?", [ANTHROPIC_BUDGET_LOOPBACK_EPOCH]);
+  haikuReply();
+  status = 200;
+  await openTestGateway({ verify: countEvidence, anthropicFollowupAttemptId: evidence.attemptId });
+  expect((await gateway.handle(request())).status).toBe(200);
+  expect(commitments()).toEqual([{ reserved: "672000", measured: null, state: "provider_rejected" },
+    { reserved: "672000", measured: "41300", state: "measured" }]);
+  expect((await gateway.handle(request())).status).toBe(403);
+  expect(received).toHaveLength(2);
+});
+
+it.each(["local error", "timeout", "ambiguous receipt", "possible charge", "different wire", "billing error"])(
+  "keeps the monetary commitment for %s", async kind => {
+    const evidence = await rejectedEvidence();
+    db.run("UPDATE inferenceCoverageEpochs SET instrumentationVersion=?", [ANTHROPIC_BUDGET_LIVE_EPOCH]);
+    if (kind === "local error") db.run("DELETE FROM inferenceAttemptEvents WHERE kind='acknowledge'");
+    if (kind === "timeout") db.run("UPDATE inferenceAttempts SET state='uncertain',outcome='timeout'");
+    if (kind === "ambiguous receipt") db.run(`UPDATE inferenceAttemptEvents
+      SET details=json_remove(details,'$.transportReceipt.workspaceId') WHERE kind='acknowledge'`);
+    if (kind === "possible charge") evidence.result.providerBilledNanoUsd = "1";
+    if (kind === "different wire") evidence.preflight.wireDigest = "0".repeat(64);
+    if (kind === "billing error") db.run(`UPDATE inferenceAttemptEvents
+      SET details=json_set(details,'$.transportReceipt.upstreamError.type','billing_error') WHERE kind='acknowledge'`);
+    expect(reconcileAnthropicPilotRejection(db, evidence).state).toBe("unresolved");
+    expect(commitments()).toEqual([{ reserved: "672000", measured: null, state: "dispatch_possible" }]);
+    expect(db.get("SELECT count(*) AS n FROM kv WHERE scope='anthropicPilotRejections'").n).toBe(0);
+  },
+);
 
 it.each(["digest", "count", "body"])("refuses a mismatched %s before dispatching counted Haiku", async mismatch => {
   haikuReply();
