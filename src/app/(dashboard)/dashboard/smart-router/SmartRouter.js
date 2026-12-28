@@ -112,8 +112,10 @@ function exactUsd(amount, locale) {
 }
 
 async function api(input, signal) {
-  const response = await fetch("/api/smart-router", { cache: "no-store", signal,
-    ...(input && { method: "POST", headers: { "Content-Type": "application/json", "x-smart-router-admin": "1" }, body: JSON.stringify(input) }) });
+  const copilotRead = input?.action === "read_copilot_resources";
+  const url = copilotRead ? "/api/smart-router?" + new URLSearchParams({ copilotAccount: input.id }) : "/api/smart-router";
+  const response = await fetch(url, { cache: "no-store", signal,
+    ...(input && !copilotRead && { method: "POST", headers: { "Content-Type": "application/json", "x-smart-router-admin": "1" }, body: JSON.stringify(input) }) });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(), { code: result.code ?? "router_information_unavailable" });
   return result;

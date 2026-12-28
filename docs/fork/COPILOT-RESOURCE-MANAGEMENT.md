@@ -153,3 +153,10 @@ reported net usage and current plan or allowance evidence separate.
 
 See the [SDK, CLI and ACP review](COPILOT-PROTECTED-EXECUTION-REVIEW.md)
 for the limits of a future protected execution pilot.
+
+For loopback deployments that use the administrative relay, the persisted
+Copilot evidence can be viewed through the authenticated
+`GET /api/smart-router?copilotAccount=<account-id>` route. Keep declarations,
+manual collection and schedule configuration on the private operator path
+unless the deployment explicitly permits those individual administrative
+actions. The existing inference ingress restrictions continue to apply.

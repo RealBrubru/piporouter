@@ -265,6 +265,12 @@ it("restricts administrative actions and keeps runtime collection disabled by de
   expect((await create({ authenticated: true, oidc: true })(makeRequest())).status).toBe(403);
   const admin = create({ authenticated: true });
   expect((await admin(makeRequest("http://other"))).status).toBe(403);
+  const get = id => new Request("http://localhost/api/smart-router?copilotAccount=" + id);
+  expect((await create(null)(get(scope))).status).toBe(401);
+  expect((await admin(get("wrong"))).status).toBe(400);
+  const read = await admin(get(scope));
+  expect(read.status).toBe(200);
+  expect(await read.json()).toMatchObject({ resource: { id: scope }, dispatch: "not_authorized" });
   expect(refresh).not.toHaveBeenCalled();
   const result = await admin(makeRequest());
   expect(result.status).toBe(200);
