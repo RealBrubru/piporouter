@@ -10,9 +10,10 @@ import { exactOpenRouterModel } from "../modelCatalog/openRouterCatalog.js";
 import { isGeminiModel } from "../modelCatalog/geminiCatalog.js";
 import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { allowsDirectOpenAiModel } from "../quota/openAiProtectedRequest.js";
+import { createCopilotLifecycle } from "../copilot/resourceLifecycle.js";
 import { createGeminiLifecycle } from "../gemini/resourceLifecycle.js";
 import { createGeminiProjectResources } from "../gemini/projectResources.js";
-import { geminiDiscoveryEnabled, openRouterDiscoveryEnabled, refreshGeminiLifecycle, refreshOpenRouterLifecycle } from "../quota/runtime.js";
+import { copilotBillingEnabled, refreshCopilotBilling, geminiDiscoveryEnabled, openRouterDiscoveryEnabled, refreshGeminiLifecycle, refreshOpenRouterLifecycle } from "../quota/runtime.js";
 import { exactFields, readSmartRouterPreferences, validId, writeSmartRouterPreferences } from "./smartRouterPreferences.js";
 
 const LIMIT = 100;
@@ -38,6 +39,8 @@ function options(db) {
     WHERE provider='openrouter' AND authType='apikey' AND isActive=1 ORDER BY name,id LIMIT ?`, [LIMIT + 1]);
   return { keys: safeRows(keys.slice(0, LIMIT)), connections: safeRows(connections.slice(0, LIMIT)),
     openRouterConnections: safeRows(openRouter.slice(0, LIMIT)),
+    copilotConnections: safeRows(db.all(`SELECT id,${label} FROM providerConnections item
+      WHERE provider='github' ORDER BY name,id LIMIT ?`, [LIMIT])),
     geminiConnections: safeRows(db.all(`SELECT id,${label} FROM providerConnections item
       WHERE provider='gemini' AND authType='apikey' AND isActive=1 ORDER BY name,id LIMIT ?`, [LIMIT])),
     truncated: keys.length > LIMIT || connections.length > LIMIT || openRouter.length > LIMIT };
@@ -131,6 +134,7 @@ async function simulate(db, input, now, proofKey) {
 export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSession, read = getAdapter,
   verificationKey = budgetSimulationVerificationKey, now = Date.now, readProtectedFree = inspectProtectedFreeDiscovery,
   discoveryEnabled = openRouterDiscoveryEnabled, refreshLifecycle = refreshOpenRouterLifecycle,
+  copilotEnabled = copilotBillingEnabled, refreshCopilot = refreshCopilotBilling,
   geminiEnabled = geminiDiscoveryEnabled, refreshGemini = refreshGeminiLifecycle,
   readMultiProvider = inspectMultiProviderDiagnostics } = {}) {
   return async request => {
@@ -147,7 +151,8 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         try { multiProvider = readMultiProvider(); } catch { multiProvider = null; }
         return (db.readTransaction ?? db.transaction).call(db, () =>
           reply({ ...options(db), preferences: readSmartRouterPreferences(db), protectedFreeDiscovery, multiProvider,
-            openRouterDiscoveryEnabled: discoveryEnabled(), geminiDiscoveryEnabled: geminiEnabled() }));
+            openRouterDiscoveryEnabled: discoveryEnabled(), geminiDiscoveryEnabled: geminiEnabled(),
+            copilotBillingEnabled: copilotEnabled(), copilotAccounts: createCopilotLifecycle(db, { now }).list() }));
       }
       if (request.method !== "POST" || !sameOrigin(request)) return reply({ code: "invalid_router_origin" }, 403);
       const input = await jsonBody(request);
@@ -156,6 +161,29 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         return save(await read(), settings);
       }
       if (input?.action === "simulate") return await simulate(await read(), input, now, verificationKey());
+      if (["read_copilot_resources", "declare_copilot_account", "configure_copilot_billing",
+        "refresh_copilot_billing"].includes(input?.action)) {
+        const { action } = input;
+        const db = await read();
+        const service = createCopilotLifecycle(db, { proofKey: verificationKey(), now });
+        let id = input.id;
+        if (action === "declare_copilot_account") {
+          if (!exactFields(input, ["action", "declaration", "expectedRevision"])) return reply({ code: "invalid_router_input" }, 400);
+          id = service.declare(input.declaration, input.expectedRevision);
+          if (id === false) return reply({ code: "router_preferences_changed" }, 409);
+        } else {
+          const configure = action === "configure_copilot_billing";
+          if (!exactFields(input, configure ? ["action", "id", "enabled", "intervalMinutes"] : ["action", "id"]) ||
+              typeof id !== "string" || !/^(personal|organization|enterprise)-[0-9]{1,20}$/.test(id) ||
+              !service.status(id) || (configure && !service.configure(id, input.enabled, input.intervalMinutes))) {
+            return reply({ code: "invalid_router_input" }, 400);
+          }
+        }
+        if (!id) return reply({ code: "invalid_router_input" }, 400);
+        if (action === "refresh_copilot_billing" && !service.status(id).collector) return reply({ code: "invalid_router_input" }, 400);
+        const refresh = action === "refresh_copilot_billing" ? await refreshCopilot(id) : null;
+        return reply({ resource: service.status(id), refresh, dispatch: "not_authorized" });
+      }
       if (["read_gemini_resources", "configure_gemini_lifecycle", "refresh_gemini_lifecycle",
         "bind_gemini_project", "declare_gemini_project"].includes(input?.action)) {
         const { action, connectionId, model } = input;

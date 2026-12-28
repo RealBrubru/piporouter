@@ -26,12 +26,12 @@ export function lifecycleCredential(db, id, proofKey, provider) {
 }
 
 // Shared Collector scheduling, persistence, and credential-scoped history.
-export function createResourceLifecycle(db, { provider, namespace, proofKey, now = Date.now, observe }) {
+export function createResourceLifecycle(db, { provider, namespace, proofKey, now = Date.now, resolveTarget, observe }) {
   const CONFIG = namespace + "Config";
   const STATE = namespace + "State";
   const RUNS = namespace + "Runs";
   const GLOBAL = namespace + "Public";
-  const connection = id => lifecycleCredential(db, id, proofKey, provider);
+  const connection = resolveTarget ?? (id => lifecycleCredential(db, id, proofKey, provider));
   const config = id => get(db, CONFIG, id);
   const state = (id, identity) => get(db, STATE, id + "/" + identity);
   const lease = () => get(db, GLOBAL, "lease");
@@ -134,7 +134,9 @@ export function createResourceLifecycle(db, { provider, namespace, proofKey, now
       db.run("DELETE FROM kv WHERE scope=? AND key='lease'", [GLOBAL]);
       if (signal?.aborted) return { state: "cancelled" };
       const currentSettings = config(id);
-      if (connection(id)?.identity !== target.identity || currentSettings?.revision !== settings?.revision) {
+      const currentTarget = connection(id);
+      if (currentTarget?.identity !== target.identity || currentTarget?.revision !== target.revision ||
+          currentSettings?.revision !== settings?.revision) {
         return { state: "superseded" };
       }
       const finishedAt = now();

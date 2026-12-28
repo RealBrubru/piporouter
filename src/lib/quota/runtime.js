@@ -6,6 +6,7 @@ import { createQuotaSecretResolver } from "./secrets.js";
 import { budgetSimulationVerificationKey } from "../auth/dashboardSession.js";
 import { createOpenRouterLifecycle, OPENROUTER_LIFECYCLE_JOB } from "../openrouter/resourceLifecycle.js";
 
+import { createCopilotLifecycle, COPILOT_BILLING_JOB } from "../copilot/resourceLifecycle.js";
 import { createGeminiLifecycle, GEMINI_LIFECYCLE_JOB } from "../gemini/resourceLifecycle.js";
 
 const state = globalThis[Symbol.for("9router.quotaScheduler")] ??= { starting: null, stop: null, scheduler: null, lifecycle: null };
@@ -20,8 +21,10 @@ export const openRouterDiscoveryEnabled = (env = process.env) => env.OPENROUTER_
 
 export const geminiDiscoveryEnabled = (env = process.env) => env.GEMINI_DISCOVERY_ENABLED === "true" && runtimePhase(env);
 
+export const copilotBillingEnabled = (env = process.env) => env.COPILOT_BILLING_ENABLED === "true" && runtimePhase(env);
+
 export function startQuotaCollector() {
-  if (!quotaSchedulerEnabled() && !openRouterDiscoveryEnabled() && !geminiDiscoveryEnabled()) return;
+  if (!quotaSchedulerEnabled() && !openRouterDiscoveryEnabled() && !geminiDiscoveryEnabled() && !copilotBillingEnabled()) return;
   if (state.starting) return state.starting;
   state.starting = (async () => {
     const concurrency = Number(process.env.QUOTA_COLLECTOR_CONCURRENCY ?? 2);
@@ -33,6 +36,7 @@ export function startQuotaCollector() {
     const db = await getAdapter();
     const lifecycle = {
       [OPENROUTER_LIFECYCLE_JOB]: { enabled: openRouterDiscoveryEnabled, open: createOpenRouterLifecycle },
+      [COPILOT_BILLING_JOB]: { enabled: copilotBillingEnabled, open: createCopilotLifecycle },
       [GEMINI_LIFECYCLE_JOB]: { enabled: geminiDiscoveryEnabled, open: createGeminiLifecycle },
     };
     const getLifecycle = key => lifecycle[key].open(db, { proofKey: budgetSimulationVerificationKey() });
@@ -81,6 +85,8 @@ async function refreshLifecycle(key, enabled, id, focusModel) {
 export const refreshOpenRouterLifecycle = (id, model) =>
   refreshLifecycle(OPENROUTER_LIFECYCLE_JOB, openRouterDiscoveryEnabled, id, model);
 export const refreshGeminiLifecycle = id => refreshLifecycle(GEMINI_LIFECYCLE_JOB, geminiDiscoveryEnabled, id);
+
+export const refreshCopilotBilling = id => refreshLifecycle(COPILOT_BILLING_JOB, copilotBillingEnabled, id);
 
 export async function stopQuotaCollector() {
   await state.starting;

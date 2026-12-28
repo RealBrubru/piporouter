@@ -17,7 +17,7 @@ export async function register() {
     }
 
     if (process.env.QUOTA_COLLECTOR_ENABLED === "true" || process.env.OPENROUTER_DISCOVERY_ENABLED === "true" ||
-        process.env.GEMINI_DISCOVERY_ENABLED === "true") {
+        process.env.GEMINI_DISCOVERY_ENABLED === "true" || process.env.COPILOT_BILLING_ENABLED === "true") {
       const { startQuotaCollector } = await import("@/lib/quota/runtime.js");
       void startQuotaCollector();
     }

@@ -7,6 +7,7 @@ import Card from "@/shared/components/Card";
 import Input from "@/shared/components/Input";
 import Select from "@/shared/components/Select";
 
+import CopilotResources from "./CopilotResources";
 import GeminiResources, { GeminiEconomics } from "./GeminiResources";
 
 const strategies = {
@@ -623,6 +624,8 @@ export default function SmartRouter() {
         </ul>
       </details>
     </Card>}
+    {index && <CopilotResources accounts={index.copilotAccounts ?? []} connections={index.copilotConnections ?? []}
+      runtimeEnabled={index.copilotBillingEnabled} api={api} locale={locale} />}
     {index && <GeminiResources connections={index.geminiConnections ?? []} runtimeEnabled={index.geminiDiscoveryEnabled} api={api} locale={locale} />}
     {index && <FreeDiscovery connections={index.openRouterConnections ?? []} protectedEvidence={index.protectedFreeDiscovery}
       runtimeEnabled={index.openRouterDiscoveryEnabled} locale={locale} />}

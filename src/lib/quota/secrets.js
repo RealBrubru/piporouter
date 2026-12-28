@@ -6,7 +6,7 @@ import { QuotaCollectionError } from "./errors.js";
 const MAX_SECRET_BYTES = 4096;
 const REFERENCE = /^ref:([A-Za-z0-9_-][A-Za-z0-9_.-]{0,119})$/;
 
-export function createQuotaSecretResolver({ directory, allowedRefs = [] }) {
+export function createQuotaSecretResolver({ directory, allowedRefs = [], validate = value => /^sk-admin-[A-Za-z0-9_-]{8,}$/.test(value), requirePrivate = false }) {
   const allowed = new Set(allowedRefs);
   return async function resolveCredential(reference) {
     const filename = typeof reference === "string" && REFERENCE.exec(reference)?.[1];
@@ -20,15 +20,16 @@ export function createQuotaSecretResolver({ directory, allowedRefs = [] }) {
       // Pin the verified directory through its descriptor so replacing the
       // configured path during the read cannot redirect the lookup.
       const pinned = `/proc/self/fd/${folder.fd}`;
-      if (await realpath(pinned) !== root) throw new QuotaCollectionError("configuration");
+      if (await realpath(pinned) !== root || (requirePrivate && ((await folder.stat()).mode & 0o077))) throw new QuotaCollectionError("configuration");
       file = await open(path.join(pinned, filename),
         constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const stat = await file.stat();
-      if (!stat.isFile() || stat.size > MAX_SECRET_BYTES) throw new QuotaCollectionError("configuration");
+      if (!stat.isFile() || stat.size > MAX_SECRET_BYTES ||
+          (requirePrivate && (stat.uid !== process.getuid() || stat.nlink !== 1 || (stat.mode & 0o077)))) throw new QuotaCollectionError("configuration");
       const buffer = Buffer.alloc(MAX_SECRET_BYTES + 1);
       const { bytesRead } = await file.read(buffer);
       const credential = buffer.subarray(0, bytesRead).toString("utf8").trim();
-      if (bytesRead > MAX_SECRET_BYTES || !/^sk-admin-[A-Za-z0-9_-]{8,}$/.test(credential)) {
+      if (bytesRead > MAX_SECRET_BYTES || !validate(credential)) {
         throw new QuotaCollectionError("configuration");
       }
       return credential;
