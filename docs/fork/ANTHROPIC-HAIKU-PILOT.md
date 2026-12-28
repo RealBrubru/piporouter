@@ -68,9 +68,9 @@ writes, USD 2 for 1-hour cache writes and USD 5 output.
 
 1. On your own initiative, confirm the observed prepaid API balance of at
    least USD 5 and disabled auto-reload in **Claude Console → Billing**.
-   Use a dedicated workspace and developer key. The former Max grant,
-   Claude Pro usage windows, subscription extra usage and Claude Duet
-   promotion are independent of this Console balance. Manual account
+   Use a dedicated workspace and developer key. Subscription allowances,
+   subscription extra usage and promotions are independent of this Console
+   balance. Manual account
    evidence records what the administrator saw, its capture or declaration
    time and the applicable scope. A historical capture grants no current
    spend authority.
