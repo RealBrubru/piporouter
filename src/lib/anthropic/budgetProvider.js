@@ -4,11 +4,13 @@ import { createBudgetExecutionBindings } from "../budget/budgetSimulationBinding
 import { createBudgetReservationRepository } from "../db/repos/budgetReservationRepo.js";
 import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { hasProtectedOpenAiAuth, validTextRequest } from "../quota/openAiProtectedRequest.js";
-import { anthropicReferencePrice, isAnthropicModel } from "../modelCatalog/anthropicCatalog.js";
+import { isAnthropicModel } from "../modelCatalog/anthropicCatalog.js";
+import { ANTHROPIC_COUNTED_MODEL, ANTHROPIC_PILOT_CONTEXT, ANTHROPIC_PILOT_OUTPUT, ANTHROPIC_PILOT_PROMPT, ANTHROPIC_VERSION,
+  anthropicPilotInputBound, anthropicPilotWire, anthropicReviewedRates, anthropicWireDigest } from "./countedPilot.js";
 import { isAnthropicOrganization, isAnthropicWorkspace } from "./analyticsClient.js";
 
 const MODEL = "claude-sonnet-5-6";
-const MAX_INPUT_TOKENS = 1_000_000;
+const SONNET_MAX_INPUT_TOKENS = 1_000_000;
 const MAX_REQUEST_BYTES = 8192;
 const MAX_OUTPUT_TOKENS = 256;
 const categories = ["input", "output", "cachedInput", "cacheWrite", "cacheWrite1h", "reasoning"];
@@ -52,13 +54,14 @@ function receipt(headers, json) {
     workspaceId: isAnthropicWorkspace(workspaceId) ? workspaceId : null };
 }
 
-export function createAnthropicBudgetProvider({ db, model, proofKey, verify, connectionId, now = Date.now }) {
-  if (model !== MODEL || typeof verify !== "function") throw new Error("Anthropic loopback evidence is required");
+export function createAnthropicBudgetProvider({ db, model, proofKey, verify, connectionId, nativePilot = false, now = Date.now }) {
+  const counted = model === ANTHROPIC_COUNTED_MODEL;
+  if ((!counted && (model !== MODEL || nativePilot)) || typeof verify !== "function") throw new Error("Anthropic loopback evidence is required");
   const canonical = "anthropic/" + model;
   const bindings = createBudgetExecutionBindings(db, { proofKey, now, provider: "anthropic" });
   const budget = createBudgetReservationRepository(db, { now });
-  const [{ input, output, cacheRead, cacheWrite5m, cacheWrite1h }] = anthropicReferencePrice(model).bands;
-  const reviewed = { input, output, cachedInput: cacheRead, cacheWrite: cacheWrite5m, cacheWrite1h, reasoning: output };
+  const reviewed = anthropicReviewedRates(model);
+  const modelCeiling = counted ? ANTHROPIC_PILOT_CONTEXT : SONNET_MAX_INPUT_TOKENS;
   const connection = () => db.get("SELECT data FROM providerConnections WHERE id=? AND provider='anthropic' AND authType='apikey' AND isActive=1", [connectionId]);
   let observation;
 
@@ -73,19 +76,25 @@ export function createAnthropicBudgetProvider({ db, model, proofKey, verify, con
   function validateRequest(body) {
     return validTextRequest(body, canonical) && body.messages.length === 1 &&
       body.messages[0].role === "user" && body.messages[0].content.trim().length > 0 &&
-      body.max_completion_tokens <= MAX_OUTPUT_TOKENS;
+      (counted ? body.messages[0].content === ANTHROPIC_PILOT_PROMPT && body.max_completion_tokens === ANTHROPIC_PILOT_OUTPUT
+        : body.max_completion_tokens <= MAX_OUTPUT_TOKENS);
   }
 
   function prepare(body) {
-    return validateRequest(body) ? {
+    if (!validateRequest(body)) return null;
+    if (counted) return anthropicPilotWire();
+    return {
       model, messages: body.messages, max_tokens: body.max_completion_tokens, stream: false,
       service_tier: "standard_only", inference_geo: "global",
       thinking: { type: "adaptive", display: "omitted" }, output_config: { effort: "low" },
-    } : null;
+    };
   }
 
   function estimate(serialized, binding, id, at) {
     if (binding.reason) return binding;
+    if (counted && db.get("SELECT 1 FROM inferenceAttempts WHERE provider='anthropic' AND dispatchAt IS NOT NULL LIMIT 1")) {
+      return { reason: "anthropic_pilot_submission_used" };
+    }
     if (db.get("SELECT 1 FROM budgetCommitments WHERE scopeId=? AND provider='anthropic' AND state='dispatch_possible' LIMIT 1",
       [binding.scopeId])) return { reason: "anthropic_commitment_unresolved" };
     const evidence = observation;
@@ -93,7 +102,7 @@ export function createAnthropicBudgetProvider({ db, model, proofKey, verify, con
         evidence.organizationId !== binding.route.organizationId || evidence.workspaceId !== binding.route.workspaceId ||
         !Number.isSafeInteger(evidence.observedAt) || !Number.isSafeInteger(evidence.validUntil) ||
         evidence.observedAt > at || at >= evidence.validUntil || evidence.validUntil - evidence.observedAt > 60_000 ||
-        evidence.model !== model || evidence.maxInputTokens !== MAX_INPUT_TOKENS || !sameRates(evidence.rates, reviewed) ||
+        evidence.model !== model || evidence.maxInputTokens !== modelCeiling || !sameRates(evidence.rates, reviewed) ||
         binding.tariff.priceKind !== "standard" || !sameRates(binding.tariff.rates, reviewed)) {
       return { reason: "anthropic_scope_or_tariff_unverified" };
     }
@@ -102,10 +111,13 @@ export function createAnthropicBudgetProvider({ db, model, proofKey, verify, con
         output < 1 || output > Math.min(binding.profile.maxCompletionTokens, MAX_OUTPUT_TOKENS, evidence.maxOutputTokens)) {
       return { reason: "anthropic_output_or_body_limit" };
     }
-    // Token counting is an estimate. Reserve the published hard input ceiling
-    // at the most expensive supported input category and price the entire output cap.
-    return { usage: { input: String(MAX_INPUT_TOKENS), cachedInput: "0", cacheWrite: "0",
-      cacheWrite1h: String(MAX_INPUT_TOKENS), output: String(output), reasoning: "0" },
+    const inputBound = counted ? anthropicPilotInputBound(evidence.inputTokenCount) : modelCeiling;
+    if (counted && (!inputBound || evidence.wireDigest !== anthropicWireDigest(serialized))) {
+      return { reason: "anthropic_count_evidence_unavailable" };
+    }
+    // Reserve the applicable input bound at the most expensive cache rate.
+    return { usage: { input: String(inputBound), cachedInput: "0", cacheWrite: "0",
+      cacheWrite1h: String(inputBound), output: String(output), reasoning: "0" },
     endpoint: { tag: "anthropic/messages" }, observedAt: evidence.observedAt, validUntil: evidence.validUntil };
   }
 
@@ -134,11 +146,12 @@ export function createAnthropicBudgetProvider({ db, model, proofKey, verify, con
     const data = JSON.parse(storage);
     if (data.testStatus === "error" || data.testStatus === "unavailable" || data.testStatus === "expired" ||
         (data.rateLimitedUntil && !(Date.parse(data.rateLimitedUntil) <= at))) return deny("anthropic_connection_unavailable");
-    const observed = await verify({ apiKey: data.apiKey, model, route: binding.route, signal: request.signal });
+    const serialized = JSON.stringify(wire);
+    const observed = await verify({ apiKey: data.apiKey, model, route: binding.route,
+      ...(counted && { wire: serialized }), signal: request.signal });
     if (!observed || !count(observed.maxOutputTokens) || !policy.allowColdStart) return deny("anthropic_availability_unverified");
     const record = { ...observed, storage, bindingRevision: binding.revision };
     observation = record;
-    const serialized = JSON.stringify(wire);
     const evaluatedAt = now();
     const quote = estimate(serialized, binding, connectionId, evaluatedAt);
     if (quote.reason) return deny(quote.reason);
@@ -160,8 +173,8 @@ export function createAnthropicBudgetProvider({ db, model, proofKey, verify, con
   }
 
   return {
-    id: "anthropic", url: "https://api.anthropic.com/v1/messages", authHeader: "x-api-key",
-    fixedHeaders: Object.freeze({ "anthropic-version": "2026-10-21", "accept-encoding": "identity" }),
+    id: "anthropic", nativePilot, url: "https://api.anthropic.com/v1/messages", authHeader: "x-api-key",
+    fixedHeaders: Object.freeze({ "anthropic-version": ANTHROPIC_VERSION, "accept-encoding": "identity" }),
     read, validateRequest, prepare, estimate, normalizeUsage, jsonReceipt: () => null, transportReceipt: receipt,
     invalidResponseCode: "anthropic_response_incompatible",
     parse(value, proof, attemptId, headers) {
@@ -170,7 +183,8 @@ export function createAnthropicBudgetProvider({ db, model, proofKey, verify, con
       const verified = /^identity$/i.test(headers.get("content-encoding") ?? "identity") && raw?.type === "message" && raw.role === "assistant" && messageId(raw.id) &&
         transport?.organizationId === proof.providerScope.organizationId &&
         transport?.workspaceId === proof.providerScope.workspaceId && raw.model === model;
-      const knownTariff = raw.usage?.service_tier === "standard" && raw.usage?.inference_geo === "global" &&
+      const knownTariff = (!counted || (raw.usage?.output_tokens_details?.thinking_tokens ?? 0) === 0) &&
+        raw.usage?.service_tier === "standard" && raw.usage?.inference_geo === "global" &&
         (raw.usage?.speed == null || raw.usage.speed === "standard") &&
         Object.values(raw.usage?.server_tool_use ?? {}).every(value => value === 0);
       const content = verified && Array.isArray(raw.content) &&

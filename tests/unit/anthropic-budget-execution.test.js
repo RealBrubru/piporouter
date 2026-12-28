@@ -10,30 +10,35 @@ import { MIGRATIONS } from "@/lib/db/migrations/index.js";
 import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
 import { markGuardPilotDirectory } from "@/lib/quota/guardPilotFiles.js";
 import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
+import { ANTHROPIC_COUNTED_MODEL, ANTHROPIC_PILOT_PROMPT, anthropicPilotWire,
+  anthropicReviewedRates, anthropicWireDigest } from "@/lib/anthropic/countedPilot.js";
+import { createAnthropicPilotVerifier } from "@/lib/anthropic/pilotVerifier.js";
 import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
 import { readSmartRouterPreferences, writeSmartRouterPreferences } from "@/lib/routing/smartRouterPreferences.js";
 
 const connectionId = "10000000-0000-4000-8000-000000000001";
 const organizationId = "00000000-0000-4000-8000-000000000002";
 const workspaceId = "wrkspc_fixture";
-const model = "claude-sonnet-5-6";
+let model;
+const sonnet = "claude-sonnet-5-6";
 const proofKey = Buffer.alloc(32, 12);
 const localKey = "pr-protected-" + "a".repeat(64);
 const developerKey = "sk-ant-api" + "-fixture-not-a-provider-credential";
 const scopeId = "anthropic-test";
 const route = { organizationId, workspaceId, revision: "r1" };
-const rates = { input: "2", cachedInput: "0.10", cacheWrite: "2.50", cacheWrite1h: "4", output: "10", reasoning: "10" };
+let rates;
+const sonnetRates = { input: "2", cachedInput: "0.10", cacheWrite: "2.50", cacheWrite1h: "4", output: "10", reasoning: "10" };
 const measured = { input_tokens: 12, output_tokens: 4, cache_read_input_tokens: 8, cache_creation_input_tokens: 5,
   cache_creation: { ephemeral_5m_input_tokens: 2, ephemeral_1h_input_tokens: 3 }, output_tokens_details: { thinking_tokens: 2 },
   inference_geo: "global", speed: "standard", service_tier: "standard" };
-const reply = { id: "msg_fixture", model, type: "message", role: "assistant", stop_reason: "end_turn",
+const reply = { id: "msg_fixture", model: sonnet, type: "message", role: "assistant", stop_reason: "end_turn",
   content: [{ type: "thinking", signature: "fixture-signature" }, { type: "text", text: "OK" }], usage: measured };
 
 let folder, db, gateway, upstream, clock, received, result, status, stall, responseWorkspace, isolated;
 const now = () => clock;
 const request = (body = {}, signal) => new Request("http://127.0.0.1/v1/chat/completions", {
   method: "POST", signal, headers: { authorization: "Bearer " + localKey, "content-type": "application/json" },
-  body: JSON.stringify({ model: "anthropic/" + model, messages: [{ role: "user", content: "Return OK" }], max_completion_tokens: 32, ...body }),
+  body: JSON.stringify({ model: "anthropic/" + model, messages: [{ role: "user", content: model === ANTHROPIC_COUNTED_MODEL ? ANTHROPIC_PILOT_PROMPT : "Return OK" }], max_completion_tokens: 32, ...body }),
 });
 const commitments = () => db.all("SELECT reserved, measured, state FROM budgetCommitments ORDER BY rowid");
 const attempts = () => db.all("SELECT state, outcome, dispatchAt, provider FROM inferenceAttempts ORDER BY rowid");
@@ -54,19 +59,21 @@ async function start({ verify, loopback = true, timeoutMs = 1000, daily = "80006
     route, profile: { inputPaddingPercent: 100, maxBodyBytes: 4096, maxCompletionTokens: 32 } });
   writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), strategy: "priority_order",
     allowColdStart: true, allowedModes: ["budget_manager"], allowMonetarySpend: true, ...flags });
-  const current = () => ({ organizationId, workspaceId, model, rates, maxInputTokens: 1_000_000, maxOutputTokens: 128000,
+  const current = () => ({ organizationId, workspaceId, model, rates, maxInputTokens: model === sonnet ? 1_000_000 : 200_000, maxOutputTokens: 128000,
     observedAt: clock, validUntil: clock + 60_000 });
   gateway = await createProtectedGateway({ db, conventionalDb: isolated, mode: "budget_manager", expectedKeyId: "pilot",
     budgetProofKey: proofKey, now, timeoutMs, loopbackOrigin: loopback ? "http://127.0.0.1:" + upstream.address().port : undefined,
     verifyAnthropicConsole: async values => {
       expect(values.apiKey).toBe(developerKey);
       expect(values.route).toEqual(route);
-      return verify ? verify(current()) : current();
+      return verify ? verify(current(), values) : current();
     } });
 }
 
 beforeEach(async () => {
   gateway = null;
+  model = sonnet;
+  rates = sonnetRates;
   folder = await mkdtemp(join(tmpdir(), "anthropic-protected-"));
   const file = join(folder, "fixture.sqlite");
   markGuardPilotDirectory(file);
@@ -235,4 +242,66 @@ it.each(["evidence expiry", "policy change", "UTC rollover"])("releases only a p
   expect(received).toHaveLength(0);
   expect(commitments()).toMatchObject([{ state: "released", measured: null }]);
   expect(attempts()).toMatchObject([{ state: "not_sent", dispatchAt: null }]);
+});
+
+function haikuReply() {
+  model = ANTHROPIC_COUNTED_MODEL;
+  rates = anthropicReviewedRates(model);
+  result = { ...reply, model, content: [{ type: "text", text: "OK" }], usage: {
+    ...measured, output_tokens_details: { thinking_tokens: 0 },
+  } };
+}
+const countEvidence = (evidence, values, count = 9) => ({ ...evidence, inputTokenCount: count,
+  wireDigest: anthropicWireDigest(values.wire) });
+
+it("reserves and settles a counted Haiku request once over the protected gateway", async () => {
+  haikuReply();
+  await start({ daily: "1000000", verify: countEvidence });
+  const response = await gateway.handle(request());
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect(received[0].body).toEqual(anthropicPilotWire());
+  expect(received[0].ledger).toMatchObject([{ reserved: "672000", state: "dispatch_possible" }]);
+  expect(commitments()).toEqual([{ reserved: "672000", measured: "41300", state: "measured" }]);
+  const next = await gateway.handle(request());
+  expect(await next.json()).toMatchObject({ error: { code: "anthropic_pilot_submission_used" } });
+  expect(received).toHaveLength(1);
+});
+
+it.each(["digest", "count", "body"])("refuses a mismatched %s before dispatching counted Haiku", async mismatch => {
+  haikuReply();
+  await start({ daily: "1000000", verify: (evidence, values) => ({
+    ...countEvidence(evidence, values, mismatch === "count" ? 65 : 9),
+    ...(mismatch === "digest" && { wireDigest: "unexpected" }),
+  }) });
+  const response = await gateway.handle(request(mismatch === "body" ? { messages: [{ role: "user", content: "Other" }] } : {}));
+  expect(response.status).toBe(403);
+  expect(received).toHaveLength(0);
+});
+
+it("verifies the developer scope and counts only the fixed body without calling Messages", async () => {
+  const approval = { organizationId, workspaceId, billingMode: "prepaid", autoReload: false,
+    balanceNanoUsd: "5000000000", confirmedAt: clock };
+  const headers = { "anthropic-organization-id": organizationId, "anthropic-workspace-id": workspaceId };
+  const observed = [];
+  const verify = createAnthropicPilotVerifier({ approval, now, fetcher: async (url, options) => {
+    const path = new URL(url).pathname;
+    expect(new URL(url).origin).toBe("https://api.anthropic.com");
+    expect(options.headers["x-api-key"]).toBe(developerKey);
+    expect(options.redirect).toBe("error");
+    observed.push([path, options.method]);
+    if (path === "/v1/organizations/me") return Response.json({ type: "organization", id: organizationId });
+    if (path === "/v1/models/" + ANTHROPIC_COUNTED_MODEL) return Response.json({ type: "model", id: ANTHROPIC_COUNTED_MODEL,
+      lifecycle: "active", max_input_tokens: 200_000, max_tokens: 64000 }, { headers });
+    expect(path).toBe("/v1/messages/count_tokens");
+    expect(JSON.parse(options.body)).toEqual({ model: ANTHROPIC_COUNTED_MODEL, messages: anthropicPilotWire().messages,
+      thinking: { type: "disabled" } });
+    return Response.json({ input_tokens: 11 }, { headers });
+  } });
+  const input = { apiKey: developerKey, model: ANTHROPIC_COUNTED_MODEL, route, wire: JSON.stringify(anthropicPilotWire()) };
+  await expect(verify(input)).resolves.toMatchObject({ inputTokenCount: 11, wireDigest: anthropicWireDigest(input.wire) });
+  expect(observed).toEqual([["/v1/organizations/me", "GET"], ["/v1/models/" + ANTHROPIC_COUNTED_MODEL, "GET"],
+    ["/v1/messages/count_tokens", "POST"]]);
+  clock += 15 * 60_000;
+  await expect(verify(input)).rejects.toThrow("anthropic_preflight_approval_required");
+  expect(observed).toHaveLength(3);
 });

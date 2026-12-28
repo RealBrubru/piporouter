@@ -1,7 +1,7 @@
 import { createAnthropicBudgetProvider } from "../anthropic/budgetProvider.js";
 import { createGeminiBudgetProvider } from "../gemini/budgetProvider.js";
 import { createOpenRouterBudgetProvider } from "../openrouter/budgetProvider.js";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { hasProtectedOpenAiAuth } from "../quota/openAiProtectedRequest.js";
 import { createBudgetManagerExecution } from "./budgetManagerExecution.js";
 import { createSmartRouterExecution } from "./smartRouterExecution.js";
@@ -14,8 +14,8 @@ const DAY = 86_400_000;
 const refuse = protectedGatewayError;
 const MODES = new Set(["quota_guard", "budget_manager", "unified", "multi_provider"]);
 
-export async function createProtectedGateway({ db, conventionalDb, mode, expectedKeyId, budgetProofKey,
-  now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, toolDiagnostics, verifyGeminiProject, verifyAnthropicConsole, trialProvider, trialDiagnostic }) {
+export async function createProtectedGateway({ db, conventionalDb, conventionalCredentialHashes, mode, expectedKeyId, budgetProofKey,
+  now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, toolDiagnostics, verifyGeminiProject, verifyAnthropicConsole, anthropicManualPilot = false, trialProvider, trialDiagnostic }) {
   if (!MODES.has(mode)) throw new Error("Invalid protected gateway mode");
   const key = db.get("SELECT key FROM apiKeys WHERE id=?", [expectedKeyId])?.key;
   if (!validProtectedGatewayKey(key)) throw new Error("Provision a protected gateway local key");
@@ -35,22 +35,29 @@ export async function createProtectedGateway({ db, conventionalDb, mode, expecte
     throw new Error("Protected gateway provider does not match the provisioned mode");
   }
   if (provider === "gemini" && config.connectionIds?.length !== 1) throw new Error("Gemini requires one isolated connection");
-  if (provider === "anthropic" && (config.connectionIds?.length !== 1 || loopbackOrigin === undefined)) {
+  if (provider === "anthropic" && (config.connectionIds?.length !== 1 || (loopbackOrigin === undefined && !anthropicManualPilot))) {
     throw new Error("Anthropic protected execution requires one isolated loopback connection");
   }
+  const fingerprintCheck = provider === "anthropic" && anthropicManualPilot && loopbackOrigin === undefined;
+  if (fingerprintCheck && (!Array.isArray(conventionalCredentialHashes) ||
+      !conventionalCredentialHashes.every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)))) {
+    throw new Error("Anthropic native pilot requires a current conventional credential inventory");
+  }
+  const hashes = fingerprintCheck ? new Set(conventionalCredentialHashes) : null;
   let closing = false;
   const allowed = () => {
     if (closing) return false;
-    const conventional = gatewayCredentialSet(conventionalDb.all("SELECT data FROM providerConnections"));
+    const conventional = hashes ? null : gatewayCredentialSet(conventionalDb.all("SELECT data FROM providerConnections"));
     const protectedRows = db.all("SELECT data FROM providerConnections");
-    return protectedRows.every(row => !gatewayCredentialValues(JSON.parse(row.data)).some(value => conventional.has(value)));
+    return protectedRows.every(row => !gatewayCredentialValues(JSON.parse(row.data)).some(value => hashes
+      ? hashes.has(createHash("sha256").update(value.trim()).digest("hex")) : conventional.has(value)));
   };
   if (!allowed()) throw new Error("Protected and conventional inventories overlap");
 
   const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs, isGatewayCurrent: allowed };
   const providerAdapter = provider === "anthropic"
     ? createAnthropicBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
-      connectionId: config.connectionIds[0], verify: verifyAnthropicConsole }) : provider === "openrouter"
+      connectionId: config.connectionIds[0], verify: verifyAnthropicConsole, nativePilot: anthropicManualPilot && loopbackOrigin === undefined }) : provider === "openrouter"
     ? createOpenRouterBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now, toolDiagnostics })
     : provider === "gemini" ? createGeminiBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
       verify: verifyGeminiProject, live: loopbackOrigin === undefined }) : undefined;
