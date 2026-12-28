@@ -32,6 +32,6 @@ export function anthropicPilotClientBody() {
 
 export function anthropicPilotWire() {
   return { model: ANTHROPIC_COUNTED_MODEL, messages: anthropicPilotClientBody().messages,
-    max_tokens: ANTHROPIC_PILOT_OUTPUT, stream: false, service_tier: "standard_only", inference_geo: "global",
+    max_tokens: ANTHROPIC_PILOT_OUTPUT, stream: false, service_tier: "standard_only",
     thinking: { type: "disabled" } };
 }

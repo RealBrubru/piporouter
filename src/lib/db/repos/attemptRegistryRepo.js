@@ -1,3 +1,4 @@
+import { validAnthropicError } from "../../anthropic/messagesError.js";
 import { exactOpenRouterEndpoint, exactOpenRouterModel, validOpenRouterProviderName } from "../../modelCatalog/openRouterCatalog.js";
 import { randomUUID } from "node:crypto";
 import { fields, opaqueId, OPEN_STATES, PURPOSES, requireValue, textId, timestamp, tokenUsage, transition, usageRank } from "./attemptRegistryState.js";
@@ -274,13 +275,19 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
     let transportReceipt;
     if (input.transportReceipt !== undefined) {
       requireValue(getAttempt(input.attemptId)?.provider === "anthropic");
-      fields(input.transportReceipt, ["requestId", "messageId", "organizationId", "workspaceId"]);
-      const { requestId, messageId, organizationId, workspaceId } = input.transportReceipt;
+      fields(input.transportReceipt, ["requestId", "messageId", "organizationId", "workspaceId", "upstreamError"]);
+      const { requestId, messageId, organizationId, workspaceId, upstreamError } = input.transportReceipt;
+      if (upstreamError !== undefined) {
+        requireValue(httpStatus >= 400 && httpStatus <= 599);
+        fields(upstreamError, ["type", "reason"]);
+        requireValue(validAnthropicError(upstreamError));
+      }
       transportReceipt = {
         requestId: textId(requestId, /^req_[A-Za-z0-9_-]{1,140}$/),
         messageId: textId(messageId, /^msg_[A-Za-z0-9_-]{1,140}$/, true),
         organizationId: organizationId === null ? null : opaqueId(organizationId),
         workspaceId: textId(workspaceId, /^wrkspc_[A-Za-z0-9]{1,80}$/, true),
+        ...(upstreamError ? { upstreamError } : {}),
       };
     }
     return change(input, "acknowledge", { source, providerAccepted, httpStatus, returnedModel: modelId(input.returnedModel),

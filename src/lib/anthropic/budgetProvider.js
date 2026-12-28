@@ -7,6 +7,7 @@ import { hasProtectedOpenAiAuth, validTextRequest } from "../quota/openAiProtect
 import { isAnthropicModel } from "../modelCatalog/anthropicCatalog.js";
 import { ANTHROPIC_COUNTED_MODEL, ANTHROPIC_PILOT_CONTEXT, ANTHROPIC_PILOT_OUTPUT, ANTHROPIC_PILOT_PROMPT, ANTHROPIC_VERSION,
   anthropicPilotInputBound, anthropicPilotWire, anthropicReviewedRates, anthropicWireDigest } from "./countedPilot.js";
+import { describeAnthropicError, normalizeAnthropicError } from "./messagesError.js";
 import { isAnthropicOrganization, isAnthropicWorkspace } from "./analyticsClient.js";
 
 const MODEL = "claude-sonnet-5-6";
@@ -51,7 +52,8 @@ function receipt(headers, json) {
   if (!requestId(id)) return null;
   return { requestId: id, messageId: messageId(json?.id) ? json.id : null,
     organizationId: isAnthropicOrganization(organizationId) ? organizationId : null,
-    workspaceId: isAnthropicWorkspace(workspaceId) ? workspaceId : null };
+    workspaceId: isAnthropicWorkspace(workspaceId) ? workspaceId : null,
+    ...(json?.upstreamError ? { upstreamError: json.upstreamError } : {}) };
 }
 
 export function createAnthropicBudgetProvider({ db, model, proofKey, verify, connectionId, nativePilot = false, now = Date.now }) {
@@ -177,14 +179,17 @@ export function createAnthropicBudgetProvider({ db, model, proofKey, verify, con
     fixedHeaders: Object.freeze({ "anthropic-version": ANTHROPIC_VERSION, "accept-encoding": "identity" }),
     read, validateRequest, prepare, estimate, normalizeUsage, jsonReceipt: () => null, transportReceipt: receipt,
     invalidResponseCode: "anthropic_response_incompatible",
-    parse(value, proof, attemptId, headers) {
+    parse(value, proof, attemptId, headers, status) {
       const raw = JSON.parse(value);
+      if (!/^identity$/i.test(headers.get("content-encoding") ?? "identity")) return null;
+      if (status >= 400 && raw?.type === "error") return { upstreamError: normalizeAnthropicError(raw) };
       const transport = receipt(headers, raw);
-      const verified = /^identity$/i.test(headers.get("content-encoding") ?? "identity") && raw?.type === "message" && raw.role === "assistant" && messageId(raw.id) &&
+      const verified = raw?.type === "message" && raw.role === "assistant" && messageId(raw.id) &&
         transport?.organizationId === proof.providerScope.organizationId &&
         transport?.workspaceId === proof.providerScope.workspaceId && raw.model === model;
       const knownTariff = (!counted || (raw.usage?.output_tokens_details?.thinking_tokens ?? 0) === 0) &&
-        raw.usage?.service_tier === "standard" && raw.usage?.inference_geo === "global" &&
+        raw.usage?.service_tier === "standard" &&
+        (raw.usage?.inference_geo === "global" || (counted && raw.usage?.inference_geo == null)) &&
         (raw.usage?.speed == null || raw.usage.speed === "standard") &&
         Object.values(raw.usage?.server_tool_use ?? {}).every(value => value === 0);
       const content = verified && Array.isArray(raw.content) &&
@@ -203,7 +208,12 @@ export function createAnthropicBudgetProvider({ db, model, proofKey, verify, con
       return Boolean(usage && usage.cacheWrite5mTokens !== null && usage.cacheWrite1hTokens !== null);
     },
     clientResponse(response, json, attemptId) {
-      if (!response.ok) return Response.json({ error: { code: "anthropic_upstream_error" } }, { status: response.status });
+      if (!response.ok) {
+        const upstream = json?.upstreamError;
+        return Response.json({ error: { code: "anthropic_upstream_error",
+          ...(upstream ? { upstream: { ...upstream, description: describeAnthropicError(upstream) } } : {}) } },
+          { status: response.status });
+      }
       const measured = normalizeUsage(json.usage);
       const tokens = measured ? { prompt_tokens: Number(measured.inputTokens), completion_tokens: Number(measured.outputTokens),
         total_tokens: Number(measured.inputTokens) + Number(measured.outputTokens),

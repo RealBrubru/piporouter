@@ -113,7 +113,8 @@ async function execute(root, approval, apiKey, route, verify) {
     const result = {
       status: response.status, tariffRevision: TARIFF, wireDigest: fresh?.wireDigest ?? null, selectedModel: MODEL, returnedModel: body.model ?? null,
       responseWasOK: body.choices?.[0]?.message?.content?.trim() === "OK", finishReason: body.choices?.[0]?.finish_reason ?? null,
-      errorCode: body.error?.code ?? null, countEstimate: fresh?.inputTokenCount ?? null,
+      errorCode: body.error?.code ?? null, upstreamError: body.error?.upstream ?? null,
+      countEstimate: fresh?.inputTokenCount ?? null,
       estimatedNanoUsd: fresh ? quote(fresh.inputTokenCount, false) : null,
       conservativeInput: anthropicPilotInputBound(fresh?.inputTokenCount),
       possibleSubmissions: db.get("SELECT count(*) n FROM inferenceAttempts WHERE dispatchAt IS NOT NULL").n,

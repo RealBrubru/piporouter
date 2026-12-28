@@ -249,7 +249,7 @@ function haikuReply() {
   model = ANTHROPIC_COUNTED_MODEL;
   rates = anthropicReviewedRates(model);
   result = { ...reply, model, content: [{ type: "text", text: "OK" }], usage: {
-    ...measured, output_tokens_details: { thinking_tokens: 0 },
+    ...measured, inference_geo: null, output_tokens_details: { thinking_tokens: 0 },
   } };
 }
 const countEvidence = (evidence, values, count = 9) => ({ ...evidence, inputTokenCount: count,
@@ -260,12 +260,49 @@ it("reserves and settles a counted Haiku request once over the protected gateway
   await start({ daily: "1000000", verify: countEvidence });
   const response = await gateway.handle(request());
   expect(response.status, await response.clone().text()).toBe(200);
-  expect(received[0].body).toEqual(anthropicPilotWire());
+  expect(received[0].body).toEqual({
+    model: ANTHROPIC_COUNTED_MODEL, messages: [{ role: "user", content: ANTHROPIC_PILOT_PROMPT }],
+    max_tokens: 32, stream: false, service_tier: "standard_only", thinking: { type: "disabled" },
+  });
   expect(received[0].ledger).toMatchObject([{ reserved: "672000", state: "dispatch_possible" }]);
   expect(commitments()).toEqual([{ reserved: "672000", measured: "41300", state: "measured" }]);
   const next = await gateway.handle(request());
   expect(await next.json()).toMatchObject({ error: { code: "anthropic_pilot_submission_used" } });
   expect(received).toHaveLength(1);
+});
+
+it("keeps a rejected Haiku dispatch unresolved and records only allowlisted upstream diagnostics", async () => {
+  haikuReply();
+  status = 400;
+  const privateText = "fixture private prompt and token";
+  result = { type: "error", error: { type: "invalid_request_error",
+    message: "This model does not support inference_geo. " + privateText, details: { debug: privateText } } };
+  await start({ daily: "1000000", verify: countEvidence });
+  const response = await gateway.handle(request());
+  expect(response.status).toBe(400);
+  const body = await response.text();
+  expect(body).not.toContain(privateText);
+  const info = { type: "invalid_request_error", reason: "unsupported_inference_geography" };
+  expect(JSON.parse(body)).toMatchObject({ error: { code: "anthropic_upstream_error",
+    upstream: { ...info, description: "This model does not support the inference_geo request field." } } });
+  const { details } = db.get("SELECT details FROM inferenceAttemptEvents WHERE kind='acknowledge'");
+  expect(details).not.toContain(privateText);
+  expect(JSON.parse(details)).toMatchObject({ httpStatus: 400, transportReceipt: { requestId: "req_fixture", upstreamError: info } });
+  expect(attempts()).toMatchObject([{ state: "closed", outcome: "provider_error" }]);
+  expect(commitments()).toEqual([{ reserved: "672000", measured: null, state: "dispatch_possible" }]);
+  const second = await gateway.handle(request());
+  expect(await second.json()).toMatchObject({ error: { code: "anthropic_pilot_submission_used" } });
+  expect(received).toHaveLength(1);
+});
+
+it("does not settle Haiku usage when the response reports a different inference geography", async () => {
+  haikuReply();
+  result.usage.inference_geo = "us";
+  await start({ daily: "1000000", verify: countEvidence });
+  const response = await gateway.handle(request());
+  expect(response.status).toBe(200);
+  expect((await response.json()).usage).toBeNull();
+  expect(commitments()).toEqual([{ reserved: "672000", measured: null, state: "dispatch_possible" }]);
 });
 
 it.each(["digest", "count", "body"])("refuses a mismatched %s before dispatching counted Haiku", async mismatch => {

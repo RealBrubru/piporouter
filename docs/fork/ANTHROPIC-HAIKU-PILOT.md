@@ -28,7 +28,10 @@ rates are USD 1 input, USD 0.10 cache read, USD 1.25 for 5-minute cache
 writes, USD 2 for 1-hour cache writes and USD 5 output.
 
 - The final request is fixed to `Reply only OK.`, `max_tokens: 32`,
-  standard tier, global inference and `thinking: {type: "disabled"}`.
+  standard-only service tier and `thinking: {type: "disabled"}`. Haiku 4.5
+  uses the standard tariff and rejects the `inference_geo` request field.
+  A missing geography in its response is compatible with the reviewed
+  tariff. An explicitly different geography remains unverified.
   Tools, explicit cache, history, retries and fallbacks are outside this
   route. The payload cannot be edited through the launcher.
 - Verify organization with the developer key and verify its workspace on
@@ -99,6 +102,41 @@ writes, USD 2 for 1-hour cache writes and USD 5 output.
    Cost Analytics without treating aggregate or delayed records as proof
    of a particular message. Stop on possible incomplete dispatch and
    preserve the store. Never recreate or delete the ledger to try again.
+
+## Handling a rejected live request
+
+The first manual run completed preflight and received HTTP 400 from
+Messages. The retained wire digest matched the original payload, which sent
+`inference_geo: "global"` to Haiku 4.5. The documented incompatibility
+explains the rejection. The original result retained status and request ID
+and did not retain the provider's error envelope.
+
+The adapter now keeps the recognized upstream error type and a fixed
+sanitized reason in the receipt when available. It returns a fixed
+description to the pilot launcher. Raw provider messages and payloads
+are discarded. HTTP rejection and incomplete usage do not settle a
+commitment automatically.
+
+Anthropic documents that failed requests are not charged. Aggregate spend
+or balance does not establish an individual billing outcome. Retain the
+original closed attempt and its outstanding commitment until the provider
+can confirm the outcome by request ID and the commitment can be resolved
+through an auditable mechanism. The Spend Limits list is in early access
+for Claude Console organizations. If it is unavailable, inspect organization
+and workspace settings on the Console Spend limits page.
+
+Stage the corrected runner separately for review. Keep the original
+one-shot launcher spent. Before a separately authorized manual run,
+resolve the original commitment without deleting its ledger, verify headroom
+under the existing submission and USD limits, confirm current funding and
+obtain a fresh preflight. Do not create an empty ledger to bypass those
+checks.
+
+[Inference geography support](https://platform.claude.com/docs/en/manage-claude/data-residency#model-availability) ·
+[Messages API](https://platform.claude.com/docs/en/api/messages/create) ·
+[Claude API errors](https://platform.claude.com/docs/en/api/errors) ·
+[Prepaid billing](https://support.claude.com/en/articles/8977456-how-do-i-pay-for-my-claude-api-usage) ·
+[Spend limits](https://platform.claude.com/docs/en/api/http/beta/organization/spend_limits/list)
 
 Apply the same design to token-counting APIs of other providers only after
 checking their billing, scope, content projection, caching, error and
