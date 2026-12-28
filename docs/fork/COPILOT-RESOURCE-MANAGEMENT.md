@@ -17,7 +17,7 @@ does not require an additional fine-grained permission.
 
 | Endpoint | Evidence |
 | --- | --- |
-| `/users/{username}/settings/billing/ai_credit/usage` | Current UTC calendar month and, on manual refresh, the two preceding months for product Copilot AI Credits, with model, SKU, AI Credits, USD usage amounts, discounts and optional token counts |
+| `/users/{username}/settings/billing/ai_credit/usage` | Current UTC calendar month and, on manual refresh, the two preceding months for product Copilot and the Copilot AI Credits SKU, with model, SKU, AI Credits, USD usage amounts, discounts and optional token counts |
 | `/users/{username}/settings/billing/premium_request/usage` | Separate legacy report for product Copilot, using the current month or an explicitly selected historical month within the documented 24-month window, plus the two preceding months on manual refresh |
 
 An empty successful report shows that no usage rows were returned. An

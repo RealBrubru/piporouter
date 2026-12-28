@@ -30,9 +30,12 @@ function normalizeReport(payload, login, month, kind, at) {
       (payload.total_count != null && payload.total_count !== payload.usageItems.length)) throw unknown();
 
   const unit = kind === "ai_credit" ? "ai-credits" : "requests";
-  const product = kind === "ai_credit" ? "Copilot AI Credits" : "Copilot";
+  // The AI Credits API uses Copilot as the product filter. Its live
+  // rows put Copilot AI Credits in the SKU. Keep the documented example
+  // product compatible for the same endpoint and unit.
+  const products = kind === "ai_credit" ? ["Copilot", "Copilot AI Credits"] : ["Copilot"];
   const rows = payload.usageItems.map(row => {
-    if (row?.product !== product || row.unitType !== unit || !safeLabel(row.sku) ||
+    if (!products.includes(row?.product) || row.unitType !== unit || !safeLabel(row.sku) ||
         ["organization", "organizationName", "enterprise", "enterpriseName", "billingEntity"].some(field => row[field] != null) ||
         (row.model != null && !safeLabel(row.model))) throw unknown();
     const values = Object.fromEntries(fields.map(key => [key, billingDecimal(row[key])]));
@@ -42,7 +45,7 @@ function normalizeReport(payload, login, month, kind, at) {
       if (value != null && !/^(0|[1-9]\d{0,31})$/.test(value)) throw unknown();
       return [key, value ?? null];
     }));
-    return { model: row.model ?? null, sku: row.sku, ...values, tokens };
+    return { model: row.model ?? null, product: row.product, sku: row.sku, ...values, tokens };
   });
   return { state: rows.length ? "observed" : "empty", month, unit, currency: "USD", rows,
     source: "/users/{username}/settings/billing/" + kind + "/usage", scope: "personal_billing_account",
@@ -104,23 +107,23 @@ export function createCopilotBillingClient({ fetcher = fetch, now = Date.now } =
     if (!billingMonth(legacy) || legacy > currentMonth || monthOffset(currentMonth) - monthOffset(legacy) >= 24) {
       throw lifecycleIssue("configuration");
     }
-    async function report(kind, month, product) {
+    async function report(kind, month) {
       const [year, number] = month.split("-");
-      const query = new URLSearchParams({ year, month: String(Number(number)), product });
+      const query = new URLSearchParams({ year, month: String(Number(number)), product: "Copilot" });
       const payload = await get(`/users/${login}/settings/billing/${kind}/usage?${query}`, token, signal, true);
       return payload === null ? { state: "unavailable", month, observedAt, validUntil: observedAt + 86_400_000 }
         : normalizeReport(payload, login, month, kind, observedAt);
     }
     const definitions = {
-      credits: ["ai_credit", "Copilot AI Credits", currentMonth],
-      premiumRequests: ["premium_request", "Copilot", legacy],
+      credits: ["ai_credit", currentMonth],
+      premiumRequests: ["premium_request", legacy],
     };
-    const primary = Object.fromEntries(await Promise.all(Object.entries(definitions).map(async ([key, [kind, product, month]]) =>
-      [key, await report(kind, month, product)])));
-    async function historicalReport(key, [kind, product, month], period) {
+    const primary = Object.fromEntries(await Promise.all(Object.entries(definitions).map(async ([key, [kind, month]]) =>
+      [key, await report(kind, month)])));
+    async function historicalReport(key, [kind, month], period) {
       if (period === month) return primary[key];
       try {
-        return await report(kind, period, product);
+        return await report(kind, period);
       } catch (error) {
         if (signal?.aborted || error.code === "rate_limited") throw error;
         const code = ["authorization", "http_error", "partial_response"].includes(error.code) ? error.code : "lookup_failed";

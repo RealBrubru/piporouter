@@ -41,7 +41,7 @@ function fixture({ profile, credits, premium } = {}) {
     if (address.pathname === "/user") return profile ?? Response.json({ id: 12345, login: "Fixture-User", type: "User" });
     const month = Number(address.searchParams.get("month"));
     if (address.pathname === "/users/fixture-user/settings/billing/ai_credit/usage") {
-      expect(address.searchParams.get("product")).toBe("Copilot AI Credits");
+      expect(address.searchParams.get("product")).toBe("Copilot");
       return credits ? credits(month) : Response.json(report(month, [usage()]));
     }
     if (address.pathname === "/users/fixture-user/settings/billing/premium_request/usage") {
@@ -116,6 +116,16 @@ it("retains archived report evidence on one failed historical read", async () =>
   expect(billing.historical.credits[0]).toMatchObject({ state: "observed", month: "2026-11",
     availability: "unavailable", code: "http_error", observedAt: at });
   expect(billing.historical.credits[1]).toMatchObject({ state: "observed", month: "2026-10", observedAt: clock });
+});
+
+it("accepts the live Copilot product and AI Credits SKU without dropping explicit reported zeroes", async () => {
+  const fetcher = fixture({ credits: month => Response.json(report(month, [
+    usage({ product: "Copilot", sku: "Copilot AI Credits", tokenInput: 0, netAmount: 0 }),
+  ])) });
+  const result = await createCopilotBillingClient({ fetcher, now })(target);
+  expect(result.credits.rows[0]).toMatchObject({
+    product: "Copilot", sku: "Copilot AI Credits", netAmount: "0", tokens: { tokenInput: "0" },
+  });
 });
 
 it("keeps empty reports and unavailable reports distinct from a reported zero", async () => {
