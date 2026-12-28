@@ -164,8 +164,7 @@ Propostas futuras para o [PipoRouter](PROJECT.md#direção-para-um-projeto-indep
 
 - **Persistent operational relays.** Restore the administrative ingress and restricted OpenAI egress safely after a restart. Start closed and revalidate the loopback listeners, private sockets, bridge process identity, and active routing policy before forwarding traffic.
 
-- Retire obsolete images with no container references after checking live consumers and retained BuildKit layers. The private inventory identifies 13 images with approximately 12.08 GB in unique layers. Verify actual disk recovery separately.
-- Set rollback retention before retiring stopped containers. Check every reference to the development volume and keep the current rollback and private backups.
+- **Development artifact retention.** Review PipoRouter storage monthly and after each cutover. Keep the active runtime, one verified rollback per environment, its latest verified recovery backup, and unique pilot ledgers, evidence, and credentials. Record temporary artifact ownership, purpose, checkpoint, and expiry. After 14 days, review completed builds and test workspaces for removal. Remove only named project resources after checking running and stopped containers, image digests, mounts, consumers, and recovery dependencies. Keep uncertain items and record the actual disk recovery. Limit cleanup to project resources and exclude global Docker pruning.
 - Move active preview dependencies out of temporary directories during a separately planned maintenance window. Confirm relay and mount dependencies before replacing either path.
 - Remove obsolete project networks, relays and build artifacts only after verifying ownership and consumer references. Keep the private inventory and evidence for review.
 
