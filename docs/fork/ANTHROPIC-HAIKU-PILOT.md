@@ -155,3 +155,27 @@ Apply the same design to token-counting APIs of other providers only after
 checking their billing, scope, content projection, caching, error and
 confidence contracts. Claude Agent SDK session control remains a separate
 investigation.
+
+## Schema upgrade, backup and rollback
+
+Migration 007 rebuilds `budgetCommitments` to add the `provider_rejected`
+state (schema 6 to 7, `SCHEMA_VERSION` 7 to 8). Its
+[regression test](../../tests/unit/budget-provider-rejection-migration.test.js)
+covers record preservation, SQLite integrity, foreign keys, restoring the
+pre-migration backup and rolling back an interrupted rebuild on
+`better-sqlite3` and `node:sqlite`. An upgrade and restore with the
+`0.1.0-preview.5` code was also checked on a disposable store.
+
+- The automatic backup is written under `DATA_DIR/db/backups`, next to the
+  runtime's data directory and not next to the database being migrated. An
+  isolated launcher with a temporary `DATA_DIR` loses that copy when the
+  container exits, and a failed backup only logs a warning. Before running
+  any command that may migrate a ledger, stop its owner and take a verified
+  manual copy of the database, including committed WAL content.
+- To restore, stop every owner, keep the upgraded files as evidence, remove
+  the `-wal` and `-shm` files and put the backup in place of `data.sqlite`.
+  Indexes are recreated at startup. A restore drops everything recorded after
+  the backup, so never use it to discard a possible submission.
+- Preview.5 opens an upgraded ledger without a restore. It counts a
+  `provider_rejected` commitment as pending again, which reduces capacity
+  and grants no extra spend.
