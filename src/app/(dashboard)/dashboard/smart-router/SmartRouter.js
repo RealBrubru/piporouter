@@ -7,6 +7,7 @@ import Card from "@/shared/components/Card";
 import Input from "@/shared/components/Input";
 import Select from "@/shared/components/Select";
 
+import AnthropicResources from "./AnthropicResources";
 import CopilotResources from "./CopilotResources";
 import GeminiResources, { GeminiEconomics } from "./GeminiResources";
 
@@ -112,10 +113,14 @@ function exactUsd(amount, locale) {
 }
 
 async function api(input, signal) {
-  const copilotRead = input?.action === "read_copilot_resources";
-  const url = copilotRead ? "/api/smart-router?" + new URLSearchParams({ copilotAccount: input.id }) : "/api/smart-router";
+  const resourceParameter = {
+    read_copilot_resources: "copilotAccount",
+    read_anthropic_resource: "anthropicResource",
+  }[input?.action];
+  const url = resourceParameter
+    ? "/api/smart-router?" + new URLSearchParams({ [resourceParameter]: input.id }) : "/api/smart-router";
   const response = await fetch(url, { cache: "no-store", signal,
-    ...(input && !copilotRead && { method: "POST", headers: { "Content-Type": "application/json", "x-smart-router-admin": "1" }, body: JSON.stringify(input) }) });
+    ...(input && !resourceParameter && { method: "POST", headers: { "Content-Type": "application/json", "x-smart-router-admin": "1" }, body: JSON.stringify(input) }) });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(), { code: result.code ?? "router_information_unavailable" });
   return result;
@@ -626,6 +631,8 @@ export default function SmartRouter() {
         </ul>
       </details>
     </Card>}
+    {index && <AnthropicResources entries={index.anthropicResources ?? []} runtimeEnabled={index.anthropicAnalyticsEnabled}
+      api={api} locale={locale} />}
     {index && <CopilotResources accounts={index.copilotAccounts ?? []} connections={index.copilotConnections ?? []}
       runtimeEnabled={index.copilotBillingEnabled} api={api} locale={locale} />}
     {index && <GeminiResources connections={index.geminiConnections ?? []} runtimeEnabled={index.geminiDiscoveryEnabled} api={api} locale={locale} />}

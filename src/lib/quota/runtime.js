@@ -7,6 +7,7 @@ import { budgetSimulationVerificationKey } from "../auth/dashboardSession.js";
 import { createOpenRouterLifecycle, OPENROUTER_LIFECYCLE_JOB } from "../openrouter/resourceLifecycle.js";
 
 import { createCopilotLifecycle, COPILOT_BILLING_JOB } from "../copilot/resourceLifecycle.js";
+import { ANTHROPIC_ANALYTICS_JOB, createAnthropicLifecycle } from "../anthropic/resourceLifecycle.js";
 import { createGeminiLifecycle, GEMINI_LIFECYCLE_JOB } from "../gemini/resourceLifecycle.js";
 
 const state = globalThis[Symbol.for("9router.quotaScheduler")] ??= { starting: null, stop: null, scheduler: null, lifecycle: null };
@@ -23,8 +24,11 @@ export const geminiDiscoveryEnabled = (env = process.env) => env.GEMINI_DISCOVER
 
 export const copilotBillingEnabled = (env = process.env) => env.COPILOT_BILLING_ENABLED === "true" && runtimePhase(env);
 
+export const anthropicAnalyticsEnabled = (env = process.env) =>
+  env.ANTHROPIC_ANALYTICS_ENABLED === "true" && runtimePhase(env);
+
 export function startQuotaCollector() {
-  if (!quotaSchedulerEnabled() && !openRouterDiscoveryEnabled() && !geminiDiscoveryEnabled() && !copilotBillingEnabled()) return;
+  if (!quotaSchedulerEnabled() && !openRouterDiscoveryEnabled() && !geminiDiscoveryEnabled() && !copilotBillingEnabled() && !anthropicAnalyticsEnabled()) return;
   if (state.starting) return state.starting;
   state.starting = (async () => {
     const concurrency = Number(process.env.QUOTA_COLLECTOR_CONCURRENCY ?? 2);
@@ -37,6 +41,7 @@ export function startQuotaCollector() {
     const lifecycle = {
       [OPENROUTER_LIFECYCLE_JOB]: { enabled: openRouterDiscoveryEnabled, open: createOpenRouterLifecycle },
       [COPILOT_BILLING_JOB]: { enabled: copilotBillingEnabled, open: createCopilotLifecycle },
+      [ANTHROPIC_ANALYTICS_JOB]: { enabled: anthropicAnalyticsEnabled, open: createAnthropicLifecycle },
       [GEMINI_LIFECYCLE_JOB]: { enabled: geminiDiscoveryEnabled, open: createGeminiLifecycle },
     };
     const getLifecycle = key => lifecycle[key].open(db, { proofKey: budgetSimulationVerificationKey() });
@@ -87,6 +92,8 @@ export const refreshOpenRouterLifecycle = (id, model) =>
 export const refreshGeminiLifecycle = id => refreshLifecycle(GEMINI_LIFECYCLE_JOB, geminiDiscoveryEnabled, id);
 
 export const refreshCopilotBilling = id => refreshLifecycle(COPILOT_BILLING_JOB, copilotBillingEnabled, id);
+
+export const refreshAnthropicAnalytics = id => refreshLifecycle(ANTHROPIC_ANALYTICS_JOB, anthropicAnalyticsEnabled, id);
 
 export async function stopQuotaCollector() {
   await state.starting;

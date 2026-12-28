@@ -10,10 +10,11 @@ import { exactOpenRouterModel } from "../modelCatalog/openRouterCatalog.js";
 import { isGeminiModel } from "../modelCatalog/geminiCatalog.js";
 import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { allowsDirectOpenAiModel } from "../quota/openAiProtectedRequest.js";
+import { createAnthropicLifecycle, isAnthropicResourceId } from "../anthropic/resourceLifecycle.js";
 import { createCopilotLifecycle } from "../copilot/resourceLifecycle.js";
 import { createGeminiLifecycle } from "../gemini/resourceLifecycle.js";
 import { createGeminiProjectResources } from "../gemini/projectResources.js";
-import { copilotBillingEnabled, refreshCopilotBilling, geminiDiscoveryEnabled, openRouterDiscoveryEnabled, refreshGeminiLifecycle, refreshOpenRouterLifecycle } from "../quota/runtime.js";
+import { anthropicAnalyticsEnabled, refreshAnthropicAnalytics, copilotBillingEnabled, refreshCopilotBilling, geminiDiscoveryEnabled, openRouterDiscoveryEnabled, refreshGeminiLifecycle, refreshOpenRouterLifecycle } from "../quota/runtime.js";
 import { exactFields, readSmartRouterPreferences, validId, writeSmartRouterPreferences } from "./smartRouterPreferences.js";
 
 const LIMIT = 100;
@@ -135,6 +136,7 @@ async function simulate(db, input, now, proofKey) {
 export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSession, read = getAdapter,
   verificationKey = budgetSimulationVerificationKey, now = Date.now, readProtectedFree = inspectProtectedFreeDiscovery,
   discoveryEnabled = openRouterDiscoveryEnabled, refreshLifecycle = refreshOpenRouterLifecycle,
+  anthropicEnabled = anthropicAnalyticsEnabled, refreshAnthropic = refreshAnthropicAnalytics,
   copilotEnabled = copilotBillingEnabled, refreshCopilot = refreshCopilotBilling,
   geminiEnabled = geminiDiscoveryEnabled, refreshGemini = refreshGeminiLifecycle,
   readMultiProvider = inspectMultiProviderDiagnostics } = {}) {
@@ -146,6 +148,12 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
       if (request.method === "GET") {
         const db = await read();
         const params = new URL(request.url).searchParams;
+        if (params.has("anthropicResource")) {
+          const id = params.get("anthropicResource");
+          if (params.size !== 1 || !isAnthropicResourceId(id)) return reply({ code: "invalid_router_input" }, 400);
+          const resource = createAnthropicLifecycle(db, { now }).status(id);
+          return resource ? reply({ resource, dispatch: "not_authorized" }) : reply({ code: "invalid_router_input" }, 404);
+        }
         if (params.has("copilotAccount")) {
           const id = params.get("copilotAccount");
           if (params.size !== 1 || !COPILOT_ACCOUNT.test(id)) return reply({ code: "invalid_router_input" }, 400);
@@ -160,6 +168,7 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         return (db.readTransaction ?? db.transaction).call(db, () =>
           reply({ ...options(db), preferences: readSmartRouterPreferences(db), protectedFreeDiscovery, multiProvider,
             openRouterDiscoveryEnabled: discoveryEnabled(), geminiDiscoveryEnabled: geminiEnabled(),
+            anthropicAnalyticsEnabled: anthropicEnabled(), anthropicResources: createAnthropicLifecycle(db, { now }).list(),
             copilotBillingEnabled: copilotEnabled(), copilotAccounts: createCopilotLifecycle(db, { now }).list() }));
       }
       if (request.method !== "POST" || !sameOrigin(request)) return reply({ code: "invalid_router_origin" }, 403);
@@ -169,6 +178,27 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         return save(await read(), settings);
       }
       if (input?.action === "simulate") return await simulate(await read(), input, now, verificationKey());
+      if (["declare_anthropic_resource", "configure_anthropic_analytics", "refresh_anthropic_analytics"].includes(input?.action)) {
+        const { action } = input;
+        const service = createAnthropicLifecycle(await read(), { proofKey: verificationKey(), now });
+        let id = input.id;
+        let refresh = null;
+        if (action === "declare_anthropic_resource") {
+          if (!exactFields(input, ["action", "declaration", "expectedRevision"])) return reply({ code: "invalid_router_input" }, 400);
+          id = service.declare(input.declaration, input.expectedRevision);
+          if (id === false) return reply({ code: "router_preferences_changed" }, 409);
+          if (!id) return reply({ code: "invalid_router_input" }, 400);
+        } else {
+          const configure = action === "configure_anthropic_analytics";
+          const fields = configure ? ["action", "id", "enabled", "intervalMinutes"] : ["action", "id"];
+          if (!exactFields(input, fields) || !isAnthropicResourceId(id) || !service.status(id)?.collector ||
+              (configure && !service.configure(id, input.enabled, input.intervalMinutes))) {
+            return reply({ code: "invalid_router_input" }, 400);
+          }
+          if (!configure) refresh = await refreshAnthropic(id);
+        }
+        return reply({ resource: service.status(id), refresh, dispatch: "not_authorized" });
+      }
       if (["read_copilot_resources", "declare_copilot_account", "configure_copilot_billing",
         "refresh_copilot_billing"].includes(input?.action)) {
         const { action } = input;
