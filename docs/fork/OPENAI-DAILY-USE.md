@@ -153,14 +153,17 @@ submission unresolved.
 | `closed: admission_previous_commitments_unresolved` or `unresolvedAllTime` above 0 | See below |
 | Another `closed:` reason | Keep it closed and check `journalctl --user -u piporouter-openai-daily` |
 
-An unresolved submission is kept as it is: do not edit the database. To use the
-route again, stop the service, move `runtime/protected` to `backups/` without
-deleting it, create a new service account and provision again. A new store starts
-at zero and opens only on the next UTC day. Check the usage dashboard before
-doing so.
+Keep admission closed while a submission is unresolved. Preserve the original
+database, its submission and reservation records, and any independently
+attributable provider evidence. The offline recovery command can release only
+reservations proven to precede submission. Aggregated usage and the next UTC
+window are insufficient to resolve an individual submission.
 
-Restoring an older copy of the database forgets later consumption. Do not use a
-backup to reopen admission.
+A new store, a stale backup, a different project, or a rotated credential
+cannot reopen the same economic scope. The incentive is shared by the
+organization and eligible model group. Admission recovery for this scope
+requires the prior commitments and consumption to remain enforceable. See
+[the recovery backlog](ROADMAP.md#openai-daily-use-backlog).
 
 ## Isolation
 

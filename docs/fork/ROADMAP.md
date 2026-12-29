@@ -107,8 +107,8 @@ Remaining multi-provider pilot work:
 ### OpenAI daily use backlog
 
 - Homologação real na organização pessoal: elegibilidade, nome do modelo retornado, tier incentivado e custos.
-- Recuperação de tentativas indeterminadas com evidência do provedor. Hoje uma falha, inclusive um 429, encerra a instância. Liquidar pela estimativa não foi aprovado.
-- Rotação de credencial e alteração do teto sem criar um novo ledger.
+- **Recovery by verified economic scope.** Preserve submission records, unresolved commitments, and window consumption under the verified OpenAI organization and incentive group across credential or project changes, backups, and stores. Keep one admission owner and keep admission closed until prior exposure is enforced or reconciled with independently attributable provider evidence. Release only reservations proven to precede submission. Keep aggregate provider reports and estimates separate from attempt-level settlement.
+- Rotate credentials and change the local cap while preserving the same ledger and coverage history.
 - Admissão no mesmo dia após reinício, sem perder a continuidade da cobertura.
 - Ferramentas, streaming e saídas maiores, após confirmar o tratamento de chamadas de função no programa de franquia.
 - Exibir a instância no Dashboard.
