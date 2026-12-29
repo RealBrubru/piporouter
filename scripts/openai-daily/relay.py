@@ -83,7 +83,8 @@ def main():
             try:
                 publish()
             except OSError:
-                pass  # The previous file expires and the gateway closes.
+                print("Conventional inventory could not be published; the previous snapshot will expire.",
+                      file=sys.stderr, flush=True)
 
     publish()
     threading.Thread(target=refresh, daemon=True).start()

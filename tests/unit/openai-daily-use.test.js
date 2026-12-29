@@ -61,7 +61,7 @@ function provision({ localCap = 1_000_000, ...overrides } = {}) {
     credentialInventory: { storeDigests: [store] },
     connections: [{ openAiOrganizationId: "org_fixture", projectId: "proj_fixture", nominalTokens: 10_000_000,
       localCap, safetyMargin: 0.2, acceptResidualRisk: true, acceptUnknownExternalUse: true,
-      scopeCheck: { method: "openai-scoped-model-read-v1", organizationId: "org_fixture", projectId: "proj_fixture", checkedAt: START },
+      scopeCheck: { method: "openai-project-key-metadata-v1", organizationId: "org_fixture", projectId: "proj_fixture", serviceAccountId: "svc_fixture", checkedAt: START },
       issuance: { object: "organization.project.service_account", api_key: {
         object: "organization.project.service_account.api_key", id: "key_fixture", value: credential,
         created_at: Math.floor(START / 1000) - 60 } } }],
@@ -277,13 +277,13 @@ describe("credential identity and exclusivity", () => {
     provision();
     inventory = copied;
     await expect(open()).rejects.toThrow("conventional_credential_conflict");
-    let reads = 0, limit = Infinity;
-    inventory = () => (++reads > limit ? copied() : currentInventory());
+    inventory = () => decisions().some(row => row.state === "reserved") ? copied() : currentInventory();
     await open();
     clock = today + DAY + MINUTE;
-    reads = 0; limit = 1; // ingress sees a clean inventory, the barrier sees the copy
     expect((await ask(hello)).status).toBe(403);
     expect(calls).toEqual([]);
+    expect(decisions().map(row => row.state)).toEqual(["released"]);
+    expect(db.get("SELECT COUNT(*) AS count FROM inferenceAttempts WHERE dispatchAt IS NOT NULL").count).toBe(0);
   });
 
   it("accepts an added store, and refuses an unverified scope or a gateway without inventory", async () => {
@@ -380,6 +380,23 @@ describe("daily window and restarts", () => {
     expect((await ask(hello)).status).toBe(200);
   });
 
+  it("preserves the dispatch barrier through offline recovery and another owner's startup", async () => {
+    await start();
+    respond = res => { res.writeHead(500); res.end(); };
+    await ask(hello);
+    expect(calls).toHaveLength(1);
+    expect(decisions().map(row => row.state)).toEqual(["dispatch_possible"]);
+    db.close(); db = null; gateway = null;
+    rmSync(join(directory, "store/db/.quota-guard-owner"));
+    await expect(open()).rejects.toThrow("unrecovered owner epoch");
+    clock = today + 2 * DAY - 10 * MINUTE;
+    expect(await recoverProtectedGateway(db, { now })).toMatchObject({ releasedGuard: 0 });
+    expect(await recoverProtectedGateway(db, { now })).toMatchObject({ releasedGuard: 0 });
+    expect(decisions().map(row => row.state)).toEqual(["dispatch_possible"]);
+    expect(db.get("SELECT COUNT(*) AS count FROM inferenceAttemptEvents WHERE kind='dispatch'").count).toBe(1);
+    await expect(open()).rejects.toThrow("admission_previous_commitments_unresolved");
+  });
+
   it("refuses a turn that exceeds the persisted local cap, also after renewal", async () => {
     await start({ localCap: 3000 }); // a 20% margin leaves 2400 estimated tokens
     const big = [{ role: "user", content: "x".repeat(2000) }];
@@ -412,6 +429,33 @@ describe("host side", () => {
     expect(number("scripts/openai-daily/templates/gateway.service", /TimeoutStopSec=(\d+)/)).toBeGreaterThan(drain);
     // Renewal at 23:50 and the in-gateway margin both leave room for one full drain before midnight.
     expect(number("scripts/openai-daily.mjs", /DRAIN_MARGIN_MS = ([0-9_]+)/) / 1000).toBeGreaterThan(drain);
+  });
+
+  it("verifies the official project key metadata against the private issuance", () => {
+    execFileSync("python3", ["-B", "-c", `
+from provision import verify_project_key
+issued = {"id": "svc_fixture", "api_key": {"id": "key_fixture", "created_at": 100, "value": "synthetic"}}
+active = {"id": "key_fixture", "created_at": 100, "object": "organization.project.api_key",
+          "status": "active", "owner_project_access": "active",
+          "owner": {"type": "service_account", "service_account": {"id": "svc_fixture"}}}
+
+def reader(metadata):
+    def read(path, bearer):
+        assert path == "/organization/projects/proj_fixture/api_keys/key_fixture"
+        assert bearer == "synthetic-admin"
+        return metadata
+    return read
+
+assert verify_project_key(issued, "proj_fixture", "synthetic-admin", reader(active))["value"] == "synthetic"
+for mismatch in ({"id": "key_other"}, {"status": "inactive"}, {"created_at": 101},
+                 {"owner_project_access": "inactive"}, {"expires_at": 100}, {"owner": {"type": "user"}},
+                 {"owner": {"type": "service_account", "service_account": {"id": "svc_other"}}}):
+    try:
+        verify_project_key(issued, "proj_fixture", "synthetic-admin", reader({**active, **mismatch}))
+    except ValueError:
+        continue
+    raise AssertionError("Accepted incompatible project key metadata")
+`], { cwd: resolve("..", "scripts/openai-daily") });
   });
 
   it("builds the inventory read-only from the declared stores and refuses an incomplete one", () => {

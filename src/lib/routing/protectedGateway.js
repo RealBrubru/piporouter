@@ -2,10 +2,9 @@ import { createAnthropicBudgetProvider } from "../anthropic/budgetProvider.js";
 import { createGeminiBudgetProvider } from "../gemini/budgetProvider.js";
 import { createOpenRouterBudgetProvider } from "../openrouter/budgetProvider.js";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { hasProtectedOpenAiAuth } from "../quota/openAiProtectedRequest.js";
+import { hasProtectedOpenAiAuth, OPENAI_SCOPE_CHECK } from "../quota/openAiProtectedRequest.js";
 import { createBudgetManagerExecution } from "./budgetManagerExecution.js";
 import { createSmartRouterExecution } from "./smartRouterExecution.js";
-import { OPENAI_SCOPE_CHECK } from "../quota/openAiProtectedRequest.js";
 import { createMultiProviderRouting } from "./multiProviderRouting.js";
 import { createUnifiedResourceRouting } from "./unifiedResourceRouting.js";
 import { isProtectedGatewayChat, protectedGatewayError, validProtectedGatewayKey } from "./protectedGatewayKey.js";
@@ -13,8 +12,8 @@ import { gatewayCredentialSet, gatewayCredentialValues } from "./protectedGatewa
 
 const DAY = 86_400_000;
 
-// Daily use needs a provider-checked key scope and the single-submission policy.
-function assertDailyIdentity(db, config) {
+// Daily use needs project key metadata and the single-submission policy.
+function assertDailyIdentity(db, config, at) {
   for (const connectionId of config.connectionIds) {
     const row = db.get(`SELECT c.data,b.projectId,b.apiKeyId,o.externalId,p.settings,k.value
       FROM providerConnections c JOIN quotaConnectionBindings b ON b.connectionId=c.id
@@ -22,7 +21,9 @@ function assertDailyIdentity(db, config) {
       JOIN quotaGuardPolicies p ON p.organizationId=b.organizationId
       JOIN kv k ON k.scope='quotaGuardOpenAiScopeCheck' AND k.key=c.id WHERE c.id=?`, [connectionId]);
     const check = row && JSON.parse(row.value);
-    if (!row || JSON.parse(row.settings).unresolvedBlocksDispatch !== true || check.method !== OPENAI_SCOPE_CHECK ||
+    if (!row || JSON.parse(row.settings).unresolvedBlocksDispatch !== true || check?.method !== OPENAI_SCOPE_CHECK ||
+        typeof check.serviceAccountId !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(check.serviceAccountId) ||
+        !Number.isSafeInteger(check.checkedAt) || check.checkedAt < 0 || check.checkedAt > at ||
         check.organizationId !== row.externalId || check.projectId !== row.projectId || check.apiKeyId !== row.apiKeyId ||
         check.credentialDigest !== createHash("sha256").update(JSON.parse(row.data).apiKey ?? "").digest("hex")) {
       throw new Error("provider_scope_unverified");
@@ -64,7 +65,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   if ((required && typeof conventionalCredentialInventory !== "function") || (config.resumeAfterIdle && !required)) {
     throw new Error("conventional_inventory_unavailable");
   }
-  if (required) assertDailyIdentity(db, config);
+  if (required) assertDailyIdentity(db, config, now());
   const fingerprintCheck = readInventory !== null;
   const currentFingerprints = () => {
     let inventory;
@@ -85,15 +86,20 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   }
   let closing = false, window;
   const windowOpen = () => !window || (now() >= window.start && now() < window.end - drainMarginMs);
-  const allowed = () => {
-    const inventory = fingerprintCheck ? currentFingerprints() : null;
-    if (closing || (fingerprintCheck && !inventory)) return false;
+  const credentialsAreExclusive = inventory => {
     const conventional = fingerprintCheck ? null : gatewayCredentialSet(conventionalDb.all("SELECT data FROM providerConnections"));
     const protectedRows = db.all("SELECT data FROM providerConnections");
     return protectedRows.every(row => !gatewayCredentialValues(JSON.parse(row.data)).some(value => inventory
       ? inventory.hashes.has(createHash("sha256").update(value.trim()).digest("hex")) : conventional.has(value)));
   };
-  if (!allowed()) throw new Error(required ? "conventional_credential_conflict" : "Protected and conventional inventories overlap");
+  const allowed = () => {
+    if (closing) return false;
+    const inventory = fingerprintCheck ? currentFingerprints() : null;
+    return (!fingerprintCheck || inventory !== null) && credentialsAreExclusive(inventory);
+  };
+  if (!credentialsAreExclusive(initial)) {
+    throw new Error(required ? "conventional_credential_conflict" : "Protected and conventional inventories overlap");
+  }
 
   const verifyAnthropic = fingerprintCheck && typeof verifyAnthropicConsole === "function" ? async input => {
     const evidence = await verifyAnthropicConsole(input);

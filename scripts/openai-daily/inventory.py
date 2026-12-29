@@ -51,7 +51,8 @@ def collect(settings):
                         raise
                     time.sleep(0.5)
     except (OSError, ValueError, TypeError, AttributeError, sqlite3.Error) as error:
-        return {**result, "problem": f"a conventional store is missing, unreadable or incompatible. ({type(error).__name__})"}
+        reason = getattr(error, "sqlite_errorname", type(error).__name__)
+        return {**result, "problem": f"a conventional store could not be read ({reason})."}
     identities = [hashlib.sha256(path.encode()).hexdigest() for path in paths]
     return {**result, "complete": True, "stores": len(paths), "storeDigests": identities, "fingerprints": sorted(found)}
 

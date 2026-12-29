@@ -53,23 +53,35 @@ cannot cross midnight even if the timer does not run.
 1. On the data sharing page, confirm the eligibility notice and your tier.
 2. Use a dedicated project that shares inputs and outputs. Allow only
    `gpt-5.6-luna` in its model permissions.
-3. Turn off automatic recharge and set a monthly limit on the project. The
-   cut-off lags and admits some excess.
-4. Create a service account through the Admin API and keep the response private.
-   The Dashboard does not return the key ID that PipoRouter verifies.
+3. Check automatic recharge and the existing project spend limit in the
+   Console before proceeding. A spend threshold can take time to take effect.
+4. From the personal organization, use its Admin API key to create one
+   dedicated service account in the selected project. Run these Bash commands
+   in a private terminal. Retain the original response until provisioning
+   succeeds. If issuance times out, check the project for the account before
+   issuing again.
 
-```sh
-umask 077
-read -rsp "Admin key: " ADMIN_KEY; echo
-read -rp "Project ID: " PROJECT
-printf 'Authorization: Bearer %s\n' "$ADMIN_KEY" > admin.header
-curl -sS -H @admin.header -H 'Content-Type: application/json' \
-  -d '{"name":"piporouter-daily"}' -o service-account.json \
-  "https://api.openai.com/v1/organization/projects/$PROJECT/service_accounts"
-rm admin.header; unset ADMIN_KEY
+```bash
+(
+  set -euo pipefail
+  set +x
+  umask 077
+  read -rp 'Dedicated OpenAI Project ID: ' project
+  [[ $project =~ ^[A-Za-z0-9_-]{1,120}$ ]]
+  issue_dir=$(mktemp -d "$HOME/piporouter-openai-issuance.XXXXXXXX")
+  read -rsp 'Admin API key for the personal organization: ' admin_key; printf '\n'
+  printf 'Authorization: Bearer %s\n' "$admin_key" |
+    curl -q --fail --silent --show-error --max-time 20 --proto '=https' --noproxy '*' \
+      --header @- --header 'Content-Type: application/json' \
+      --data '{"name":"piporouter-daily"}' --output "$issue_dir/service-account.json" \
+      "https://api.openai.com/v1/organization/projects/$project/service_accounts"
+  unset admin_key
+  printf 'Private issuance file: %s\n' "$issue_dir/service-account.json"
+)
 ```
 
-The Admin key is not used by PipoRouter and must not be copied into the instance.
+The Admin key is entered again during provisioning for one authenticated GET.
+The service and protected store never receive it.
 
 ### 2. Install
 
@@ -141,17 +153,27 @@ cd "$HOME/piporouter-openai"
 ./manage status
 ```
 
-Provisioning reads the model's metadata with the key and the organization and
-project headers, without inference. It then repeats the read with a wrong
-organization and a wrong project and requires OpenAI to refuse both. If OpenAI
-accepts a wrong value, the scope cannot be verified and nothing is provisioned.
-No Admin key is used. Delete `service-account.json` afterwards.
+Provisioning retrieves the key from the project's official API Keys endpoint
+with the selected organization's Admin key. It matches the active key ID,
+creation time and service-account owner against the original issuance response.
+The existing Guard issuance record binds the inference credential and its expiry
+to the isolated connection. A separate Models GET confirms access to the
+approved model. Neither GET executes inference. The model response and request
+headers are not used as identity evidence. Delete the private issuance file
+after viewing a successful provision and start.
 
-| Verified with OpenAI, at provisioning | Declared by you |
+| Verified during provisioning | Declared by the owner |
 | --- | --- |
-| The key is accepted for this organization and project and can read the model | The key ID, taken from the issuance response |
-| | Data sharing eligibility, usage tier and daily allowance |
-| | The list of conventional stores |
+| Active project key metadata and service-account ownership matching the original issuance | Organization ID selected for the Admin key |
+| Approved model readable with the issued inference credential | Data sharing eligibility, usage tier, allowance and other uses |
+| No matching fingerprint in the current snapshot | Completeness of the list of conventional stores |
+
+Provider key metadata is checked at provisioning. Local admission revalidates
+the bound credential revision and its recorded expiry on dispatch. The
+inventory check uses the latest published complete snapshot. A write to a
+conventional store becomes visible after the next successful refresh. Keep
+the key exclusive and keep conventional credential changes paused during the
+controlled pilot.
 
 ## Daily use
 

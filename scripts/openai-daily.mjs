@@ -29,8 +29,8 @@ async function status(settings) {
   let inventory = null;
   try { inventory = readJson(inventoryFile); } catch { /* The relay is not running. */ }
   const output = { model: settings.model, control: "estimated local cap; not the official OpenAI balance and not a no-charge guarantee",
-    identity: { checkedWithProvider: "key accepted for the organization and project, at provisioning",
-      declaredByOwner: ["key ID from the issuance response", "data sharing eligibility and tier", "list of conventional stores"] },
+    identity: { method: "project key and service account metadata at provisioning",
+      declaredByOwner: ["organization ID", "data sharing eligibility and tier", "list of conventional stores"] },
     conventionalInventory: inventory?.complete === true && Date.now() - inventory.observedAt < 60_000
       ? "current, " + inventory.stores + " store(s)" : "unavailable" };
   if (!existsSync(file)) return console.log(JSON.stringify({ ...output, state: "provisioning_required" }, null, 2));
@@ -45,7 +45,7 @@ async function status(settings) {
     const rows = all(`SELECT state, submission, measured FROM quotaEnforcementDecisions
       WHERE windowStart=? AND state NOT IN ('denied','released')`, today);
     const sum = (kind, value) => String(rows.filter(row => row.state === kind).reduce((total, row) => total + BigInt(value(row)), 0n));
-    const open = admission?.state === "sealed" && now >= admission.windowStart && now < admission.windowEnd;
+    const open = admission?.state === "sealed" && now >= admission.windowStart && now < admission.windowEnd - DRAIN_MARGIN_MS;
     console.log(JSON.stringify({ ...output,
       admission: open ? "open" : admission?.state === "sealed" ? "closed until " + new Date(admission.windowStart > now
         ? admission.windowStart : admission.windowEnd).toISOString() : "closed: " + (admission?.reason ?? "not started"),

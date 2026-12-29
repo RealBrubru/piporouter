@@ -73,7 +73,9 @@ async function main() {
           !credentialInventory.storeDigests.length || !credentialInventory.storeDigests.every(store => /^[a-f0-9]{64}$/.test(store)) ||
           !input.connections?.every(entry => entry?.scopeCheck?.method === OPENAI_SCOPE_CHECK &&
             entry.scopeCheck.organizationId === entry.openAiOrganizationId && entry.scopeCheck.projectId === entry.projectId &&
-            Number.isSafeInteger(entry.scopeCheck.checkedAt)))) ||
+            typeof entry.scopeCheck.serviceAccountId === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(entry.scopeCheck.serviceAccountId) &&
+            Number.isSafeInteger(entry.scopeCheck.checkedAt) && entry.scopeCheck.checkedAt >= entry.issuance?.api_key?.created_at * 1000 &&
+            entry.scopeCheck.checkedAt <= Date.now()))) ||
         !Array.isArray(entries) || (multi && (entries.length < (validProtectedGatewayKey(localApiKey) ? 1 : 2) || entries.length > 8)) ||
         !entries.every(validConnection) ||
         new Set(entries.map(entry => entry.openAiOrganizationId)).size !== entries.length ||
@@ -122,9 +124,9 @@ async function main() {
         repository.protectConnection(connectionId);
         recordOpenAiGuardIssuance(db, { connectionId, projectId, apiKey: issuance.api_key });
         if (credentialInventory) {
-          const { method, checkedAt } = entry.scopeCheck;
+          const { method, checkedAt, serviceAccountId } = entry.scopeCheck;
           db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardOpenAiScopeCheck',?,?)", [connectionId,
-            JSON.stringify({ method, checkedAt, organizationId: openAiOrganizationId, projectId, apiKeyId: issuance.api_key.id,
+            JSON.stringify({ method, checkedAt, serviceAccountId, organizationId: openAiOrganizationId, projectId, apiKeyId: issuance.api_key.id,
               credentialDigest: createHash("sha256").update(issuance.api_key.value).digest("hex") })]);
         }
       }
