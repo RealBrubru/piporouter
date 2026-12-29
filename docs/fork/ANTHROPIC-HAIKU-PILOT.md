@@ -145,8 +145,34 @@ additional submission, with its own barrier, on a new budget day. A
 reconciled attempt still counts toward its original daily submission limit.
 An inconclusive follow-up closes access to further sends for this pilot.
 
+## Live HTTP 200 with unresolved accounting
+
+The manual follow-up returned the expected Haiku snapshot and a converted
+`stop` response. The pilot's exact `OK` check failed. The saved result
+contains neither the original completion text nor the raw usage fields,
+and the registry has no usage event. The difference from the expected
+text and the exact usage field that prevented normalization cannot be
+recovered from the existing evidence. The reservation remains outstanding.
+The rejection reconciliation rule cannot settle a successful HTTP response.
+
+For the fixed Haiku request, the adapter now accepts an omitted service
+tier when the wire explicitly selected `standard_only`. With no cache
+controls in the wire, it accepts nullable cache counters when there is
+no conflicting cache evidence. Explicit alternative pricing and any
+thinking block or nonzero thinking count still prevent settlement under
+the reviewed contract. A successful response can carry an allowlisted
+usage diagnostic in its private receipt. The operator report classifies
+the functional result without saving completion text. An unexpected
+answer may still settle when its scoped usage is complete.
+
+The native gateway checks credential-inventory freshness at admission
+and binds its expiry to the final dispatch proof. The runner sets migration
+paths to the isolated pilot root before loading database modules.
+
 [Inference geography support](https://platform.claude.com/docs/en/manage-claude/data-residency#model-availability) ·
 [Messages API](https://platform.claude.com/docs/en/api/messages/create) ·
+[Service tiers](https://platform.claude.com/docs/en/api/service-tiers) ·
+[Prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) ·
 [Claude API errors](https://platform.claude.com/docs/en/api/errors) ·
 [Prepaid billing](https://support.claude.com/en/articles/8977456-how-do-i-pay-for-my-claude-api-usage) ·
 [Spend limits](https://platform.claude.com/docs/en/api/http/beta/organization/spend_limits/list)

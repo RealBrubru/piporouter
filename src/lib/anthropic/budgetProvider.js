@@ -16,6 +16,7 @@ const SONNET_MAX_INPUT_TOKENS = 1_000_000;
 const MAX_REQUEST_BYTES = 8192;
 const MAX_OUTPUT_TOKENS = 256;
 const categories = ["input", "output", "cachedInput", "cacheWrite", "cacheWrite1h", "reasoning"];
+const isThinking = part => ["thinking", "redacted_thinking"].includes(part?.type);
 const stops = { end_turn: "stop", max_tokens: "length" };
 const deny = reason => ({ snapshot: null, reason });
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -39,6 +40,21 @@ function normalizeUsage(usage) {
     reasoningTokens: thinking === null ? null : String(thinking) };
 }
 
+function countedUsage(usage) {
+  // The fixed counted request has no cache_control. Treat nullable counters as
+  // inapplicable only while there is no evidence to the contrary.
+  if ((usage.cache_read_input_tokens ?? 0) === 0 && (usage.cache_creation_input_tokens ?? 0) === 0 &&
+      usage.cache_creation == null) {
+    return { ...usage, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  }
+  return usage;
+}
+
+function hasCompleteUsage(usage) {
+  const measured = normalizeUsage(usage);
+  return Boolean(measured && measured.cacheWrite5mTokens !== null && measured.cacheWrite1hTokens !== null);
+}
+
 function sameRates(actual, expected) {
   return categories.every(category => {
     const rate = decimalBudgetRate(actual?.[category]);
@@ -54,7 +70,8 @@ function receipt(headers, json) {
   return { requestId: id, messageId: messageId(json?.id) ? json.id : null,
     organizationId: isAnthropicOrganization(organizationId) ? organizationId : null,
     workspaceId: isAnthropicWorkspace(workspaceId) ? workspaceId : null,
-    ...(json?.upstreamError ? { upstreamError: json.upstreamError } : {}) };
+    ...(json?.upstreamError ? { upstreamError: json.upstreamError } : {}),
+    ...(json?.usageCheck ? { usageCheck: json.usageCheck } : {}) };
 }
 
 export function createAnthropicBudgetProvider({ db, model, proofKey, verify, connectionId, nativePilot = false, followupAttemptId, now = Date.now }) {
@@ -189,25 +206,31 @@ export function createAnthropicBudgetProvider({ db, model, proofKey, verify, con
       const verified = raw?.type === "message" && raw.role === "assistant" && messageId(raw.id) &&
         transport?.organizationId === proof.providerScope.organizationId &&
         transport?.workspaceId === proof.providerScope.workspaceId && raw.model === model;
-      const knownTariff = (!counted || (raw.usage?.output_tokens_details?.thinking_tokens ?? 0) === 0) &&
-        raw.usage?.service_tier === "standard" &&
+      const thinking = counted && ((Array.isArray(raw.content) && raw.content.some(isThinking)) ||
+        (raw.usage?.output_tokens_details?.thinking_tokens ?? 0) !== 0);
+      // The counted wire explicitly selects standard_only. An explicit
+      // contradictory tier still fails the reviewed pricing check.
+      const tier = raw.usage?.service_tier;
+      const knownTariff = !thinking && (tier === "standard" || (counted && tier == null)) &&
         (raw.usage?.inference_geo === "global" || (counted && raw.usage?.inference_geo == null)) &&
         (raw.usage?.speed == null || raw.usage.speed === "standard") &&
         Object.values(raw.usage?.server_tool_use ?? {}).every(value => value === 0);
-      const content = verified && Array.isArray(raw.content) &&
-        raw.content.every(part => (part.type === "text" && typeof part.text === "string") ||
-          ["thinking", "redacted_thinking"].includes(part.type));
+      const usage = verified && knownTariff && raw.usage ? (counted ? countedUsage(raw.usage) : raw.usage) : null;
+      const usageCheck = !counted || status !== 200 ? null : !verified ? "unverified_response_scope"
+        : thinking ? "unexpected_thinking" : !raw.usage ? "missing_usage" : !knownTariff ? "outside_reviewed_tariff"
+          : hasCompleteUsage(usage) ? "complete" : "incomplete_token_breakdown";
+      const content = verified && !thinking && Array.isArray(raw.content) &&
+        raw.content.every(part => (part?.type === "text" && typeof part.text === "string") || (!counted && isThinking(part)));
       const choice = content && Object.hasOwn(stops, raw.stop_reason) ? {
         index: 0, message: { role: "assistant", content: raw.content.filter(part => part.type === "text").map(part => part.text).join("") },
         finish_reason: stops[raw.stop_reason],
       } : null;
       return { id: raw.id, model: isAnthropicModel(raw.model) ? raw.model : null,
-        usage: verified && knownTariff ? raw.usage : null, choices: choice ? [choice] : [] };
+        usage, usageCheck, choices: choice ? [choice] : [] };
     },
     validateCompletion: json => json.choices.length === 1,
     completeUsage(json) {
-      const usage = normalizeUsage(json.usage);
-      return Boolean(usage && usage.cacheWrite5mTokens !== null && usage.cacheWrite1hTokens !== null);
+      return hasCompleteUsage(json.usage);
     },
     clientResponse(response, json, attemptId) {
       if (!response.ok) {

@@ -14,7 +14,7 @@ const DAY = 86_400_000;
 const refuse = protectedGatewayError;
 const MODES = new Set(["quota_guard", "budget_manager", "unified", "multi_provider"]);
 
-export async function createProtectedGateway({ db, conventionalDb, conventionalCredentialHashes, mode, expectedKeyId, budgetProofKey,
+export async function createProtectedGateway({ db, conventionalDb, conventionalCredentialInventory, mode, expectedKeyId, budgetProofKey,
   now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, toolDiagnostics, verifyGeminiProject, verifyAnthropicConsole, anthropicManualPilot = false, anthropicFollowupAttemptId, trialProvider, trialDiagnostic }) {
   if (!MODES.has(mode)) throw new Error("Invalid protected gateway mode");
   const key = db.get("SELECT key FROM apiKeys WHERE id=?", [expectedKeyId])?.key;
@@ -39,14 +39,18 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     throw new Error("Anthropic protected execution requires one isolated loopback connection");
   }
   const fingerprintCheck = provider === "anthropic" && anthropicManualPilot && loopbackOrigin === undefined;
-  if (fingerprintCheck && (!Array.isArray(conventionalCredentialHashes) ||
-      !conventionalCredentialHashes.every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)))) {
+  const inventoryObservedAt = conventionalCredentialInventory?.observedAt;
+  const inventoryCurrent = () => Number.isSafeInteger(inventoryObservedAt) && inventoryObservedAt <= now() &&
+    now() < inventoryObservedAt + 60_000;
+  const fingerprints = conventionalCredentialInventory?.fingerprints;
+  if (fingerprintCheck && (!inventoryCurrent() || !Array.isArray(fingerprints) ||
+      !fingerprints.every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)))) {
     throw new Error("Anthropic native pilot requires a current conventional credential inventory");
   }
-  const hashes = fingerprintCheck ? new Set(conventionalCredentialHashes) : null;
+  const hashes = fingerprintCheck ? new Set(fingerprints) : null;
   let closing = false;
   const allowed = () => {
-    if (closing) return false;
+    if (closing || (fingerprintCheck && !inventoryCurrent())) return false;
     const conventional = hashes ? null : gatewayCredentialSet(conventionalDb.all("SELECT data FROM providerConnections"));
     const protectedRows = db.all("SELECT data FROM providerConnections");
     return protectedRows.every(row => !gatewayCredentialValues(JSON.parse(row.data)).some(value => hashes
@@ -54,10 +58,14 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   };
   if (!allowed()) throw new Error("Protected and conventional inventories overlap");
 
+  const verifyAnthropic = fingerprintCheck && typeof verifyAnthropicConsole === "function" ? async input => {
+    const evidence = await verifyAnthropicConsole(input);
+    return evidence && { ...evidence, validUntil: Math.min(evidence.validUntil, inventoryObservedAt + 60_000) };
+  } : verifyAnthropicConsole;
   const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs, isGatewayCurrent: allowed };
   const providerAdapter = provider === "anthropic"
     ? createAnthropicBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
-      connectionId: config.connectionIds[0], verify: verifyAnthropicConsole, followupAttemptId: anthropicFollowupAttemptId, nativePilot: anthropicManualPilot && loopbackOrigin === undefined }) : provider === "openrouter"
+      connectionId: config.connectionIds[0], verify: verifyAnthropic, followupAttemptId: anthropicFollowupAttemptId, nativePilot: anthropicManualPilot && loopbackOrigin === undefined }) : provider === "openrouter"
     ? createOpenRouterBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now, toolDiagnostics })
     : provider === "gemini" ? createGeminiBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
       verify: verifyGeminiProject, live: loopbackOrigin === undefined }) : undefined;

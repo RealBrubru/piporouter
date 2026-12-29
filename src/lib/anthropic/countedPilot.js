@@ -7,6 +7,8 @@ export const ANTHROPIC_PILOT_OUTPUT = 32;
 export const ANTHROPIC_PILOT_CONTEXT = 200_000;
 export const ANTHROPIC_PILOT_DAILY = "1000000";
 export const ANTHROPIC_PILOT_MONTHLY = "10000000";
+export const ANTHROPIC_PILOT_USAGE_CHECKS = ["complete", "missing_usage", "incomplete_token_breakdown",
+  "unexpected_thinking", "unverified_response_scope", "outside_reviewed_tariff"];
 export const ANTHROPIC_VERSION = "2026-10-21";
 
 export const anthropicWireDigest = wire => createHash("sha256").update(wire).digest("hex");

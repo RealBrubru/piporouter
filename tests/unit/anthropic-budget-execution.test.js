@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -46,7 +47,7 @@ const commitments = () => db.all("SELECT reserved, measured, state FROM budgetCo
 const attempts = () => db.all("SELECT state, outcome, dispatchAt, provider FROM inferenceAttempts ORDER BY rowid");
 let repo, bindings;
 
-async function start({ verify, loopback = true, timeoutMs = 1000, daily = "8000640000", ...flags } = {}) {
+async function start({ verify, loopback = true, timeoutMs = 1000, daily = "8000640000", provisionOnly = false, ...flags } = {}) {
   const date = new Date(clock).toISOString();
   db.run("INSERT INTO providerConnections(id,provider,authType,isActive,data,createdAt,updatedAt) VALUES (?,'anthropic','apikey',1,?,?,?)",
     [connectionId, JSON.stringify({ apiKey: developerKey }), date, date]);
@@ -61,13 +62,13 @@ async function start({ verify, loopback = true, timeoutMs = 1000, daily = "80006
     route, profile: { inputPaddingPercent: 100, maxBodyBytes: 4096, maxCompletionTokens: 32 } });
   writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), strategy: "priority_order",
     allowColdStart: true, allowedModes: ["budget_manager"], allowMonetarySpend: true, ...flags });
-  await openTestGateway({ verify, loopback, timeoutMs });
+  if (!provisionOnly) await openTestGateway({ verify, loopback, timeoutMs });
 }
 
-async function openTestGateway({ verify, loopback = true, timeoutMs = 1000, anthropicFollowupAttemptId } = {}) {
+async function openTestGateway({ verify, loopback = true, timeoutMs = 1000, anthropicFollowupAttemptId, anthropicManualPilot, conventionalCredentialInventory } = {}) {
   const current = () => ({ organizationId, workspaceId, model, rates, maxInputTokens: model === sonnet ? 1_000_000 : 200_000, maxOutputTokens: 128000,
     observedAt: clock, validUntil: clock + 60_000 });
-  gateway = await createProtectedGateway({ db, conventionalDb: isolated, mode: "budget_manager", expectedKeyId: "pilot",
+  gateway = await createProtectedGateway({ db, conventionalDb: anthropicManualPilot ? undefined : isolated, anthropicManualPilot, conventionalCredentialInventory, mode: "budget_manager", expectedKeyId: "pilot",
     budgetProofKey: proofKey, now, timeoutMs, anthropicFollowupAttemptId, loopbackOrigin: loopback ? "http://127.0.0.1:" + upstream.address().port : undefined,
     verifyAnthropicConsole: async values => {
       expect(values.apiKey).toBe(developerKey);
@@ -274,6 +275,83 @@ it("reserves and settles a counted Haiku request once over the protected gateway
   const next = await gateway.handle(request());
   expect(await next.json()).toMatchObject({ error: { code: "anthropic_pilot_submission_used" } });
   expect(received).toHaveLength(1);
+});
+
+it("settles sparse no-cache Haiku usage independently of the pilot's exact text check", async () => {
+  haikuReply();
+  result.content = [{ type: "text", text: "OK." }];
+  result.usage = { input_tokens: 11, output_tokens: 2, cache_read_input_tokens: null };
+  await start({ daily: "1000000", verify: countEvidence });
+  const response = await gateway.handle(request());
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.choices[0].message.content).toBe("OK.");
+  expect(body.usage).toMatchObject({ prompt_tokens: 11, completion_tokens: 2, total_tokens: 13 });
+  expect(commitments()).toEqual([{ reserved: "672000", measured: "21000", state: "measured" }]);
+  expect(JSON.parse(db.get("SELECT details FROM inferenceAttemptEvents WHERE kind='acknowledge'").details)
+    .transportReceipt.usageCheck).toBe("complete");
+});
+
+it.each([
+  ["missing usage", undefined, "missing_usage"],
+  ["missing output", { input_tokens: 11 }, "incomplete_token_breakdown"],
+  ["ambiguous cache", { input_tokens: 11, output_tokens: 2, cache_read_input_tokens: 4 }, "incomplete_token_breakdown"],
+  ["different tier", { input_tokens: 11, output_tokens: 2, service_tier: "priority" }, "outside_reviewed_tariff"],
+])("records %s without settling missing or conflicting usage", async (_, usage, usageCheck) => {
+  haikuReply();
+  result.usage = usage;
+  await start({ daily: "1000000", verify: countEvidence });
+  expect((await gateway.handle(request())).status).toBe(200);
+  expect(JSON.parse(db.get("SELECT details FROM inferenceAttemptEvents WHERE kind='acknowledge'").details)
+    .transportReceipt.usageCheck).toBe(usageCheck);
+  expect(commitments()).toEqual([{ reserved: "672000", measured: null, state: "dispatch_possible" }]);
+});
+
+it.each(["thinking", "redacted_thinking"])("refuses counted Haiku %s even without a thinking token counter", async type => {
+  haikuReply();
+  result.content.unshift({ type });
+  delete result.usage.output_tokens_details;
+  await start({ daily: "1000000", verify: countEvidence });
+  expect((await gateway.handle(request())).status).toBe(502);
+  expect(JSON.parse(db.get("SELECT details FROM inferenceAttemptEvents WHERE kind='acknowledge'").details)
+    .transportReceipt.usageCheck).toBe("unexpected_thinking");
+  expect(db.get("SELECT count(*) n FROM inferenceAttemptEvents WHERE kind='usage'").n).toBe(0);
+  expect(commitments()).toEqual([{ reserved: "672000", measured: null, state: "dispatch_possible" }]);
+});
+
+it.each(["missing", "malformed", "expired", "overlapping"])("refuses a native Haiku %s credential inventory", async kind => {
+  haikuReply();
+  await start({ provisionOnly: true });
+  const inventory = { observedAt: clock, fingerprints: [] };
+  if (kind === "malformed") inventory.fingerprints = ["not-a-digest"];
+  if (kind === "expired") inventory.observedAt -= 60_000;
+  if (kind === "overlapping") inventory.fingerprints = [createHash("sha256").update(developerKey).digest("hex")];
+  await expect(openTestGateway({ loopback: false, anthropicManualPilot: true,
+    conventionalCredentialInventory: kind === "missing" ? undefined : inventory })).rejects.toThrow(
+    kind === "overlapping" ? "inventories overlap" : "requires a current conventional credential inventory");
+});
+
+it("closes native Haiku admission when the inventory expires after reservation without a conventional DB", async () => {
+  haikuReply();
+  await start({ provisionOnly: true, daily: "1000000" });
+  await openTestGateway({ loopback: false, anthropicManualPilot: true, verify: countEvidence,
+    conventionalCredentialInventory: { observedAt: clock - 1000, fingerprints: [] } });
+  const run = db.run.bind(db);
+  db.run = (sql, params) => {
+    const result = run(sql, params);
+    if (sql.includes("INSERT INTO budgetCommitments")) clock += 59_000;
+    return result;
+  };
+  expect((await gateway.handle(request())).status).toBe(403);
+  expect(attempts()).toMatchObject([{ state: "not_sent", dispatchAt: null }]);
+  expect(commitments()).toMatchObject([{ state: "released" }]);
+  expect(received).toHaveLength(0);
+});
+
+it("refuses native Sonnet even with a current isolated inventory", async () => {
+  await start({ provisionOnly: true });
+  await expect(openTestGateway({ loopback: false, anthropicManualPilot: true,
+    conventionalCredentialInventory: { observedAt: clock, fingerprints: [] } })).rejects.toThrow("loopback");
 });
 
 it("keeps a rejected Haiku dispatch unresolved and records only allowlisted upstream diagnostics", async () => {

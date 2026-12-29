@@ -116,10 +116,11 @@ async function execute(root, approval, apiKey, route, verify, original) {
         allowColdStart: true, allowedModes: ["budget_manager"], allowMonetarySpend: true });
     }
     let fresh;
-    gateway = await createProtectedGateway({ db, conventionalCredentialHashes: inventory.fingerprints, mode: "budget_manager", expectedKeyId: keyId,
+    gateway = await createProtectedGateway({ db, conventionalCredentialInventory: inventory, mode: "budget_manager", expectedKeyId: keyId,
       budgetProofKey: proofKey, timeoutMs: 30_000, anthropicManualPilot: true, anthropicFollowupAttemptId: followupAttemptId,
       verifyAnthropicConsole: async input => {
-        fresh = await verify(input);
+        const evidence = await verify(input);
+        fresh = { ...evidence, validUntil: Math.min(evidence.validUntil, inventory.observedAt + 60_000) };
         writeFileSync(join(root, "dispatch-preflight.json"), JSON.stringify({
           ...fresh, expectedReservationNanoUsd: quote(fresh.inputTokenCount), tariffRevision: TARIFF,
         }, null, 2) + "\n", { flag: "wx", mode: 0o600, flush: true });
@@ -135,9 +136,15 @@ async function execute(root, approval, apiKey, route, verify, original) {
     const commitment = attempt && db.get("SELECT reserved,measured,state FROM budgetCommitments WHERE attemptId=?", [attempt.id]);
     const usage = attempt && db.get("SELECT details FROM inferenceAttemptEvents WHERE attemptId=? AND kind='usage' ORDER BY rowid DESC LIMIT 1", [attempt.id])?.details;
     const receipt = attempt && db.get("SELECT details FROM inferenceAttemptEvents WHERE attemptId=? AND kind='acknowledge' ORDER BY rowid DESC LIMIT 1", [attempt.id])?.details;
+    const transportReceipt = receipt ? JSON.parse(receipt).transportReceipt : null;
+    const completion = body.choices?.[0];
+    const text = typeof completion?.message?.content === "string" ? completion.message.content.trim() : "";
+    const functionalOutcome = !response.ok ? "failed" : completion?.finish_reason === "length" ? "truncated"
+      : !text ? "empty_text" : text === "OK" ? "expected_text" : "unexpected_text";
     const result = {
       status: response.status, tariffRevision: TARIFF, wireDigest: fresh?.wireDigest ?? null, selectedModel: MODEL, returnedModel: body.model ?? null,
-      responseWasOK: body.choices?.[0]?.message?.content?.trim() === "OK", finishReason: body.choices?.[0]?.finish_reason ?? null,
+      responseWasOK: functionalOutcome === "expected_text", functionalOutcome, finishReason: completion?.finish_reason ?? null,
+      usageCheck: transportReceipt?.usageCheck ?? null,
       errorCode: body.error?.code ?? null, upstreamError: body.error?.upstream ?? null,
       countEstimate: fresh?.inputTokenCount ?? null,
       estimatedNanoUsd: fresh ? quote(fresh.inputTokenCount, false) : null,
@@ -145,7 +152,7 @@ async function execute(root, approval, apiKey, route, verify, original) {
       possibleSubmissions: db.get("SELECT count(*) n FROM inferenceAttempts WHERE dispatchAt IS NOT NULL AND (? IS NULL OR id<>?)",
         [followupAttemptId ?? null, followupAttemptId ?? null]).n,
       commitment: commitment ?? null, measuredUsage: usage ? JSON.parse(usage) : null,
-      requestId: receipt ? JSON.parse(receipt).transportReceipt?.requestId ?? null : null,
+      requestId: transportReceipt?.requestId ?? null,
       budgetReleasedNanoUsd: commitment?.state === "measured"
         ? String(BigInt(commitment.reserved) > BigInt(commitment.measured) ? BigInt(commitment.reserved) - BigInt(commitment.measured) : 0n) : null,
       creditsConsumed: null, providerBilledNanoUsd: null,
@@ -197,6 +204,7 @@ async function main() {
   }
   process.umask(0o077);
   privateGatewayFile(root, true);
+  process.env.DATA_DIR = original ? privateGatewayFile(original, true) : root;
   if (command === "reconcile") return reconcile(root);
   if (!existsSync(join(root, "funding-confirmation.json"))) throw new Error("anthropic_funding_confirmation_missing");
   if (!existsSync(join(root, "developer/api-key"))) throw new Error("anthropic_developer_key_missing");
