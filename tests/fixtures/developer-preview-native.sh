@@ -99,20 +99,20 @@ docker exec "$cid" node -e '
 check_runtime() {
     local phase=$1
     python3 "$repo/tests/fixtures/developer-preview-native.py" "$install_dir" "$port" "$phase"
-    docker exec "$cid" node --no-warnings -e '
+    docker exec -e "PREVIEW_RELEASE=${PREVIEW_RELEASE:-}" "$cid" node --no-warnings -e '
         const db = new (require("node:sqlite").DatabaseSync)("/app/data/db/data.sqlite", {readOnly:true});
         const assert = require("node:assert/strict");
         assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
         assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
-        assert.equal(db.prepare("SELECT value FROM _meta WHERE key = ?").get("schemaVersion").value, "6");
+        assert.equal(db.prepare("SELECT value FROM _meta WHERE key = ?").get("schemaVersion").value, process.env.PREVIEW_RELEASE === "0.1.0-preview.6" ? "7" : "6");
         assert.equal(db.prepare("SELECT count(*) AS n FROM inferenceAttempts").get().n, 0);
         assert.equal(db.prepare("SELECT count(*) AS n FROM providerConnections").get().n, 0);
         assert.equal(db.prepare("SELECT count(*) AS n FROM apiKeys WHERE name = ?").get("CI persistence fixture").n, 1);
-        console.log("SQLite integrity, foreign keys, schema 006, and isolated fixture verified.");
+        console.log("SQLite integrity, foreign keys, versioned schema, and isolated fixture verified.");
     '
 }
 
-if [[ ${PREVIEW_RELEASE:-} == 0.1.0-preview.[45] ]]; then
+if [[ ${PREVIEW_RELEASE:-} == 0.1.0-preview.[456] ]]; then
     test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$PREVIEW_RELEASE"
     docker exec -i "$cid" sh -s < "$repo/tests/fixtures/protected-gateway-package.sh"
 fi
