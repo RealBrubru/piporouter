@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
@@ -25,22 +26,26 @@ settings = json.loads(settings_path.read_text())
 arguments = sys.argv[1:]
 # One gateway, port and key. The model selects the provider; each keeps its own conversation,
 # so text written for one provider is never sent to the other.
-lanes = {"--openai": ("openai", "conversation-openai.json"), "--openai-credits": ("openaiCredits", "conversation-openai-credits.json")}
+lanes = {"--openai": ("openai", "conversation-openai.json", "openai"),
+         "--openai-credits": ("openaiCredits", "conversation-openai-credits.json", "openai-credits")}
 chosen = [option for option in lanes if option in arguments]
 if len(chosen) > 1:
     raise SystemExit("Choose one provider.")
-conversation_name = "conversation.json"
+conversation_name, provider = "conversation.json", "openrouter"
 for option in chosen:
     arguments.remove(option)
-    section, conversation_name = lanes[option]
+    section, conversation_name, provider = lanes[option]
     if not isinstance(settings.get(section), dict):
         raise SystemExit("This instance has no settings for that provider.")
     settings = settings[section]
 output_limit = settings["maxCompletionTokens"]
 continuation_limit = settings.get("maxTextContinuations", 0)
-model = settings.get("model", "openrouter/nvidia/nemotron-3.5-lightning:free")
+model = settings.get("model", "openrouter/nvidia/nemotron-3.5-lightning:free" if provider == "openrouter" else None)
+# The gateway routes by this prefix, so a wrong one would spend another organization's resources.
+if not isinstance(model, str) or not re.fullmatch(re.escape(provider) + r"/[A-Za-z0-9][A-Za-z0-9_.:/-]{0,148}", model):
+    raise SystemExit("The configured model does not belong to the selected provider. Nothing was sent.")
 # The OpenAI daily profile is text only; its reasoning effort is set by the gateway.
-text_only = model.startswith(("openai/", "openai-credits/"))
+text_only = provider != "openrouter"
 if type(output_limit) is not int or not 1 <= output_limit <= 1024:
     raise SystemExit("Invalid dogfood output limit.")
 if type(continuation_limit) is not int or not 0 <= continuation_limit <= 3:
@@ -104,6 +109,11 @@ refusal_guidance = {
     "credit_identity_unverified": "The project key's verified binding is unavailable or expired. Nothing was sent.",
     "credit_terms_changed": "The approved tariff or budget limits changed. Nothing was sent.",
     "credit_grant_limit_reached": "The local limit for this credit grant is used up. Nothing was sent.",
+    "daily_limit_reached": "The local USD daily limit is used up. Nothing was sent.",
+    "monthly_limit_reached": "The local USD monthly limit is used up. Nothing was sent.",
+    "exceeds_daily_capacity": "This turn does not fit the rest of the local USD daily limit. Nothing was sent. Try /new for a shorter history.",
+    "exceeds_monthly_capacity": "This turn does not fit the rest of the local USD monthly limit. Nothing was sent. Try /new for a shorter history.",
+    "lane_body_limit_invalid": "bodyBytes for this provider is invalid in runtime/settings.json. Nothing was sent.",
     "credit_day_closing": "The UTC day is about to end. Nothing was sent. Try again in two minutes.",
     "guard_pilot_body_too_large": "The conversation is larger than the approved request size. Use /new.",
 }

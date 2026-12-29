@@ -1,5 +1,12 @@
 import { protectedGatewayError } from "./protectedGatewayKey.js";
 
+/** The same bounds as the protected text profile. */
+export const validBodyLimit = value => Number.isSafeInteger(value) && value >= 256 && value <= 65_536;
+
+/** An invalid limit closes only its own lane and never removes the limit of the shared ingress. */
+export const misconfiguredLane = lane => ({ ...lane, maxBodyBytes: 65_536,
+  handle: () => protectedGatewayError(503, "lane_body_limit_invalid") });
+
 /**
  * One ingress for independent protected gateways. The canonical model in the
  * request selects exactly one lane. Each lane keeps its own store, ledger,

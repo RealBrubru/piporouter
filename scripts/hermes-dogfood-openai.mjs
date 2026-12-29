@@ -24,7 +24,15 @@ function recordAdmission(admissionFile, label) {
   };
 }
 
-const currentInventory = (inventory, at) => inventory?.complete === true && inventory.observedAt <= at && at - inventory.observedAt < 60_000;
+/** The same inventory rules as the gateway, for a status that never reports a refused lane as open. */
+async function inventoryStatus(inventory, required, rows, at) {
+  const { currentCredentialInventory, inventoryHasCredential } = await import("../src/lib/routing/protectedGatewayStore.js");
+  const current = required ? currentCredentialInventory(inventory, required, at) : null;
+  return { current: Boolean(current), problem: !current ? "conventional inventory unavailable"
+    : inventoryHasCredential(current, rows) ? "conventional_credential_conflict" : null };
+}
+const bodyLimitProblem = async settings => (await import("../src/lib/routing/operationalGateway.js")).validBodyLimit(settings.bodyBytes)
+  ? null : "lane_body_limit_invalid";
 
 export async function createOpenAiLane({ root, inventoryFile, admissionFile, settings }) {
   const { createRetryingLane } = await import("../src/lib/routing/operationalGateway.js");
@@ -73,15 +81,23 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
     const receipt = all("SELECT value FROM kv WHERE scope='quotaGuardAdmission' AND json_extract(value,'$.sealedAt')<=? AND key LIKE ?",
       at, `%,${today}]`).map(row => JSON.parse(row.value))[0];
     const unresolved = all("SELECT COUNT(*) AS count FROM quotaEnforcementDecisions WHERE state='dispatch_possible'")[0].count;
-    const inventoryCurrent = currentInventory(inventory, at);
+    const fleet = JSON.parse(all("SELECT value FROM kv WHERE scope='quotaGuardPilot' AND key='routerFleet'")[0]?.value ?? "null");
+    const observed = await inventoryStatus(inventory, fleet?.credentialInventory, all("SELECT data FROM providerConnections"), at);
+    const issued = all("SELECT json_extract(value,'$.expiresAt') AS expiresAt FROM kv WHERE scope='quotaGuardOpenAiIssuance'");
+    const credentialProblem = !issued.length ? "credential evidence missing"
+      : issued.some(row => row.expiresAt !== null && row.expiresAt <= at) ? "credential_expired" : null;
+    const bodyProblem = await bodyLimitProblem(settings);
     const prior = receipt?.priorUsage;
     return { ...output,
-      admission: unresolved ? "closed: unresolved submission" : state?.reason ? "closed: " + state.reason : !window ? "closed: not started"
+      admission: unresolved ? "closed: unresolved submission" : state?.reason ? "closed: " + state.reason
+        : bodyProblem || credentialProblem ? "closed: " + (bodyProblem ?? credentialProblem) : !window ? "closed: not started"
+        : observed.problem === "conventional_credential_conflict" ? "closed: " + observed.problem
         : at < window.start ? "closed until " + new Date(window.start).toISOString()
-        : !inventoryCurrent ? "closed: conventional inventory unavailable"
+        : observed.problem ? "closed: " + observed.problem
+        : !receipt ? "closed: admission evidence missing"
         : prior && at - prior.observedAt > 30 * 60_000 ? "closed: prior usage expired"
         : at < window.end - DRAIN_MARGIN_MS ? "open" : "closed until " + new Date(window.end).toISOString(),
-      conventionalInventory: inventoryCurrent
+      conventionalInventory: observed.current
         ? `current, ${inventory.stores} store(s)` : "unavailable",
       localCapTokens: String(settings.localCap), safetyMargin: settings.safetyMargin,
       today: { reportedBeforeAdmissionTokens: receipt?.priorUsage ? String(BigInt(receipt.priorUsage.externalTokens) + BigInt(receipt.priorUsage.credentialTokens)) : null, measuredTokens: sum("measured", row => row.measured),
@@ -109,7 +125,7 @@ export async function createOpenAiCreditsLane({ root, personalRoot, inventoryFil
         const listener = JSON.parse(db.get("SELECT value FROM kv WHERE scope='budgetExecutionPilot' AND key='listener'")?.value ?? "null");
         const policy = JSON.parse(db.get("SELECT configuration FROM budgetPolicies ORDER BY sequence DESC LIMIT 1")?.configuration ?? "null");
         if (!listener?.credits || "openai-credits/" + listener.model !== settings.model || policy?.scopeId !== listener.credits.scopeId ||
-            listener.profile.maxCompletionTokens !== settings.maxCompletionTokens ||
+            listener.profile.maxCompletionTokens !== settings.maxCompletionTokens || listener.maxBodyBytes !== settings.bodyBytes ||
             policy.dailyLimit !== settings.dailyNanoUsd || policy.monthlyLimit !== settings.monthlyNanoUsd) {
           throw new Error("settings_do_not_match_provisioning");
         }
@@ -157,18 +173,19 @@ export async function readOpenAiCreditsStatus({ root, inventoryFile, admissionFi
   const reader = new DatabaseSync(file, { readOnly: true });
   const db = { get: (sql, values = []) => reader.prepare(sql).get(...values), all: (sql, values = []) => reader.prepare(sql).all(...values) };
   try {
-    const { connectionIds: [connectionId], credits: { scopeId } } = JSON.parse(
+    const { connectionIds: [connectionId], credits: { scopeId }, credentialInventory } = JSON.parse(
       db.get("SELECT value FROM kv WHERE scope='budgetExecutionPilot' AND key='listener'").value);
     const approval = readCreditAuthorization(db, connectionId);
     const { count: unresolved } = db.get("SELECT COUNT(*) AS count FROM budgetCommitments WHERE state='dispatch_possible'");
-    const refusal = creditRefusal(db, { connectionId, scopeId, at });
+    const refusal = await bodyLimitProblem(settings) ?? creditRefusal(db, { connectionId, scopeId, at });
+    const { problem } = await inventoryStatus(inventory, credentialInventory, db.all("SELECT data FROM providerConnections"), at);
     const day = new Date(at).toISOString().slice(0, 10);
     const total = rows => usd(rows.reduce((sum, row) => sum + BigInt(row.amount), 0n));
     const calculated = (column, value) => total(db.all(
       `SELECT measured AS amount FROM budgetCommitments WHERE state='measured' AND ${column}=?`, [value]));
     return { ...output,
       admission: unresolved ? "closed: unresolved submission" : !state ? "closed: not started" : state.reason ? "closed: " + state.reason
-        : refusal ? "closed: " + refusal : !currentInventory(inventory, at) ? "closed: conventional inventory unavailable" : "open",
+        : refusal ?? problem ? "closed: " + (refusal ?? problem) : "open",
       limitsUsd: { daily: usd(settings.dailyNanoUsd), monthly: usd(settings.monthlyNanoUsd) },
       calculatedUsd: { today: calculated("day", day), month: calculated("period", day.slice(0, 7)) },
       unresolvedReservedUsd: total(db.all("SELECT reserved AS amount FROM budgetCommitments WHERE state='dispatch_possible'")),

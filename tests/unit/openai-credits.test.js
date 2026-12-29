@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -26,7 +26,7 @@ vi.setConfig({ testTimeout: 30_000 });
 const DAY = 86_400_000, MINUTE = 60_000, START = Date.UTC(2027, 0, 14, 12), today = START - START % DAY;
 const model = "gpt-5.6-luna", store = "a".repeat(64), scopeId = "openai-credits";
 const localKey = "pr-protected-" + randomBytes(32).toString("hex");
-const settings = { model: "openai-credits/" + model, dailyNanoUsd: "100000000", monthlyNanoUsd: "1000000000" };
+const settings = { model: "openai-credits/" + model, bodyBytes: 65536, dailyNanoUsd: "100000000", monthlyNanoUsd: "1000000000" };
 let peer, calls, bodies, respond, directory, db, gateway, clock, fingerprints;
 
 const ok = res => {
@@ -52,8 +52,7 @@ beforeAll(async () => {
 afterAll(() => { peer.closeAllConnections(); return new Promise(done => peer.close(done)); });
 
 const root = () => join(directory, "store");
-function provision(authorization = approval()) {
-  const input = { model, localApiKey: localKey, provider: "openai", strategy: "priority_order", allowColdStart: true,
+const provisioningInput = authorization => ({ model, localApiKey: localKey, provider: "openai", strategy: "priority_order", allowColdStart: true,
     policy: { scopeId, mode: "fixed_daily", revision: "credits-1", currency: "USD", monthlyLimit: settings.monthlyNanoUsd,
       dailyLimit: settings.dailyNanoUsd, timeZone: "UTC", eligibleWeekdays: [0, 1, 2, 3, 4, 5, 6], zeroAdditionalChargesRequired: false },
     tariff: { revision: "credits-1", currency: "USD", priceKind: "standard",
@@ -62,9 +61,10 @@ function provision(authorization = approval()) {
       profile: { conversation: true, reasoningEffort: "low", inputPaddingPercent: 150, maxBodyBytes: 65536, maxCompletionTokens: 1024 } }],
     credits: { authorization, credentialInventory: { storeDigests: [store] },
       identity: { method: "openai-project-service-account-issuance-v1", organizationId: "org_second", projectId: "proj_second",
-        apiKeyId: "key_second", serviceAccountId: "svc_second", model, credentialExpiresAt: null, checkedAt: START } } };
+        apiKeyId: "key_second", serviceAccountId: "svc_second", model, credentialExpiresAt: null, checkedAt: START } } });
+function provision(authorization = approval()) {
   execFileSync(process.execPath, ["--import", `data:text/javascript,Date.now=()=>${START}`,
-    resolve("..", "scripts/budget-manager-pilot.mjs"), "init", root()], { input: JSON.stringify(input), stdio: ["pipe", "ignore", "pipe"] });
+    resolve("..", "scripts/budget-manager-pilot.mjs"), "init", root()], { input: JSON.stringify(provisioningInput(authorization)), stdio: ["pipe", "ignore", "pipe"] });
 }
 async function open() {
   db ??= await openQuotaPilotWriter(protectedGatewayFile(root()), { manageSignals: false });
@@ -191,18 +191,32 @@ describe("credits of a second organization", () => {
     provision(approval({ observedBalanceNanoUsd: "2000000", limitNanoUsd: "2000000" }));
     await open();
     expect((await ask()).status).toBe(200); // costs 370,000 nano-USD
-    expect((await ask("x".repeat(2000))).status).not.toBe(200);
+    // Planning still fits. Only the check inside the dispatch transaction sees this reservation.
+    expect(await ask("x".repeat(2000))).toEqual({ status: 403, code: "credit_grant_limit_reached" });
     expect(calls).toBe(1);
     expect(commitments().at(-1).state).not.toBe("dispatch_possible");
     expect((await ask()).status).toBe(200); // the refused reservation was released
   });
 
+  it("names the unresolved submission that wins a concurrent dispatch", async () => {
+    provision();
+    await open();
+    respond = res => setTimeout(() => ok(res), 200);
+    const answers = await Promise.all([ask(), ask()]);
+    expect(answers.map(({ status, code }) => [status, code]).sort()).toEqual([[200, null], [403, "unresolved_submission"]]);
+    expect(calls).toBe(1);
+  });
+
   it("holds the daily limit and does not send across midnight", async () => {
     provision();
     await open();
-    db.run("UPDATE budgetPolicies SET configuration=json_set(configuration,'$.dailyLimit','1000')");
-    expect((await ask()).status).toBe(403);
-    db.run("UPDATE budgetPolicies SET configuration=json_set(configuration,'$.dailyLimit',?)", [settings.dailyNanoUsd]);
+    const limit = amount => {
+      db.run("UPDATE budgetPolicies SET configuration=json_set(configuration,'$.dailyLimit',?)", [amount]);
+      db.run("UPDATE kv SET value=json_set(value,'$.approvedDailyNanoUsd',?) WHERE scope='openAiCreditAuthorizations'", [amount]);
+    };
+    limit("1000");
+    expect(await ask()).toEqual({ status: 403, code: "exceeds_daily_capacity" });
+    limit(settings.dailyNanoUsd);
     clock = today + DAY - MINUTE;
     expect(await ask()).toEqual({ status: 403, code: "credit_day_closing" });
     expect(calls).toBe(0);
@@ -213,7 +227,6 @@ describe("credits of a second organization", () => {
   it("refuses a credential shared with a conventional store or changed after verification", async () => {
     provision();
     await open();
-    const { createHash } = await import("node:crypto");
     fingerprints = [createHash("sha256").update("fixture-second-credential").digest("hex")];
     expect(await ask()).toEqual({ status: 503, code: "protected_inventory_unavailable" });
     fingerprints = [];
@@ -238,14 +251,28 @@ describe("credits of a second organization", () => {
     await open();
     await ask();
     const inventoryFile = join(directory, "inventory.json"), admissionFile = join(directory, "admission.json");
-    writeFileSync(inventoryFile, JSON.stringify({ complete: true, stores: 1, observedAt: clock }));
+    const observe = extra => writeFileSync(inventoryFile, JSON.stringify({ complete: true, stores: 1, observedAt: clock,
+      storeDigests: [store], fingerprints: [], ...extra }));
+    observe();
     writeFileSync(admissionFile, JSON.stringify({ reason: null, admission: null }));
     const read = () => readOpenAiCreditsStatus({ root: root(), inventoryFile, admissionFile, settings }, clock);
     expect(await read()).toMatchObject({ admission: "open", providerBalance: "unknown", providerReportedCharge: "unknown",
       calculatedUsd: { today: "0.00037", month: "0.00037" }, limitsUsd: { daily: "0.1", monthly: "1" }, submissionsToday: 1,
       grant: { source: "declared by the owner", declaredBalanceUsd: "5", limitUsd: "1", usedOrReservedUsd: "0.00037" } });
+    for (const missing of [{ storeDigests: [] }, { fingerprints: undefined }, { complete: false }, { observedAt: clock - MINUTE }]) {
+      observe(missing);
+      expect((await read()).admission).toBe("closed: conventional inventory unavailable");
+    }
+    observe({ fingerprints: [createHash("sha256").update("fixture-second-credential").digest("hex")] });
+    expect((await read()).admission).toBe("closed: conventional_credential_conflict");
+    observe();
+    const expire = at => db.run("UPDATE kv SET value=json_set(value,'$.credentialExpiresAt',?) WHERE scope='openAiCreditResources'", [at]);
+    expire(clock);
+    expect((await read()).admission).toBe("closed: credit_identity_unverified");
+    expire(null);
+    expect((await read()).admission).toBe("open");
     clock += 11 * DAY;
-    writeFileSync(inventoryFile, JSON.stringify({ complete: true, stores: 1, observedAt: clock }));
+    observe();
     expect((await read()).admission).toBe("closed: credit_authorization_expired");
   });
 });
@@ -296,4 +323,93 @@ print(json.dumps([fields(make("promotional", "0,5", "1970-01-21", "monthly")), f
   make("promotional", "5", "1970-01-11", "monthly"), make("promotional", "unknown", "unknown", "monthly"), make("free", "5", "unknown", "monthly")]))`))
       .toEqual([["500000000", 20 * DAY, 20], ["1000000000", null, 41], "ValueError", "ValueError", "ValueError"]);
   });
+});
+
+describe("instance launchers", () => {
+  const launchers = resolve("..", "scripts/hermes-dogfood");
+  let instance;
+  beforeEach(() => { instance = mkdtempSync(join(tmpdir(), "credits-instance-")); mkdirSync(join(instance, "runtime"), { mode: 0o700 }); });
+  afterEach(() => rmSync(instance, { recursive: true, force: true }));
+
+  it("repeats a failed first provisioning and never replaces a published store", () => {
+    const bin = join(instance, "bin"), published = join(instance, "runtime/openai-credits");
+    mkdirSync(bin);
+    const stub = (name, text) => { writeFileSync(join(bin, name), "#!/bin/bash\n" + text); chmodSync(join(bin, name), 0o755); };
+    stub("systemctl", "exit 3\n");
+    // Runs the real initialization outside a container. The first run fails after the ledger exists.
+    stub("docker", `[[ $1 == run ]] || exit 1
+target=\${@: -1}; target=${instance}/runtime\${target#/state}
+"${process.execPath}" --import 'data:text/javascript,Date.now=()=>${START}' ${resolve("..", "scripts/budget-manager-pilot.mjs")} init "$target" || exit 1
+[[ -e ${instance}/failed ]] || { touch ${instance}/failed; exit 1; }
+`);
+    copyFileSync(join(launchers, "manage"), join(instance, "manage"));
+    writeFileSync(join(instance, "runtime/runner-image"), "sha256:" + "a".repeat(64) + "\n");
+    writeFileSync(join(instance, "input.json"), JSON.stringify(provisioningInput(approval())));
+    writeFileSync(join(instance, "provision_credits.py"), `print(open(${JSON.stringify(join(instance, "input.json"))}).read())`);
+    const run = () => spawnSync("bash", [join(instance, "manage"), "provision-openai-credits"],
+      { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: instance }, encoding: "utf8" });
+    expect(run().status).not.toBe(0);
+    expect(readdirSync(join(instance, "runtime"))).toEqual(["runner-image"]);
+    mkdirSync(join(instance, "runtime/.openai-credits.provisioning")); // left by a killed attempt
+    expect(run()).toMatchObject({ status: 0, stdout: expect.stringContaining("lane provisioned") });
+    const ledger = readFileSync(join(published, "db/data.sqlite"));
+    expect(protectedGatewayFile(published)).toBe(join(published, "db/data.sqlite"));
+    expect(run()).toMatchObject({ status: 1, stderr: expect.stringContaining("never overwritten") });
+    expect(readFileSync(join(published, "db/data.sqlite")).equals(ledger)).toBe(true);
+    expect(existsSync(join(instance, "runtime/.openai-credits.provisioning"))).toBe(false);
+  });
+
+  it("refuses a model of another provider before the client starts", () => {
+    const source = join(instance, "hermes"), openRouterModel = "openrouter/nvidia/nemotron-3.5-lightning:free";
+    for (const name of ["agent", "tools"]) mkdirSync(join(source, name), { recursive: true });
+    for (const [name, text] of Object.entries({ "run_agent.py": "AIAgent = None", "agent/__init__.py": "",
+      "agent/chat_completion_helpers.py": "", "agent/message_sanitization.py": "", "agent/turn_recovery.py": "",
+      "agent/turn_truncation.py": "", "tools/__init__.py": "", "tools/registry.py": "registry = None",
+      "tools/toolsets.py": "create_custom_toolset = None" })) writeFileSync(join(source, name), text);
+    symlinkSync(source, join(instance, "hermes-source"));
+    copyFileSync(join(launchers, "chat.py"), join(instance, "chat.py"));
+    // An accepted model reaches the next check, which this output limit fails.
+    const run = (option, models) => {
+      const lane = name => ({ maxCompletionTokens: 0, ...(models[name] === undefined ? {} : { model: models[name] }) });
+      writeFileSync(join(instance, "runtime/settings.json"), JSON.stringify({ ...lane("root"), openai: lane("openai"), openaiCredits: lane("credits") }));
+      return spawnSync("python3", ["-B", join(instance, "chat.py"), ...option, "--check"], { encoding: "utf8" }).stderr.trim();
+    };
+    const refused = "The configured model does not belong to the selected provider. Nothing was sent.", accepted = "Invalid dogfood output limit.";
+    expect(run([], {})).toBe(accepted);
+    expect(run(["--openai"], { openai: `openai/${model}` })).toBe(accepted);
+    expect(run(["--openai-credits"], { credits: `openai-credits/${model}` })).toBe(accepted);
+    for (const wrong of [`openai/${model}`, `openai-credits/${model}`, model]) expect(run([], { root: wrong })).toBe(refused);
+    for (const wrong of [`openai-credits/${model}`, openRouterModel, model, undefined, 7]) expect(run(["--openai"], { openai: wrong })).toBe(refused);
+    for (const wrong of [`openai/${model}`, openRouterModel, "openai-credits/", undefined]) expect(run(["--openai-credits"], { credits: wrong })).toBe(refused);
+  });
+
+  it.each([["missing", undefined], ["text", "65536"], ["negative", -1], ["excessive", 1e9]])(
+    "keeps every request limit when the credits limit is %s", async (_label, bodyBytes) => {
+      const state = join(instance, "runtime");
+      writeFileSync(join(state, "settings.json"), JSON.stringify({ bodyBytes: 24576, maxCompletionTokens: 1024,
+        openaiCredits: { ...settings, bodyBytes } }));
+      const probe = createServer();
+      await new Promise(done => probe.listen(0, "127.0.0.1", done));
+      const { port } = probe.address();
+      await new Promise(done => probe.close(done));
+      const child = spawn(process.execPath, ["--no-warnings", resolve("..", "scripts/hermes-dogfood.mjs"), "serve"],
+        { env: { ...process.env, DOGFOOD_STATE: state, DOGFOOD_DATA: join(state, "protected"), DOGFOOD_PORT: String(port), DOGFOOD_RELAY: "0" },
+          stdio: ["ignore", "pipe", "ignore"] });
+      const exited = new Promise(done => child.once("exit", done));
+      try {
+        await new Promise((done, fail) => { child.stdout.once("data", done); child.once("exit", () => fail(new Error("gateway stopped"))); });
+        const send = async (name, content) => {
+          const response = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: "POST",
+            headers: { "content-type": "application/json" }, body: JSON.stringify({ model: name, messages: [{ role: "user", content }] }) });
+          return [response.status, (await response.json()).error.code];
+        };
+        expect(await send(settings.model, "hello")).toEqual([503, "lane_body_limit_invalid"]);
+        expect(await send(settings.model, "x".repeat(70_000))).toEqual([413, "guard_pilot_body_too_large"]);
+        expect(await send("openrouter/any", "hello")).toEqual([503, "dogfood_provisioning_required"]);
+        expect(await send("openrouter/any", "x".repeat(30_000))).toEqual([413, "guard_pilot_body_too_large"]);
+      } finally {
+        child.kill("SIGTERM");
+        await exited;
+      }
+    });
 });

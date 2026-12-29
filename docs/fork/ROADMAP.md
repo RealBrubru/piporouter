@@ -124,11 +124,12 @@ provisioned. The OpenRouter Hermes instance is the target.
 2. **OpenAI incentive tier confirmed.** The 2026-12-29 15:37 UTC Collector
    snapshot included one request, 702 input and 12 output tokens, scoped to the
    verified project, key and model. OpenAI reported `incentivized-tier`. The
-   Costs bucket was absent, so the reported charge remains unknown.
+   Costs bucket was absent, so the reported charge remains unknown and is followed in
+   issue #36. Issue #34 is complete.
 3. **Credits of the second authorized organization** (issue #35), as an independent
-   financial scope. Implemented and verified in loopback. It waits for review, for the
-   owner's existing key and Admin key of that organization, and for one authorized
-   real request.
+   financial scope. Implemented and verified in loopback. It waits for the merge of
+   PR #40, for the original issuance of an existing project key and an Admin key of that
+   organization, and for one authorized real request.
 
 ### Unified gateway backlog
 

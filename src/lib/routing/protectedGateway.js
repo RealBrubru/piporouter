@@ -10,7 +10,7 @@ import { createSmartRouterExecution } from "./smartRouterExecution.js";
 import { createMultiProviderRouting } from "./multiProviderRouting.js";
 import { createUnifiedResourceRouting } from "./unifiedResourceRouting.js";
 import { isProtectedGatewayChat, protectedGatewayError, validProtectedGatewayKey } from "./protectedGatewayKey.js";
-import { gatewayCredentialSet, gatewayCredentialValues } from "./protectedGatewayStore.js";
+import { currentCredentialInventory, gatewayCredentialSet, gatewayCredentialValues, inventoryHasCredential } from "./protectedGatewayStore.js";
 
 const DAY = 86_400_000;
 
@@ -78,14 +78,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   const currentFingerprints = () => {
     let inventory;
     try { inventory = readInventory(); } catch { return null; }
-    const { observedAt, fingerprints } = inventory ?? {};
-    if (!Number.isSafeInteger(observedAt) || observedAt > now() || now() >= observedAt + 60_000 ||
-        !Array.isArray(fingerprints) || !fingerprints.every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)) ||
-        (required && (inventory.complete !== true || !Array.isArray(inventory.storeDigests) || !required.storeDigests?.length ||
-          !required.storeDigests.every(store => inventory.storeDigests.includes(store))))) {
-      return null;
-    }
-    return { observedAt, hashes: new Set(fingerprints), snapshot: inventory };
+    return currentCredentialInventory(inventory, required, now());
   };
   const initial = fingerprintCheck ? currentFingerprints() : null;
   if (fingerprintCheck && !initial) {
@@ -96,10 +89,10 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   let staged = false, sameDayRefused = null;
   const windowOpen = () => !staged || Boolean(window) && (now() >= window.start && now() < window.end - drainMarginMs);
   const credentialsAreExclusive = inventory => {
-    const conventional = fingerprintCheck ? null : gatewayCredentialSet(conventionalDb.all("SELECT data FROM providerConnections"));
     const protectedRows = db.all("SELECT data FROM providerConnections");
-    return protectedRows.every(row => !gatewayCredentialValues(JSON.parse(row.data)).some(value => inventory
-      ? inventory.hashes.has(createHash("sha256").update(value.trim()).digest("hex")) : conventional.has(value)));
+    if (fingerprintCheck) return !inventoryHasCredential(inventory, protectedRows);
+    const conventional = gatewayCredentialSet(conventionalDb.all("SELECT data FROM providerConnections"));
+    return protectedRows.every(row => !gatewayCredentialValues(JSON.parse(row.data)).some(value => conventional.has(value)));
   };
   const allowed = () => {
     if (closing) return false;
@@ -126,7 +119,8 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
       verify: verifyGeminiProject, live: loopbackOrigin === undefined }) : undefined;
   const executor = multiProvider ? createMultiProviderRouting({ ...options, config, proofKey: budgetProofKey,
     verifyGeminiProject, loopbackOrigins, trialProvider, trialDiagnostic }) : budgetMode ? createBudgetManagerExecution({ ...options, model: config.model, proofKey: budgetProofKey,
-    connectionIds: config.connectionIds, providerAdapter, textProfile: config.profile, resumeAfterIdle: config.resumeAfterIdle === true }) : mode === "unified"
+    connectionIds: config.connectionIds, providerAdapter, textProfile: config.profile,
+    ...(credits ? { submissionRefusal: () => budgetHasUnsettled() ? "unresolved_submission" : creditsRefused() } : {}), resumeAfterIdle: config.resumeAfterIdle === true }) : mode === "unified"
     ? createUnifiedResourceRouting({ ...options, model: config.profile.model, profile: config.profile, budgetProofKey, resealBeforeWindow: true,
       guardConnectionIds: config.connectionIds, budgetConnectionIds: config.budgetConnectionIds, allowBudgetTransition: config.allowBudgetTransition })
     : createSmartRouterExecution({ ...options, model: config.profile.model, profile: config.profile,

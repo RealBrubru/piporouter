@@ -263,6 +263,24 @@ expire at the end of the subscription's billing cycle, not of the calendar month
 
 ### Provision
 
+Have ready, all from the second organization: the issuance file, the organization and
+project IDs, an Admin key, and the reference, balance and dates shown in Billing. From
+the instance directory, with REPO as the reviewed checkout:
+
+```bash
+./manage stop
+REPO/scripts/hermes-dogfood/update --root "$PWD"
+systemctl --user daemon-reload
+./manage provision-openai-credits
+./manage start
+./manage status
+```
+
+All three routes are unavailable between `stop` and `start`. If provisioning stops
+before it finishes, run the same command again: a store is published only when
+complete, and an existing store is never replaced. The other two routes can be
+started without it.
+
 Reuse the original private, mode-0600 service-account issuance response and an
 Admin key of the same organization that can read project API keys
 (`api.management.read`). A masked listing or pasted key alone cannot open the
@@ -277,6 +295,9 @@ appear in any conventional store listed in `openai.conventionalStores`.
    private issuance file path. The Admin key is entered without echo and is
    never stored.
 3. `./manage start`, then `./manage status`. `openaiCredits.admission` must be `open`.
+   It names the reason when the lane is closed, such as a credential conflict, missing
+   evidence or an expired credential. The first `./chat --openai-credits` turn is a
+   real, possibly charged request.
 
 ### A new grant
 

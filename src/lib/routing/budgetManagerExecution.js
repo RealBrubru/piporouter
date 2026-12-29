@@ -11,6 +11,7 @@ import { planSmartRoute } from "./smartRouter.js";
 import { readSmartRouterPreferences, validId } from "./smartRouterPreferences.js";
 import { createSmartRouterSnapshotAdapter } from "./smartRouterSnapshot.js";
 
+const CAPACITY_REASONS = new Set(["daily_limit_reached", "monthly_limit_reached", "exceeds_daily_capacity", "exceeds_monthly_capacity"]);
 const refuse = (status, code) => Response.json({ error: { code } }, { status });
 
 /** Native Budget engine inside an already claimed isolated owner. */
@@ -47,7 +48,7 @@ export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, i
 
 /** Isolated USD Budget Manager. Both quota routing and alternate sends are outside this listener. */
 export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, connectionIds, model, now = Date.now,
-  timeoutMs, loopbackOrigin, isGatewayCurrent = () => true, providerAdapter, textProfile, resumeAfterIdle = false }) {
+  timeoutMs, loopbackOrigin, isGatewayCurrent = () => true, submissionRefusal, providerAdapter, textProfile, resumeAfterIdle = false }) {
   const ids = new Set(connectionIds);
   if (resumeAfterIdle && (ids.size !== 1 || providerAdapter)) throw new TypeError("Resuming after idle requires one isolated connection");
   if (!expectedKeyId || !ids.size || ids.size > 8 || ids.size !== connectionIds.length ||
@@ -114,13 +115,17 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
           "daily_submission_limit_reached"].find(allBlockedBy);
         if (reason) return refusePlanning(reason === "openrouter_rate_limited" || reason === "daily_submission_limit_reached" ? 429 : 403, reason);
       }
-      return refusePlanning(403, plan.state);
+      const issue = submissionRefusal && result.diagnostics?.find(diagnostic => diagnostic.connectionId === connectionIds[0])?.issue;
+      return refusePlanning(403, CAPACITY_REASONS.has(issue) ? issue : plan.state);
     }
     const id = plan.order[0];
     const selection = result.budgetSelections.get(id);
     if (!selection || result.snapshot.request.model !== (providerAdapter?.id ?? "openai") + "/" + model) return refuse(403, "budget_manager_selection_required");
     return engine.handle(id, request, body => {
       try {
+        // A code explains the refusal. Only true lets the submission proceed.
+        const refusal = submissionRefusal?.();
+        if (refusal) return refusal;
         const current = readSmartRouterPreferences(db);
         return !closing && isGatewayCurrent() && engine.isCurrent() && inventory() &&
           current.revision === preferences.revision && selection.isCurrent(body);

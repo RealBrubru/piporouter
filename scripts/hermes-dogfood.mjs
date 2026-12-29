@@ -150,11 +150,12 @@ async function main() {
       console.warn("Dogfood protected ingress is closed. Check the private store or recover it offline.");
     }
   }
-  const { createOperationalGateway } = await import("../src/lib/routing/operationalGateway.js");
+  const { createOperationalGateway, misconfiguredLane, validBodyLimit } = await import("../src/lib/routing/operationalGateway.js");
   const lanes = { openrouter: { maxBodyBytes: settings.bodyBytes,
     handle: request => gateway ? gateway.handle(request) : reply(503,ready) } };
   let openAiLane;
-  if (openai) {
+  if (openai && !validBodyLimit(openai.bodyBytes)) lanes.openai = misconfiguredLane();
+  else if (openai) {
     // Without a provisioned store the lane only answers with its own refusal.
     const provisioned = existsSync(join(openAiFiles.root, "db/data.sqlite"));
     const { createOpenAiLane } = await import("./hermes-dogfood-openai.mjs");
@@ -162,7 +163,8 @@ async function main() {
     lanes.openai = openAiLane ?? { maxBodyBytes: openai.bodyBytes, handle: () => reply(503,"openai_daily_provisioning_required") };
   }
   let creditsLane;
-  if (openaiCredits) {
+  if (openaiCredits && !validBodyLimit(openaiCredits.bodyBytes)) lanes["openai-credits"] = misconfiguredLane({ forwardAs: "openai" });
+  else if (openaiCredits) {
     const provisioned = existsSync(join(creditFiles.root, "db/data.sqlite"));
     const { createOpenAiCreditsLane } = await import("./hermes-dogfood-openai.mjs");
     creditsLane = provisioned ? await createOpenAiCreditsLane({ ...creditFiles, personalRoot: openAiFiles.root, settings: openaiCredits }) : null;

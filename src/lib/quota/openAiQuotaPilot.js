@@ -172,11 +172,19 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       }
       // Nothing can substitute a different request after this point. The
       // callback preparing the dispatcher receives none of the outbound data.
+      let selectionRefusal = null;
+      const isSelectionCurrent = () => {
+        const selected = revalidateSelection ? revalidateSelection(submission.body) : true;
+        selectionRefusal = typeof selected === "string" ? selected : null;
+        return selected === true;
+      };
+      // Keeps the owner's reason from the same transaction that refused the submission.
+      const refusalCode = reason => reason === "submission_changed" && selectionRefusal ? selectionRefusal : reason ?? "quota_only_denied";
       const isSubmissionCurrent = () => sameConnection(connection, readConnection()) && !isShadowed() &&
-        now() < (proof.validUntil ?? Infinity) && (!revalidateSelection || revalidateSelection(submission.body) === true) &&
+        now() < (proof.validUntil ?? Infinity) && isSelectionCurrent() &&
         (!requestContext || !db.get("SELECT 1 FROM inferenceAttempts WHERE requestId=? AND dispatchAt IS NOT NULL LIMIT 1",
           [requestContext.requestId]));
-      if (revalidateSelection && !isSubmissionCurrent()) return failure(403, "quota_only_selection_changed");
+      if (revalidateSelection && !isSubmissionCurrent()) return failure(403, selectionRefusal ?? "quota_only_selection_changed");
       enforcement = isBudget ? budgetAccounting({ proof, isSubmissionCurrent, registry }) : createQuotaEnforcementRepository(db, {
         now, mode, readGuardInputs, coverageOwnerId: coverageEpochId ? instanceId : undefined, isSubmissionCurrent,
       });
@@ -197,7 +205,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
         [quantityField]: proof[quantityField] }));
       if (decision.state !== "reserved" || decision.replay) {
         closeWithoutSend("invalid_request");
-        return failure(isBudget && decision.reason === "daily_submission_limit_reached" ? 429 : 403, isBudget ? decision.reason ?? "quota_only_denied" : "quota_only_denied");
+        return failure(isBudget && decision.reason === "daily_submission_limit_reached" ? 429 : 403, isBudget ? refusalCode(decision.reason) : "quota_only_denied");
       }
       stage = "reserved";
       const credentialVersionId = proof.binding?.credentialVersionId;
@@ -217,7 +225,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       const permit = persist(() => enforcement.arm({ attemptId, eventId: randomUUID(), credentialVersionId }));
       if (!permit.dispatch) {
         closeWithoutSend("invalid_request");
-        return failure(isBudget && permit.reason === "daily_submission_limit_reached" ? 429 : 403, isBudget ? permit.reason ?? "quota_only_denied" : "quota_only_denied");
+        return failure(isBudget && permit.reason === "daily_submission_limit_reached" ? 429 : 403, isBudget ? refusalCode(permit.reason) : "quota_only_denied");
       }
 
       // arm() increments the same Registry attempt. Never yield or retry

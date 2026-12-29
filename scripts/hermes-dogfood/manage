@@ -26,6 +26,19 @@ assert_stopped() {
     exit 1
   fi
 }
+# Builds a store aside and publishes it only when complete, so a failed attempt can simply be repeated.
+# An unpublished store never served a request. A published one is never touched. Needs owner.lock.
+initialize_store() {
+  local store=$1 script=$2; shift 2
+  staging=$root/runtime/.$store.provisioning
+  rm -rf -- "$staging"
+  trap 'rm -rf -- "$staging"' EXIT
+  docker run -i "${containers[@]}" --network none "$image" \
+    --no-warnings "/code/scripts/$script" init "/state/.$store.provisioning" "$@"
+  test -f "$staging/db/data.sqlite"
+  test ! -e "runtime/$store"
+  mv -T -- "$staging" "runtime/$store"
+}
 case ${1:-status} in
   serve)
     exec flock -n "$root/owner.lock" python3 -B relay.py --dogfood "$port" -- docker run "${containers[@]}" \
@@ -60,8 +73,7 @@ case ${1:-status} in
     assert_stopped
     test ! -e runtime/openai || { echo "An OpenAI store already exists. It is never overwritten." >&2; exit 1; }
     input=$(python3 -B provision-openai.py)
-    printf '%s' "$input" | docker run -i "${containers[@]}" --network none "$image" \
-      --no-warnings /code/scripts/quota-guard-pilot.mjs init /state/openai --smart-router-multi
+    initialize_store openai quota-guard-pilot.mjs --smart-router-multi <<< "$input"
     unset input
     echo "OpenAI lane provisioned. Start the service, then run ./manage status."
     ;;
@@ -71,8 +83,7 @@ case ${1:-status} in
     assert_stopped
     test ! -e runtime/openai-credits || { echo "A credits store already exists. It is never overwritten." >&2; exit 1; }
     input=$(python3 -B provision_credits.py)
-    printf '%s' "$input" | docker run -i "${containers[@]}" --network none "$image" \
-      --no-warnings /code/scripts/budget-manager-pilot.mjs init /state/openai-credits
+    initialize_store openai-credits budget-manager-pilot.mjs <<< "$input"
     unset input
     echo "OpenAI credits lane provisioned. Start the service, then run ./manage status."
     ;;
