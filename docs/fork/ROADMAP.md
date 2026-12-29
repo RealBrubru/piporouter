@@ -104,6 +104,25 @@ Remaining multi-provider pilot work:
 - Complete OpenRouter trial B live homologation under an explicitly authorized policy.
 - Renew the Gemini verifier automatically through a verified workload identity.
 
+### Next functional priorities after OpenAI Daily Use v1
+
+The `piporouter-openai` instance and its Hermes profile are transitional. They
+exist to run the first real homologation and to start protected OpenAI use. A
+separate Hermes environment per provider is not the target.
+
+1. **One operational gateway for OpenAI and OpenRouter.** Start after the real
+   OpenAI homologation. Reuse the existing routing owners
+   ([Protected Gateway](PROTECTED-GATEWAY.md),
+   [Unified Resource Routing](UNIFIED-RESOURCE-ROUTING.md),
+   [Multi-Provider Routing](MULTI-PROVIDER-ROUTING.md)) and keep each provider's
+   own controls, ledger and financial scope: the OpenAI token Quota Guard with
+   its unresolved-submission block, and the OpenRouter zero-price evidence and
+   daily submission limit. The migration must carry the OpenAI commitments and
+   window consumption; a new store cannot reopen that scope. Then retire the
+   transitional instance.
+2. **Credits of the second authorized organization**, as an independent
+   financial scope.
+
 ### OpenAI daily use backlog
 
 - Validate personal organization eligibility, the returned model, incentive tier and reported costs in a controlled live run.
@@ -114,6 +133,7 @@ Remaining multi-provider pilot work:
 - Admissão no mesmo dia após reinício, sem perder a continuidade da cobertura.
 - Ferramentas, streaming e saídas maiores, após confirmar o tratamento de chamadas de função no programa de franquia.
 - Exibir a instância no Dashboard.
+- Host inventory access: stores owned by another user need a read-only ACL, and a WAL store whose owner stopped cleanly cannot be read, which closes admission. Replace with an inventory that does not depend on file permissions.
 
 Os três primeiros incrementos preservam o roteamento atual. A etapa 7.1.1 encerra o aceite da coleta passiva. A renovação UTC foi homologada retrospectivamente. Defasagem, classificação incompleta de modelos e observação direta dos estados transitórios da virada seguem abertas. [Homologação real e limitações](QUOTA-COLLECTOR.md#homologação-real-na-imagem-arm64) · [Experimento administrativo anterior](RUNBOOK.md#experimento-com-a-openai-admin-usage-api)
 
@@ -125,6 +145,7 @@ Plan the Developer Preview after the initial Smart Router and Cost & Savings Das
 
 - **Catalog and pricing.** Dynamic Model Discovery, Dynamic Pricing Discovery, Dynamic Free Model Discovery, and Dynamic Discount Discovery. Keep discovered models separate from account-specific quota eligibility.
 - **Pricing UI e precisão monetária.** Oferecer edição manual com fonte, vigência e precisão adaptativa. Em Pricing Settings, investigar modal transparente, ausência de acesso pela navegação normal, lista restrita a GH e TOKENROUTER e texto da fórmula desatualizado. Verificar com fixtures a diferença entre a API de listagem e a resolução de preços por modelo. [Página](../../src/app/dashboard/settings/pricing/page.js) · [Repositório de preços](../../src/lib/db/repos/pricingRepo.js)
+- **OpenAI incentive eligibility per model.** Verify experimentally which models are actually charged as complimentary: one explicitly approved, capped request per model, then compare the incentive tier and the reported costs for that project. Record model, group, date and evidence, and expire it. Nominal group membership and the sharing setting are not proof of zero charge.
 - **Free Tier Verification.** Record account and model eligibility evidence separately from nominal quota configuration and final billing. Keep any experimental inference opt-in. [Proposed procedure](DECISIONS.md#verificação-experimental-de-elegibilidade)
 - **Resource Economics evidence.** Investigate account-specific plan terms, promotional and purchased credits, overage terms and independently verified exclusion of additional charges. Make verified economic identity independent of Quota Guard mode while preserving temporal credential scope. Track revocation and expiry of binding evidence. Keep evidence scoped to the effective credential and model, and recover historical tariff and financial attribution separately from reference pricing.
 - **Provider Branding.** Distinguish the provider brand from administrator-defined connection names. Track logo provenance and usage permissions.
