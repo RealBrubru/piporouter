@@ -26,6 +26,11 @@ backup=$(mktemp -d "$root/backups/update.XXXXXXXX")
 # A complete copy for rollback before any new submission. The live ledger stays in place.
 cp -a "$root/runtime" "$root/manage" "$root/chat" "$root/chat.py" "$root/provision.py" "$backup/"
 cp -a "$unit" "$backup/gateway.service"
+# Files written by openai-lane. The first update of an instance has none of them.
+assets=(relay.py inventory.py provision-openai.py home/profiles/piporouter-openai/{config.yaml,.env,.no-bundled-skills})
+for asset in "${assets[@]}"; do
+  if [[ -f $root/$asset ]]; then install -D -m 600 "$root/$asset" "$backup/assets/$asset"; fi
+done
 rollback() {
   # The service is stopped and no new dispatch can have happened under this lock.
   # Restore code and settings only. The runtime databases stay in place.
@@ -34,6 +39,10 @@ rollback() {
     mv "$backup/source" "$root/source"
     cp -a "$backup/manage" "$backup/chat" "$backup/chat.py" "$backup/provision.py" "$root/"
     cp -a "$backup/gateway.service" "$unit"
+    for asset in "${assets[@]}"; do
+      if [[ -f $backup/assets/$asset ]]; then install -m 600 "$backup/assets/$asset" "$root/$asset"
+      else rm -f -- "$root/$asset"; fi
+    done
     cp -a "$backup/runtime/settings.json" "$root/runtime/settings.json"
     if [[ -f $backup/runtime/source-checkpoint ]]; then
       cp -a "$backup/runtime/source-checkpoint" "$root/runtime/source-checkpoint"

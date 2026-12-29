@@ -99,6 +99,7 @@ describe("admission during the running UTC day", () => {
     ["older than 30 minutes", () => reported(0, 31 * MINUTE)],
     ["from another organization", () => reported(0).map(item => ({ ...item, organizationDigest: digest("org_other") }))],
     ["from yesterday", () => reported(0).map(item => ({ ...item, observedAt: today - 1 }))],
+    ["contradicted by a third report of the same instant", () => [...reported(100), ...reported(100), ...reported(50_000)]],
     ["not a count", () => reported(0).map(item => ({ ...item, counts: { [own]: null } }))],
   ])("does not assume zero when the reported usage is %s", async (_label, evidence) => {
     usage = evidence;
@@ -273,6 +274,7 @@ describe("one ingress for both providers", () => {
     expect(await (await retrying.handle(request({}))).text()).toBe("ok");
     expect(states).toEqual([{ reason: "conventional_inventory_unavailable", admission: null }, { reason: null, admission: { start: 1 } }]);
     await retrying.close();
+    expect(states.at(-1)).toEqual({ reason: "stopped", admission: null });
     expect(instance.close).toHaveBeenCalledOnce();
     expect((await retrying.handle(request({}))).status).toBe(503);
   });

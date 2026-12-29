@@ -28,7 +28,9 @@ async function main() {
   const command = process.argv[2] ?? "serve";
   if (command === "status") {
     const { readOpenAiStatus } = await import("./hermes-dogfood-openai.mjs");
-    const openAiStatus = openai ? { openai: await readOpenAiStatus({ ...openAiFiles, settings: openai }) } : {};
+    // An unreadable OpenAI store must not hide the OpenRouter diagnostics.
+    const openAiStatus = openai ? { openai: await readOpenAiStatus({ ...openAiFiles, settings: openai })
+      .catch(() => ({ model: openai.model, admission: "closed: status unavailable" })) } : {};
     if (!existsSync(file)) {
       console.log(JSON.stringify({ state:"provisioning_required", model, endpoint, ...openRouterSettings, ...openAiStatus }));
       return;

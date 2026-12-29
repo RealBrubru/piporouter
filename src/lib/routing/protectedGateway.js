@@ -149,8 +149,9 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
           return { externalTokens: String(external), credentialTokens: counts[key] ?? "0", previousTokens, observedAt };
         }).filter(item => validPriorUsage(item, { start, end: start + DAY }, at))
         .sort((a, b) => b.observedAt - a.observedAt) ?? [];
-      const [latest, other] = candidates;
-      if (latest?.observedAt === other?.observedAt && JSON.stringify(latest) !== JSON.stringify(other)) return null;
+      const [latest] = candidates;
+      // Reports of the same instant must all agree.
+      if (candidates.some(item => item.observedAt === latest.observedAt && JSON.stringify(item) !== JSON.stringify(latest))) return null;
       return latest ?? null;
     } catch { return null; }
   };

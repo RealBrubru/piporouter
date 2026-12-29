@@ -49,8 +49,12 @@ export function createRetryingLane({ open, closedCode, onChange = () => {}, inte
       stopped = true;
       clearInterval(timer);
       await working;
-      await gateway?.close();
-      gateway = undefined;
+      const current = gateway;
+      try { await current?.close(); }
+      finally {
+        gateway = undefined;
+        set("stopped");
+      }
     },
   };
 }
