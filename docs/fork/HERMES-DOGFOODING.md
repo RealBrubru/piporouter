@@ -153,6 +153,90 @@ slot. A refusal before dispatch does not. No automatic text continuations are
 enabled by default. Each enabled continuation has independent admission. An
 incomplete tool call is never automatically resubmitted.
 
+## OpenAI in the same gateway
+
+The instance can also serve one OpenAI model, under
+[OpenAI daily use](OPENAI-DAILY-USE.md) rules, on the same port and with the same
+local key. **Conversations are verified with simulated
+providers only.**
+
+| | OpenRouter | OpenAI |
+| --- | --- | --- |
+| Command | `./chat` | `./chat --openai` |
+| Control | Exact zero price, USD budget, 20 submissions a day | Estimated local token cap |
+| Store | `runtime/protected` | `runtime/openai` |
+| Tools | `local_sum` | None |
+
+The provider is always your choice. A refusal or failure never moves a request to
+the other provider, and conversations are kept apart. A closed OpenAI lane does not
+affect OpenRouter.
+
+**Before using OpenAI:** the cap is an estimate, not the official balance, and OpenAI
+can still charge. The complimentary token program shares your conversations with
+OpenAI. One submission with an unknown outcome closes the OpenAI lane, with no
+recovery in this version.
+
+### Update an existing instance
+
+From a clean checkout of the approved commit:
+
+```sh
+(cd "$ROOT" && ./manage stop)
+scripts/hermes-dogfood/update --root "$ROOT"
+systemctl --user daemon-reload
+```
+
+`update` copies the instance to `backups/update.*`, then replaces code, launchers and
+the unit. The serving container uses Docker `--network none` and a loopback
+relay that forwards only to `openrouter.ai:443` and `api.openai.com:443`. The
+gateway still verifies upstream TLS. The relay does not require new ACLs.
+Without the next step, the instance serves only OpenRouter.
+
+If the updater fails after replacing code, it restores the previous launchers,
+unit, source and settings while stopped. For a rollback after successful startup,
+preserve the live runtime directories. Never replace either SQLite database with
+the update backup once a submission may have passed its barrier. If you cannot
+prove the older version will honor the current dispatch and ledger records, keep
+the affected lane closed.
+
+### Add OpenAI
+
+1. In `openai`, inside `runtime/settings.json`, fill in the lists and review the
+   limits. These values are fixed once provisioned.
+   - `conventionalStores`: every conventional PipoRouter or 9Router database on this
+     host, as a path or, for one owned by a container, as
+     `{"container": "NAME", "path": "/app/data/db/data.sqlite"}`. The second form
+     reads it inside that container every 20 seconds and needs no permission change.
+     A container that stops closes the OpenAI lane.
+   - `previousStores`: the database of every earlier protected store that used this
+     credential. Provisioning refuses if one is in use or has an unresolved
+     submission or lacks a measured ledger entry for a recorded dispatch.
+     Keep every earlier owner of this key stopped during provisioning and use.
+2. With the service stopped, run `./manage provision-openai`. It accepts an existing
+   dedicated service-account key, from its creation response or from an earlier
+   pilot's provisioning document. It asks for the organization's Admin key, uses it
+   for one metadata GET and does not store it.
+3. `./manage start`, then `./manage status`. `openai.admission` must be `open`.
+
+A key that is also in a conventional store is refused.
+
+### Admission and recovery
+
+With `sameDayAdmission`, the lane opens during the current UTC day when the Quota
+Collector of a declared store reported that organization's usage in the last 30
+minutes and the report identifies the project and API key for nonzero rows.
+The local cap counts reported usage from other credentials, measured usage for
+the dedicated key and open reservations. The measured total includes deduplicated
+same-day usage from the closed earlier stores. An unexplained provider total for
+the dedicated key greater than its measured total blocks dispatch. Reopening the same day preserves recorded usage and refreshes the report.
+An expired or unattributable report closes same-day admission. Provider
+collection time is not a completeness watermark and late external usage may
+still be missing. See
+[the contract](PROTECTED-GATEWAY.md#admission-inside-the-current-utc-day).
+
+After an abrupt exit run `./manage recover` and `./manage recover openai` with the
+service stopped. OpenAI then opens at the next UTC day.
+
 ## Administrative view
 
 The optional installer provisions the gateway and CLI. Use
@@ -203,7 +287,7 @@ operation, so confirm the condition with these commands (use your instance name
 and port if you changed them):
 
 ```sh
-curl -s -X POST http://127.0.0.1:24146/v1/chat/completions -d '{}'
+curl -s -X POST -H 'content-type: application/json' http://127.0.0.1:24146/v1/chat/completions -d '{}'
 journalctl --user -u piporouter-hermes-dogfood.service -n 20 --no-pager
 ```
 

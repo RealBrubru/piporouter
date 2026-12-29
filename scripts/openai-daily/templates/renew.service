@@ -1,0 +1,6 @@
+[Unit]
+Description=Seal the next UTC window for @NAME@
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user try-restart @NAME@.service

@@ -18,7 +18,7 @@ The SQLite archive was checksum-verified and restored into a temporary networkle
 
 HTTP success and measured tokens establish the operational outcome. Incentive classification and billing require separate provider records. The local estimate cannot reopen one-shot ingress or guarantee future cost. Functional acceptance is complete for this scope.
 
-Quota Only still has no real dispatch path. Quota Guard real dispatch is limited to this isolated one-shot JSON pilot. The Dashboard configures policy and consent and displays diagnostics. Admission and dispatch belong to the isolated controller. The reconciled source has synthetic validation. This real run validated local-only mode. Protected rotation, automatic renewal, automatic resumption, multiple owners, SSE and other providers remain on the roadmap.
+Quota Only still has no real dispatch path. At the time of this pilot, Quota Guard real dispatch was limited to this isolated one-shot JSON pilot. The later [OpenAI daily use](OPENAI-DAILY-USE.md) profile is verified in loopback only. The Dashboard configures policy and consent and displays diagnostics. Admission and dispatch belong to the isolated controller. The reconciled source has synthetic validation. This real run validated local-only mode. Protected rotation, automatic renewal, automatic resumption, multiple owners, SSE and other providers remain on the roadmap.
 
 ## Later administrative verification
 

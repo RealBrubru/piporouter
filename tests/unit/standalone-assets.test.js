@@ -17,7 +17,7 @@ function createBuildFixture(distDir) {
     mkdirSync(join(projectRoot, folder), { recursive: true });
   }
   writeFileSync(join(projectRoot, "node_modules/uuid/package.json"), '{"name":"uuid"}');
-  for (const script of ["quota-guard-pilot.mjs", "budget-manager-pilot.mjs", "protected-gateway-recovery.mjs"]) {
+  for (const script of ["quota-guard-pilot.mjs", "budget-manager-pilot.mjs", "multi-provider-live-trial.mjs", "protected-gateway-recovery.mjs"]) {
     writeFileSync(join(projectRoot, "scripts", script), "fixture command");
   }
   return projectRoot;
@@ -39,7 +39,7 @@ describe("standalone build assets", () => {
     const projectRoot = createBuildFixture(".next");
     copyStandaloneAssets({ projectRoot, distDir: ".next" });
     const runtime = join(projectRoot, ".next", "standalone");
-    for (const script of ["quota-guard-pilot.mjs", "budget-manager-pilot.mjs", "protected-gateway-recovery.mjs"]) {
+    for (const script of ["quota-guard-pilot.mjs", "budget-manager-pilot.mjs", "multi-provider-live-trial.mjs", "protected-gateway-recovery.mjs"]) {
       expect(readFileSync(join(runtime, "scripts", script), "utf8")).toBe("fixture command");
     }
     expect(readFileSync(join(runtime, "node_modules/uuid/package.json"), "utf8")).toBe('{"name":"uuid"}');

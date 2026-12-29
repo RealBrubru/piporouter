@@ -18,24 +18,26 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
 
   function setGuardPolicy(input) {
     fields(input, [...RESOURCE, "source", "localCap", "zeroAdditionalChargesRequired", "estimator",
-      "nominalLimit", "safetyMargin", "expectedRevision", ...TOLERANCE]);
+      "nominalLimit", "safetyMargin", "expectedRevision", "unresolvedBlocksDispatch", ...TOLERANCE]);
     const ids = RESOURCE.map(key => textId(input[key], ID));
     const { source, zeroAdditionalChargesRequired } = input;
     requireValue(["reconciled", "local_only"].includes(source) && typeof zeroAdditionalChargesRequired === "boolean");
     const localCap = input.localCap ?? null;
     requireValue(source === "local_only" ? typeof localCap === "string" && /^[1-9][0-9]{0,39}$/.test(localCap) : localCap === null);
-    const estimator = input.estimator;
+    const { estimator, unresolvedBlocksDispatch } = input;
+    requireValue(unresolvedBlocksDispatch === undefined || unresolvedBlocksDispatch === true);
     if (estimator !== undefined) {
-      fields(estimator, ["model", "inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens"]);
+      fields(estimator, ["model", "inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens", "conversation", "reasoningEffort"]);
       requireValue(isOpenAiGuardProfile(estimator));
     }
     if (input.nominalLimit !== undefined || input.safetyMargin !== undefined) {
       requireValue(Number.isSafeInteger(input.nominalLimit) && input.nominalLimit > 0 &&
         Number.isFinite(input.safetyMargin) && input.safetyMargin >= 0 && input.safetyMargin < 1);
     }
-    const settings = JSON.stringify({ source, localCap, zeroAdditionalChargesRequired, ...(estimator ? {
+    const settings = JSON.stringify({ source, localCap, zeroAdditionalChargesRequired, unresolvedBlocksDispatch, ...(estimator ? {
       estimator: { model: estimator.model, inputPaddingPercent: estimator.inputPaddingPercent,
-        maxBodyBytes: estimator.maxBodyBytes, maxCompletionTokens: estimator.maxCompletionTokens },
+        maxBodyBytes: estimator.maxBodyBytes, maxCompletionTokens: estimator.maxCompletionTokens,
+        conversation: estimator.conversation, reasoningEffort: estimator.reasoningEffort },
     } : {}),
       ...Object.fromEntries(TOLERANCE.map(key => [key, timestamp(input[key])])) });
     return write(() => {
@@ -113,6 +115,12 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
       return { reason: source.diagnostics?.local?.coverageReason ?? "guard_coverage_unavailable" };
     }
     const evidenceRevision = opaqueId(source.revision);
+    // The dedicated key's provider total can overlap local measurements.
+    // A higher provider total challenges exclusive coverage and cannot be attributed.
+    const prior = source.priorUsage;
+    const measured = (ledger.observed ?? 0n) + BigInt(prior?.previousTokens ?? "0");
+    if (prior && BigInt(prior.credentialTokens) > measured) return { reason: "dedicated_usage_unattributed" };
+    const used = prior ? BigInt(prior.externalTokens) + measured + ledger.pending : ledger.used;
     const settings = JSON.parse(row.settings);
     if (!diagnostic && settings.estimator && submission.model !== settings.estimator.model) {
       return { reason: "guard_estimate_unavailable" };
@@ -138,11 +146,11 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
     });
     if (diagnostic) {
       const available = result.projection?.availableConservative;
-      return { result, capacity: available == null ? null : String(BigInt(available) > ledger.used ? BigInt(available) - ledger.used : 0n) };
+      return { result, capacity: available == null ? null : String(BigInt(available) > used ? BigInt(available) - used : 0n) };
     }
     if (result.status === "paused") return { reason: result.blockers[0] ?? "guard_inputs_unavailable" };
     if (BigInt(result.projection.excessConservative) > 0n ||
-        BigInt(result.projection.availableConservative) < ledger.used + additional) return { reason: "quota_exhausted" };
+        BigInt(result.projection.availableConservative) < used + additional) return { reason: "quota_exhausted" };
     return { policyRevision: row.revision, evidenceRevision, validUntil: Math.min(source.validUntil, window.end) };
   }
 

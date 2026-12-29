@@ -1,0 +1,71 @@
+#!/bin/bash
+# Update a stopped Hermes instance to this commit. The ledgers, keys, conversations and image are not changed.
+# Usage: update --root DIR
+set -euo pipefail
+umask 077
+fail() { echo "$1" >&2; exit 1; }
+[[ $# == 2 && $1 == --root && $2 == /* ]] || fail "Usage: update --root DIR"
+root=$2
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(git -C "$here" rev-parse --show-toplevel)
+[[ -z $(git -C "$repo" status --porcelain --untracked-files=no) ]] || fail "Commit or discard local changes first."
+[[ -d $root/source && -f $root/runtime/settings.json && -f $root/runtime/client.key ]] || fail "$root is not a Hermes instance."
+name=piporouter-hermes-dogfood port=24146
+[[ ! -f $root/runtime/instance ]] || IFS= read -r name < "$root/runtime/instance"
+[[ ! -f $root/runtime/port ]] || IFS= read -r port < "$root/runtime/port"
+unit=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$name.service
+[[ -f $unit ]] || fail "$unit was not found."
+exec 9>"$root/owner.lock"; flock -n 9 || fail "Stop the service first: ./manage stop"
+if systemctl --user is-active --quiet "$name.service" || docker container inspect "$name" >/dev/null 2>&1; then
+  fail "Stop the service first: ./manage stop"
+fi
+
+commit=$(git -C "$repo" rev-parse HEAD)
+install -d -m 700 "$root/backups"
+backup=$(mktemp -d "$root/backups/update.XXXXXXXX")
+# A complete copy for rollback before any new submission. The live ledger stays in place.
+cp -a "$root/runtime" "$root/manage" "$root/chat" "$root/chat.py" "$root/provision.py" "$backup/"
+cp -a "$unit" "$backup/gateway.service"
+# Files written by openai-lane. The first update of an instance has none of them.
+assets=(relay.py inventory.py provision-openai.py home/profiles/piporouter-openai/{config.yaml,.env,.no-bundled-skills})
+for asset in "${assets[@]}"; do
+  if [[ -f $root/$asset ]]; then install -D -m 600 "$root/$asset" "$backup/assets/$asset"; fi
+done
+rollback() {
+  # The service is stopped and no new dispatch can have happened under this lock.
+  # Restore code and settings only. The runtime databases stay in place.
+  if [[ -d $backup/source ]]; then
+    [[ ! -d $root/source ]] || mv "$root/source" "$backup/failed-source"
+    mv "$backup/source" "$root/source"
+    cp -a "$backup/manage" "$backup/chat" "$backup/chat.py" "$backup/provision.py" "$root/"
+    cp -a "$backup/gateway.service" "$unit"
+    for asset in "${assets[@]}"; do
+      if [[ -f $backup/assets/$asset ]]; then install -m 600 "$backup/assets/$asset" "$root/$asset"
+      else rm -f -- "$root/$asset"; fi
+    done
+    cp -a "$backup/runtime/settings.json" "$root/runtime/settings.json"
+    if [[ -f $backup/runtime/source-checkpoint ]]; then
+      cp -a "$backup/runtime/source-checkpoint" "$root/runtime/source-checkpoint"
+    fi
+  fi
+  echo "Update stopped. Inspect the private backup before starting: $backup" >&2
+}
+trap rollback ERR
+mkdir "$root/source.new"
+git -C "$repo" archive "$commit" | tar -x -C "$root/source.new"
+ln -s /app/node_modules "$root/source.new/node_modules"
+mv "$root/source" "$backup/source"
+mv "$root/source.new" "$root/source"
+install -m 700 "$here/manage" "$here/chat" "$root/"
+install -m 600 "$here/chat.py" "$here/provision.py" "$root/"
+"$here/openai-lane" "$root" "$port"
+sed "s|@ROOT@|$root|g" "$here/templates/gateway.service" > "$unit"
+printf 'application=%s\n' "$commit" > "$root/runtime/source-checkpoint"
+"$root/chat" --check
+"$root/chat" --openai --check
+trap - ERR
+cat <<DONE
+Updated $name to ${commit:0:12}. Nothing was started.
+Rollback, only before a new submission: $backup
+Next: systemctl --user daemon-reload && cd $root && ./manage start && ./manage status
+DONE

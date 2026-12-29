@@ -1,0 +1,28 @@
+#!/bin/bash
+# Read-only checks before provisioning. Prints no credential or fingerprint.
+# Copy into the instance root before running. Temporary, until the unified gateway.
+set -euo pipefail
+cd "$(dirname "$0")"
+failed=0
+python3 -IB - <<'PY' || failed=1
+import json, sys
+sys.path.insert(0, ".")
+import inventory
+paths = inventory.store_paths(json.load(open("runtime/settings.json")))
+bad = 0
+for path in paths:
+    try:
+        inventory.read_store(path)
+        print("ok    ", path)
+    except Exception as error:
+        bad += 1
+        print("FAILED", path, getattr(error, "sqlite_errorname", type(error).__name__))
+sys.exit(1 if bad or not paths else 0)
+PY
+./chat --check || failed=1
+for unit in piporouter-openai-daily.service piporouter-openai-daily-renew.timer; do
+  echo "$unit: $(systemctl --user is-active "$unit" || true), $(systemctl --user is-enabled "$unit" || true)"
+done
+[[ -e runtime/protected ]] && echo "Store: already provisioned" || echo "Store: not provisioned"
+if (( failed )); then echo "PREFLIGHT FAILED"; exit 1; fi
+echo "PREFLIGHT OK"

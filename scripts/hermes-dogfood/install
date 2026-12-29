@@ -1,14 +1,14 @@
 #!/bin/bash
-# Create a new private Hermes dogfood deployment. It never updates an existing one,
+# Create a new private Hermes deployment (OpenRouter dogfood or OpenAI daily use). It never updates an existing one,
 # contacts no provider and does not start the service.
 set -euo pipefail
 umask 077
 usage() {
-  echo "Usage: install --root DIR --hermes-source DIR --hermes-python PATH [--name NAME] [--port PORT] [--image sha256:ID]" >&2
+  echo "Usage: install --root DIR --hermes-source DIR --hermes-python PATH [--provider openrouter|openai] [--name NAME] [--port PORT] [--image sha256:ID]" >&2
   exit 2
 }
 fail() { echo "$1" >&2; exit 1; }
-root='' hermes='' python='' image='' name=piporouter-hermes-dogfood port=24146
+root='' hermes='' python='' image='' name='' port='' provider=openrouter
 while (( $# )); do
   (( $# >= 2 )) || usage
   case $1 in
@@ -18,14 +18,22 @@ while (( $# )); do
     --name) name=$2 ;;
     --port) port=$2 ;;
     --image) image=$2 ;;
+    --provider) provider=$2 ;;
     *) usage ;;
   esac
   shift 2
 done
 [[ -n $root && -n $hermes && -n $python ]] || usage
+case $provider in
+  openrouter) : "${name:=piporouter-hermes-dogfood}" "${port:=24146}" ;;
+  openai) : "${name:=piporouter-openai-daily}" "${port:=24150}" ;;
+  *) usage ;;
+esac
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
+files=$here
+[[ $provider == openrouter ]] || files=$repo/scripts/openai-daily
 units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 for tool in docker git jq flock python3 sha256sum tar; do
   command -v "$tool" >/dev/null || fail "Install $tool first."
@@ -55,29 +63,41 @@ profile=$root/home/profiles/piporouter
 mkdir -p "$root/source" "$root/runtime" "$profile/home"
 git -C "$repo" archive "$commit" | tar -x -C "$root/source"
 ln -s /app/node_modules "$root/source/node_modules"
-install -m 700 "$here/manage" "$here/chat" "$root/"
-install -m 600 "$here/chat.py" "$here/provision.py" "$root/"
+install -m 600 "$files/templates/settings.json" "$root/runtime/settings.json"
+# The local key is generated here and never printed.
+python3 -c 'import secrets; print("pr-protected-" + secrets.token_hex(32))' > "$root/runtime/client.key"
+install -m 700 "$files/manage" "$here/chat" "$root/"
+install -m 600 "$here/chat.py" "$files/provision.py" "$root/"
+if [[ $provider == openrouter ]]; then
+  "$here/openai-lane" "$root" "$port"
+else
+  install -m 600 "$files/relay.py" "$files/inventory.py" "$root/"
+fi
 ln -s "$hermes" "$root/hermes-source"
-install -m 600 "$here/templates/settings.json" "$root/runtime/settings.json"
 printf '%s\n' "$python" > "$root/runtime/hermes-python"
 printf '%s\n' "$image" > "$root/runtime/runner-image"
 printf '%s\n' "$name" > "$root/runtime/instance"
 printf '%s\n' "$port" > "$root/runtime/port"
 printf 'application=%s\n' "$commit" > "$root/runtime/source-checkpoint"
-# The local key is generated here and never printed.
-python3 -c 'import secrets; print("pr-protected-" + secrets.token_hex(32))' > "$root/runtime/client.key"
-sed "s|@PORT@|$port|" "$here/templates/profile.yaml" > "$profile/config.yaml"
+sed "s|@PORT@|$port|" "$files/templates/profile.yaml" > "$profile/config.yaml"
 printf 'HERMES_MODEL_API_KEY=%s\n' "$(cat "$root/runtime/client.key")" > "$profile/.env"
 echo "This profile opted out of bundled-skill seeding." > "$profile/.no-bundled-skills"
 "$root/chat" --check || fail "Hermes did not load with this Python. Remove $root and check the Hermes environment."
 mkdir -p "$units"
-sed "s|@ROOT@|$root|g" "$here/templates/gateway.service" > "$units/$name.service"
+sed "s|@ROOT@|$root|g" "$files/templates/gateway.service" > "$units/$name.service"
+renew=''
+if [[ $provider == openai ]]; then
+  [[ ! -e $units/$name-renew.service && ! -e $units/$name-renew.timer ]] || fail "Renewal units for $name already exist."
+  for kind in service timer; do sed "s|@NAME@|$name|g" "$files/templates/renew.$kind" > "$units/$name-renew.$kind"; done
+  renew="
+  systemctl --user enable --now $name-renew.timer"
+fi
 
 cat <<DONE
 Installed $name in $root. Nothing is running and no provider was contacted.
 Next:
   systemctl --user daemon-reload
-  systemctl --user enable $name.service
+  systemctl --user enable $name.service$renew
   loginctl enable-linger "\$USER"
   cd $root && ./manage provision && ./manage start && ./manage status
 DONE

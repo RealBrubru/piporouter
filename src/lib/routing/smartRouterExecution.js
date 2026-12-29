@@ -18,12 +18,15 @@ export function readFallbackPredecessor(db, requestId, connectionId, epochId) {
 }
 
 /** Explicitly constructed by the isolated CLI. Only native Quota Guard can execute here. */
-export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOrder, isGatewayCurrent = () => true, ...guard }) {
+export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOrder, isGatewayCurrent = () => true,
+  resumeAfterIdle = false, ...guard }) {
   if (typeof expectedKeyId !== "string" || !expectedKeyId) throw new TypeError("Pilot key identity is required");
   const fleet = guard.connectionIds != null ? new Set(guard.connectionIds) : null;
   const fixedOrder = priorityOrder == null ? null : [...priorityOrder];
+  if (resumeAfterIdle && fleet?.size !== 1) throw new TypeError("Resuming after idle requires one isolated connection");
   const controller = createGuardAdmissionController({ ...guard, singleSubmission: !fleet });
-  const adapter = createSmartRouterSnapshotAdapter(guard.db, { now: guard.now, guardController: controller });
+  const adapter = createSmartRouterSnapshotAdapter(guard.db, { now: guard.now, guardController: controller,
+    textProfile: guard.profile });
   const now = guard.now ?? Date.now;
 
   async function handle(request) {
@@ -47,6 +50,7 @@ export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOr
         allowMonetarySpend: !fleet || preferences.allowMonetarySpend,
         zeroAdditionalChargesRequired: Boolean(fleet) && preferences.zeroAdditionalChargesRequired,
         allowColdStart: preferences.allowColdStart,
+        allowStaleResume: resumeAfterIdle === true,
       };
       const result = await adapter.read(request.clone(), routing, expectedKeyId);
       if (!result.snapshot) {

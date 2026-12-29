@@ -8,7 +8,7 @@ import { readOpenAiGuardBinding } from "./openAiGuardBinding.js";
 import { createOpenAiGuardNativePilot } from "./openAiGuardNativePilot.js";
 import { QUOTA_GUARD_RISK_VERSION } from "./quotaGuard.js";
 import { GUARD_ADMISSION_KIND, GUARD_NATIVE_EPOCH, GUARD_NATIVE_LIVE_EPOCH, guardAdmissionHasUnresolved, guardCoverageKey,
-  readGuardCoverageInventory, readGuardProtectedCoverage } from "./quotaGuardCoverage.js";
+  readGuardCoverageInventory, readGuardProtectedCoverage, validPriorUsage } from "./quotaGuardCoverage.js";
 
 const DAY = 86_400_000;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -50,7 +50,7 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
     admission = undefined; // close the inlet before awaiting the drain
   }
 
-  function validateCandidate(connectionId, window, epochId, at, organizations) {
+  function validateCandidate(connectionId, window, epochId, at, organizations, sameDay) {
     const identity = readOpenAiGuardBinding(db, { connectionId, model, at, requireIssuance: true });
     if (identity.status !== "confirmed") throw new Error("admission_binding_unverified");
     const scope = { organizationId: identity.binding.organizationId, groupId: identity.groupId, unit: "tokens" };
@@ -75,10 +75,10 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
     if (fleet && !isDirectOpenAiConnection(JSON.parse(db.get("SELECT data FROM providerConnections WHERE id=?", [connectionId])?.data ?? "null"))) {
       throw new Error("admission_inventory_incompatible");
     }
-    if (identity.validUntil !== null && identity.validUntil <= window.start) {
+    if (identity.validUntil !== null && identity.validUntil <= Math.max(window.start, at)) {
       throw new Error("admission_binding_expires_before_window");
     }
-    if (guardAdmissionHasUnresolved(db, { scope, window, at, epochId }) ||
+    if (guardAdmissionHasUnresolved(db, { scope, window, at, epochId, sameDay }) ||
         db.get(`SELECT 1 FROM quotaEnforcementDecisions WHERE organizationId=?
           AND state NOT IN ('released','denied','measured') LIMIT 1`, [scope.organizationId])) {
       throw new Error("admission_previous_commitments_unresolved");
@@ -86,7 +86,8 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
     return { id: connectionId, scope };
   }
 
-  async function stage(windowStart) {
+  /** Seals the next UTC day, or the running one when its reported prior usage is supplied. */
+  async function stage(windowStart, priorUsage) {
     if (closing || switching) throw new Error("admission_transition_in_progress");
     switching = true;
     try {
@@ -96,7 +97,12 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
       retire(retired);
       retired = undefined;
       const at = now();
-      if (!Number.isSafeInteger(windowStart) || windowStart % DAY || at >= windowStart || windowStart - at > DAY) {
+      const sameDay = priorUsage !== undefined;
+      if (sameDay && (windowStart !== Math.floor(at / DAY) * DAY || !resealBeforeWindow ||
+          !validPriorUsage(priorUsage, { start: windowStart, end: windowStart + DAY }, at))) {
+        throw new Error("admission_prior_usage_unavailable");
+      }
+      if (!sameDay && (!Number.isSafeInteger(windowStart) || windowStart % DAY || at >= windowStart || windowStart - at > DAY)) {
         throw new Error("admission_requires_next_utc_window");
       }
       assertQuotaEnforcementStorage(db);
@@ -105,7 +111,7 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
         const window = { start: windowStart, end: windowStart + DAY };
         const epochId = randomUUID();
         const organizations = new Set();
-        const candidates = (fleet ?? [connectionId]).map(id => validateCandidate(id, window, epochId, at, organizations));
+        const candidates = (fleet ?? [connectionId]).map(id => validateCandidate(id, window, epochId, at, organizations, sameDay));
         registry.openEpoch({ id: epochId, instanceId: ownerId, route: "chat_completions", operation: "chat", transport: "http",
           instrumentationVersion: loopbackOrigin === undefined ? GUARD_NATIVE_LIVE_EPOCH : GUARD_NATIVE_EPOCH,
           barrierCertified: true, openedAt: at });
@@ -113,33 +119,43 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
         for (const candidate of candidates) {
           const { id, scope } = candidate;
           const currentInventory = readGuardCoverageInventory(db, scope.organizationId, at, fleet, budget);
-          const inventory = readGuardCoverageInventory(db, scope.organizationId, window.start, fleet, budget);
+          const inventory = readGuardCoverageInventory(db, scope.organizationId, Math.max(window.start, at), fleet, budget);
           if (inventory?.rows.length !== 1 || inventory.rows[0].id !== id ||
               currentInventory?.revision !== inventory.revision) throw new Error("admission_inventory_incompatible");
           const key = guardCoverageKey(scope, window.start);
-          const value = JSON.stringify({ kind: GUARD_ADMISSION_KIND, evidenceId: randomUUID(),
+          const receipt = { kind: GUARD_ADMISSION_KIND, evidenceId: randomUUID(),
             epochId, ownerId, sealedAt: at, inventoryRevision: inventory.revision, policyRevision: scope.policyRevision,
-            ...(fleet ? { connectionIds: fleet } : {}), ...(budget ? { budget } : {}) });
+            ...(fleet ? { connectionIds: fleet } : {}), ...(budget ? { budget } : {}),
+            ...(sameDay ? { priorUsage } : {}) };
           const existing = resealBeforeWindow && db.get("SELECT value FROM kv WHERE scope='quotaGuardAdmission' AND key=?", [key]);
           if (existing) {
-            // The old receipt was never active. Replacing an active or uncertain
-            // epoch would hide a coverage gap and is deliberately forbidden.
+            // Before the window, the old receipt was never active. Within the same day its
+            // owner must have closed cleanly with everything measured, which stays in the
+            // ledger. Replacing an uncertain epoch would hide a coverage gap.
             const prior = JSON.parse(existing.value);
             const former = registry.readCoverage(prior.epochId);
             if (!former || former.instanceId !== prior.ownerId || former.barrierCertified !== true || former.closedAt === null ||
-                former.closedAt >= window.start || former.gapAt !== null || former.ownerExitKnownAt !== null ||
-                db.get("SELECT 1 FROM inferenceAttempts WHERE epochId=? AND dispatchAt IS NOT NULL", [prior.epochId])) {
+                (sameDay ? former.closedAt > at : former.closedAt >= window.start) || former.gapAt !== null || former.ownerExitKnownAt !== null ||
+                (!sameDay && db.get("SELECT 1 FROM inferenceAttempts WHERE epochId=? AND dispatchAt IS NOT NULL", [prior.epochId]))) {
               throw new Error("admission_receipt_already_issued");
             }
-            db.run("UPDATE kv SET value=? WHERE scope='quotaGuardAdmission' AND key=?", [value, key]);
+            if (sameDay && prior.priorUsage) {
+              for (const field of ["externalTokens", "credentialTokens", "previousTokens"]) {
+                if (BigInt(prior.priorUsage[field]) > BigInt(receipt.priorUsage[field])) {
+                  receipt.priorUsage = { ...receipt.priorUsage, [field]: prior.priorUsage[field] };
+                }
+              }
+            }
+            db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmissionHistory',?,?)", [prior.evidenceId, existing.value]);
+            db.run("UPDATE kv SET value=? WHERE scope='quotaGuardAdmission' AND key=?", [JSON.stringify(receipt), key]);
           } else {
-            db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmission',?,?)", [key, value]);
+            db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmission',?,?)", [key, JSON.stringify(receipt)]);
           }
           const handle = createOpenAiGuardNativePilot({ db, connectionId: id, model, profile, now, timeoutMs, loopbackOrigin,
             instanceId: ownerId, epochId, requireIssuance: true });
           members.set(id, { scope, handle });
         }
-        if (now() >= windowStart) throw new Error("admission_requires_next_utc_window");
+        if (!sameDay && now() >= windowStart) throw new Error("admission_requires_next_utc_window");
         db.exec("COMMIT");
         admission = { window, epochId, members };
         return window;

@@ -2,7 +2,8 @@ import { createAnthropicBudgetProvider } from "../anthropic/budgetProvider.js";
 import { createGeminiBudgetProvider } from "../gemini/budgetProvider.js";
 import { createOpenRouterBudgetProvider } from "../openrouter/budgetProvider.js";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { hasProtectedOpenAiAuth } from "../quota/openAiProtectedRequest.js";
+import { validPriorUsage } from "../quota/quotaGuardCoverage.js";
+import { hasProtectedOpenAiAuth, OPENAI_SCOPE_CHECK } from "../quota/openAiProtectedRequest.js";
 import { createBudgetManagerExecution } from "./budgetManagerExecution.js";
 import { createSmartRouterExecution } from "./smartRouterExecution.js";
 import { createMultiProviderRouting } from "./multiProviderRouting.js";
@@ -11,11 +12,30 @@ import { isProtectedGatewayChat, protectedGatewayError, validProtectedGatewayKey
 import { gatewayCredentialSet, gatewayCredentialValues } from "./protectedGatewayStore.js";
 
 const DAY = 86_400_000;
+
+// Daily use needs project key metadata and the single-submission policy.
+function assertDailyIdentity(db, config, at) {
+  for (const connectionId of config.connectionIds) {
+    const row = db.get(`SELECT c.data,b.projectId,b.apiKeyId,o.externalId,p.settings,k.value
+      FROM providerConnections c JOIN quotaConnectionBindings b ON b.connectionId=c.id
+      JOIN quotaOrganizations o ON o.id=b.organizationId
+      JOIN quotaGuardPolicies p ON p.organizationId=b.organizationId
+      JOIN kv k ON k.scope='quotaGuardOpenAiScopeCheck' AND k.key=c.id WHERE c.id=?`, [connectionId]);
+    const check = row && JSON.parse(row.value);
+    if (!row || JSON.parse(row.settings).unresolvedBlocksDispatch !== true || check?.method !== OPENAI_SCOPE_CHECK ||
+        typeof check.serviceAccountId !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(check.serviceAccountId) ||
+        !Number.isSafeInteger(check.checkedAt) || check.checkedAt < 0 || check.checkedAt > at ||
+        check.organizationId !== row.externalId || check.projectId !== row.projectId || check.apiKeyId !== row.apiKeyId ||
+        check.credentialDigest !== createHash("sha256").update(JSON.parse(row.data).apiKey ?? "").digest("hex")) {
+      throw new Error("provider_scope_unverified");
+    }
+  }
+}
 const refuse = protectedGatewayError;
 const MODES = new Set(["quota_guard", "budget_manager", "unified", "multi_provider"]);
 
 export async function createProtectedGateway({ db, conventionalDb, conventionalCredentialInventory, mode, expectedKeyId, budgetProofKey,
-  now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, toolDiagnostics, verifyGeminiProject, verifyAnthropicConsole, anthropicManualPilot = false, anthropicFollowupAttemptId, trialProvider, trialDiagnostic }) {
+  now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, drainMarginMs = 0, budgetUnsettledScope, toolDiagnostics, verifyGeminiProject, verifyAnthropicConsole, anthropicManualPilot = false, anthropicFollowupAttemptId, trialProvider, trialDiagnostic }) {
   if (!MODES.has(mode)) throw new Error("Invalid protected gateway mode");
   const key = db.get("SELECT key FROM apiKeys WHERE id=?", [expectedKeyId])?.key;
   if (!validProtectedGatewayKey(key)) throw new Error("Provision a protected gateway local key");
@@ -38,31 +58,59 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   if (provider === "anthropic" && (config.connectionIds?.length !== 1 || (loopbackOrigin === undefined && !anthropicManualPilot))) {
     throw new Error("Anthropic protected execution requires one isolated loopback connection");
   }
-  const fingerprintCheck = provider === "anthropic" && anthropicManualPilot && loopbackOrigin === undefined;
-  const inventoryObservedAt = conventionalCredentialInventory?.observedAt;
-  const inventoryCurrent = () => Number.isSafeInteger(inventoryObservedAt) && inventoryObservedAt <= now() &&
-    now() < inventoryObservedAt + 60_000;
-  const fingerprints = conventionalCredentialInventory?.fingerprints;
-  if (fingerprintCheck && (!inventoryCurrent() || !Array.isArray(fingerprints) ||
-      !fingerprints.every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)))) {
-    throw new Error("Anthropic native pilot requires a current conventional credential inventory");
+  const anthropicNative = provider === "anthropic" && anthropicManualPilot && loopbackOrigin === undefined;
+  // A function is read again at every check, so a long-running owner sees new inventories.
+  const readInventory = typeof conventionalCredentialInventory === "function" ? conventionalCredentialInventory
+    : anthropicNative ? () => conventionalCredentialInventory : null;
+  const required = config.credentialInventory;
+  if ((required && typeof conventionalCredentialInventory !== "function") || ((config.resumeAfterIdle || config.sameDayAdmission) && !required)) {
+    throw new Error("conventional_inventory_unavailable");
   }
-  const hashes = fingerprintCheck ? new Set(fingerprints) : null;
-  let closing = false;
-  const allowed = () => {
-    if (closing || (fingerprintCheck && !inventoryCurrent())) return false;
-    const conventional = hashes ? null : gatewayCredentialSet(conventionalDb.all("SELECT data FROM providerConnections"));
-    const protectedRows = db.all("SELECT data FROM providerConnections");
-    return protectedRows.every(row => !gatewayCredentialValues(JSON.parse(row.data)).some(value => hashes
-      ? hashes.has(createHash("sha256").update(value.trim()).digest("hex")) : conventional.has(value)));
+  if (required) assertDailyIdentity(db, config, now());
+  const fingerprintCheck = readInventory !== null;
+  const currentFingerprints = () => {
+    let inventory;
+    try { inventory = readInventory(); } catch { return null; }
+    const { observedAt, fingerprints } = inventory ?? {};
+    if (!Number.isSafeInteger(observedAt) || observedAt > now() || now() >= observedAt + 60_000 ||
+        !Array.isArray(fingerprints) || !fingerprints.every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)) ||
+        (required && (inventory.complete !== true || !Array.isArray(inventory.storeDigests) || !required.storeDigests?.length ||
+          !required.storeDigests.every(store => inventory.storeDigests.includes(store))))) {
+      return null;
+    }
+    return { observedAt, hashes: new Set(fingerprints), snapshot: inventory };
   };
-  if (!allowed()) throw new Error("Protected and conventional inventories overlap");
+  const initial = fingerprintCheck ? currentFingerprints() : null;
+  if (fingerprintCheck && !initial) {
+    throw new Error(required ? "conventional_inventory_unavailable"
+      : "Anthropic native pilot requires a current conventional credential inventory");
+  }
+  let closing = false, window;
+  let staged = false, sameDayRefused = null;
+  const windowOpen = () => !staged || Boolean(window) && (now() >= window.start && now() < window.end - drainMarginMs);
+  const credentialsAreExclusive = inventory => {
+    const conventional = fingerprintCheck ? null : gatewayCredentialSet(conventionalDb.all("SELECT data FROM providerConnections"));
+    const protectedRows = db.all("SELECT data FROM providerConnections");
+    return protectedRows.every(row => !gatewayCredentialValues(JSON.parse(row.data)).some(value => inventory
+      ? inventory.hashes.has(createHash("sha256").update(value.trim()).digest("hex")) : conventional.has(value)));
+  };
+  const allowed = () => {
+    if (closing) return false;
+    const inventory = fingerprintCheck ? currentFingerprints() : null;
+    return (!fingerprintCheck || inventory !== null) && credentialsAreExclusive(inventory);
+  };
+  if (!credentialsAreExclusive(initial)) {
+    throw new Error(required ? "conventional_credential_conflict" : "Protected and conventional inventories overlap");
+  }
 
   const verifyAnthropic = fingerprintCheck && typeof verifyAnthropicConsole === "function" ? async input => {
     const evidence = await verifyAnthropicConsole(input);
-    return evidence && { ...evidence, validUntil: Math.min(evidence.validUntil, inventoryObservedAt + 60_000) };
+    return evidence && { ...evidence, validUntil: Math.min(evidence.validUntil, initial.observedAt + 60_000) };
   } : verifyAnthropicConsole;
-  const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs, isGatewayCurrent: allowed };
+  const budgetHasUnsettled = () => budgetUnsettledScope !== undefined && Boolean(db.get(
+    "SELECT 1 FROM budgetCommitments WHERE scopeId=? AND state='dispatch_possible' LIMIT 1", [budgetUnsettledScope]));
+  const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs,
+    isGatewayCurrent: () => windowOpen() && allowed() && !budgetHasUnsettled() };
   const providerAdapter = provider === "anthropic"
     ? createAnthropicBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
       connectionId: config.connectionIds[0], verify: verifyAnthropic, followupAttemptId: anthropicFollowupAttemptId, nativePilot: anthropicManualPilot && loopbackOrigin === undefined }) : provider === "openrouter"
@@ -75,12 +123,65 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     ? createUnifiedResourceRouting({ ...options, model: config.profile.model, profile: config.profile, budgetProofKey, resealBeforeWindow: true,
       guardConnectionIds: config.connectionIds, budgetConnectionIds: config.budgetConnectionIds, allowBudgetTransition: config.allowBudgetTransition })
     : createSmartRouterExecution({ ...options, model: config.profile.model, profile: config.profile,
-      connectionIds: config.connectionIds, resealBeforeWindow: true });
-  let window;
+      connectionIds: config.connectionIds, resealBeforeWindow: true, resumeAfterIdle: config.resumeAfterIdle === true });
   const pending = new Set();
-  let shutdown;
+  let shutdown, admitting, activePrior;
+  staged = Boolean(executor.stage);
+
+  // Usage of the whole organization today, as last reported by the provider to a
+  // conventional store's collector. Absent evidence keeps the running day closed.
+  const reportedUsage = at => {
+    const start = Math.floor(at / DAY) * DAY;
+    if (config.sameDayAdmission !== true || at >= start + DAY - drainMarginMs || sameDayRefused === start) return null;
+    try {
+      const inventory = currentFingerprints()?.snapshot;
+      const { externalId, projectId, apiKeyId } = db.get(`SELECT o.externalId,b.projectId,b.apiKeyId
+        FROM quotaConnectionBindings b JOIN quotaOrganizations o ON o.id=b.organizationId
+        WHERE b.connectionId=? AND b.validTo IS NULL`, [config.connectionIds[0]]);
+      const digest = value => createHash("sha256").update(value).digest("hex");
+      const organization = digest(externalId), key = digest(JSON.stringify([projectId, apiKeyId]));
+      const previousTokens = config.previousUsage?.windowStart === start ? config.previousUsage.tokens : "0";
+      const candidates = inventory?.usage?.filter(item => item.organizationDigest === organization && item.windowStart === start)
+        .map(({ observedAt, counts }) => {
+          if (!counts || Object.entries(counts).some(([id, count]) => !/^[a-f0-9]{64}$/.test(id) ||
+              typeof count !== "string" || !/^(?:0|[1-9][0-9]{0,18})$/.test(count))) return null;
+          const external = Object.entries(counts).reduce((total, [id, count]) => id === key ? total : total + BigInt(count), 0n);
+          return { externalTokens: String(external), credentialTokens: counts[key] ?? "0", previousTokens, observedAt };
+        }).filter(item => validPriorUsage(item, { start, end: start + DAY }, at))
+        .sort((a, b) => b.observedAt - a.observedAt) ?? [];
+      const [latest] = candidates;
+      // Reports of the same instant must all agree.
+      if (candidates.some(item => item.observedAt === latest.observedAt && JSON.stringify(item) !== JSON.stringify(latest))) return null;
+      return latest ?? null;
+    } catch { return null; }
+  };
+
+  async function admit() {
+    const at = now(), start = Math.floor(at / DAY) * DAY;
+    const prior = reportedUsage(at);
+    window = undefined;
+    activePrior = null;
+    if (prior) {
+      try { window = await executor.stage(start, prior); activePrior = prior; return; }
+      catch { sameDayRefused = start; } // the next window has its own checks
+    }
+    window = await executor.stage(start + DAY);
+  }
+
+  /** Keeps an admission in force: renews it for the next day and opens today once usage evidence exists. */
+  async function maintain() {
+    if (!staged || closing) return;
+    const at = now();
+    if (window && at < window.end - drainMarginMs) {
+      if (at >= window.start && (!activePrior || validPriorUsage(activePrior, window, at + 5 * 60_000))) return;
+      const fresh = reportedUsage(at);
+      if (at < window.start ? !fresh : fresh && fresh.observedAt <= activePrior.observedAt) return;
+    }
+    admitting ??= admit().finally(() => { admitting = undefined; });
+    await admitting;
+  }
   try {
-    if (executor.stage) window = await executor.stage((Math.floor(now() / DAY) + 1) * DAY);
+    if (staged) await admit();
   } catch (error) {
     await executor.close();
     throw error;
@@ -97,7 +198,8 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
       return refuse(415, "protected_json_required", mode);
     }
     if (!allowed()) return refuse(503, "protected_inventory_unavailable", mode);
-    if (window && (now() < window.start || now() >= window.end)) {
+    if (budgetHasUnsettled()) return refuse(403, "unresolved_submission", mode);
+    if (!windowOpen()) {
       return refuse(503, "protected_utc_admission_unavailable", mode);
     }
     const canonicalRequest = new Request("http://127.0.0.1/v1/chat/completions", {
@@ -119,10 +221,10 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     catch { return refuse(503, "protected_gateway_unavailable", mode); }
     finally { pending.delete(operation); }
   }
-  return { handle, close() {
+  return { handle, maintain, admission: () => window ? { ...window } : null, close() {
     closing = true;
     shutdown ??= (async () => {
-      await Promise.allSettled(pending);
+      await Promise.allSettled([admitting, ...pending]);
       await executor.close();
     })();
     return shutdown;

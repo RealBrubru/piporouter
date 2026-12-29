@@ -2,8 +2,18 @@ const UNACCEPTED_AUTH_HEADERS = ["x-api-key", "x-goog-api-key", "x-9r-cli-token"
 const BODY_FIELDS = ["model", "messages", "max_completion_tokens", "n", "stream"];
 const TEXT_ROLES = ["user", "system"];
 
-export function validTextRequest(body, model, { allowAssistantHistory = false } = {}) {
-  return body && typeof body === "object" && Object.keys(body).every(key => BODY_FIELDS.includes(key)) &&
+/** Provisioning-time metadata read that OpenAI refuses for a wrong organization or project. */
+export const OPENAI_SCOPE_CHECK = "openai-project-key-metadata-v1";
+export const REASONING_EFFORTS = ["none", "low"];
+
+/** Request options an administrator enabled in the stored text profile. */
+export function textRequestOptions(profile) {
+  return { allowAssistantHistory: profile?.conversation === true, reasoningEffort: profile?.reasoningEffort };
+}
+
+export function validTextRequest(body, model, { allowAssistantHistory = false, reasoningEffort } = {}) {
+  return body && typeof body === "object" && Object.keys(body).every(key => BODY_FIELDS.includes(key) ||
+      (key === "reasoning_effort" && reasoningEffort !== undefined && body[key] === reasoningEffort)) &&
     body.model === model && (body.stream === undefined || body.stream === false) &&
     (body.n === undefined || body.n === 1) &&
     Number.isSafeInteger(body.max_completion_tokens) && body.max_completion_tokens > 0 &&
@@ -37,6 +47,9 @@ export function isOpenAiModelShadowed(db, model) {
     db.get("SELECT 1 FROM kv WHERE scope='modelAliases' AND key IN (?, ?)", [canonical, model]));
 }
 
-export function prepareOpenAiDirectBody(executor, model, body, credentials) {
-  return executor.transformRequest(model, { ...body, model, stream: false, n: 1 }, false, credentials);
+export function prepareOpenAiDirectBody(executor, model, body, credentials, profile) {
+  // Reasoning spends the same output allowance, so its effort is server-owned.
+  const effort = profile?.reasoningEffort;
+  return executor.transformRequest(model, { ...body, model, stream: false, n: 1,
+    ...(effort === undefined ? {} : { reasoning_effort: effort }) }, false, credentials);
 }

@@ -18,6 +18,8 @@ containers=(--rm --pull never --user "$(id -u):$(id -g)" --cap-drop ALL
   --security-opt no-new-privileges:true --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777
   --mount "type=bind,src=$root/source,dst=/code,readonly"
   --mount "type=bind,src=$root/runtime,dst=/state" --entrypoint node)
+relay_network=(--network none --add-host api.openai.com:127.0.0.1 --add-host openrouter.ai:127.0.0.2
+  --sysctl net.ipv4.ip_unprivileged_port_start=443 -e DOGFOOD_RELAY=1)
 assert_stopped() {
   if systemctl --user is-active --quiet "$unit" || docker container inspect "$name" >/dev/null 2>&1; then
     echo "Stop the dedicated service before offline maintenance." >&2
@@ -26,13 +28,14 @@ assert_stopped() {
 }
 case ${1:-status} in
   serve)
-    exec flock -n "$root/owner.lock" docker run "${containers[@]}" --network host --stop-timeout 75 \
+    exec flock -n "$root/owner.lock" python3 -B relay.py --dogfood "$port" -- docker run "${containers[@]}" \
+      "${relay_network[@]}" --stop-timeout 105 \
       --name "$name" -e "DOGFOOD_PORT=$port" --health-interval 15s --health-start-period 5s --health-timeout 4s \
       --health-cmd 'node --no-warnings /code/scripts/hermes-dogfood-health.mjs' \
       "$image" --no-warnings /code/scripts/hermes-dogfood.mjs serve
     ;;
   stop-container)
-    if docker container inspect "$name" >/dev/null 2>&1; then docker stop --time 75 "$name" >/dev/null; fi
+    if docker container inspect "$name" >/dev/null 2>&1; then docker stop --time 105 "$name" >/dev/null; fi
     ;;
   start|stop|restart)
     exec systemctl --user "$1" "$unit"
@@ -48,19 +51,32 @@ case ${1:-status} in
     exec 9>"$root/owner.lock"; flock -n 9
     assert_stopped
     test ! -e runtime/protected
-    python3 provision.py | docker run -i "${containers[@]}" --network host "$image" \
+    python3 provision.py | python3 -B relay.py --dogfood "$port" -- docker run -i "${containers[@]}" "${relay_network[@]}" "$image" \
       --no-warnings /code/scripts/hermes-dogfood-provision.mjs
     ;;
+  provision-openai)
+    # Adds the OpenAI lane. The OpenRouter store is not opened.
+    exec 9>"$root/owner.lock"; flock -n 9 || { echo "Stop the dedicated service first." >&2; exit 1; }
+    assert_stopped
+    test ! -e runtime/openai || { echo "An OpenAI store already exists. It is never overwritten." >&2; exit 1; }
+    input=$(python3 -B provision-openai.py)
+    printf '%s' "$input" | docker run -i "${containers[@]}" --network none "$image" \
+      --no-warnings /code/scripts/quota-guard-pilot.mjs init /state/openai --smart-router-multi
+    unset input
+    echo "OpenAI lane provisioned. Start the service, then run ./manage status."
+    ;;
   recover)
+    store=protected
+    case ${2:-} in '') ;; openai) store=openai ;; *) exit 2 ;; esac
     exec 9>"$root/owner.lock"; flock -n 9
     assert_stopped
-    test -f runtime/protected/db/data.sqlite
+    test -f "runtime/$store/db/data.sqlite"
     install -d -m 700 backups
     backup=$(mktemp -d "$root/backups/recovery.XXXXXXXX")
-    cp -a runtime/protected "$backup/"
-    marker=runtime/protected/db/.quota-guard-owner
+    cp -a "runtime/$store" "$backup/"
+    marker=runtime/$store/db/.quota-guard-owner
     if [[ -e $marker ]]; then mv "$marker" "$backup/replaced-owner"; fi
-    docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/protected-gateway-recovery.mjs /state/protected --confirmed-owner-stopped
+    docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/protected-gateway-recovery.mjs "/state/$store" --confirmed-owner-stopped
     ;;
   budgets)
     test "$#" = 4 && test "$4" = --approve
@@ -111,7 +127,7 @@ PY_USD
     mv -T -- "$pending" runtime/settings.json
     ;;
   *)
-    echo "Usage: manage {status|operations|start|stop|restart|provision|recover|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
+    echo "Usage: manage {status|operations|start|stop|restart|provision|provision-openai|recover [openai]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
     exit 2
     ;;
 esac

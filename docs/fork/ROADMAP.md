@@ -89,6 +89,8 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | Step 241 — Munito AI Resource Management | Discover model identity, tariffs, Free Tier and effective limits with read-only evidence | Review the [Munito rate-limit contract](https://docs.munito.ai/rate-limits#free-tier-limits). Keep declared, observed and unknown capacity distinct. |
 | Step 242 — Munito AI Protected Execution | Evaluate a verified single-submit text adapter and homologate in loopback | Requires approved tariffs, verified limits, scoped authorization, bounded dispatch and attributable usage. |
 | Step 243 — Ollama & Self-hosted Resource Management | Identify model, host, capacity and operating cost evidence for local resources | Distinguish absence of a provider charge from hardware, energy and hosting costs. Evaluate availability and admission independently. |
+| OpenAI Daily Use v1 | Persistent text-only Hermes route for one personal OpenAI model under Quota Guard, with resume after idle and daily window renewal | Implemented and verified in loopback with Hermes; no real inference. Every dispatch requires all earlier submissions settled, a current conventional credential inventory and verified project key metadata at provisioning. Awaiting final review. Estimative control with residual charge risk. [Runbook and limits](OPENAI-DAILY-USE.md) · [Backlog](#openai-daily-use-backlog). |
+| Unified gateway v1 — OpenAI and OpenRouter | Serve both protected providers from the Hermes instance's single port, key and client, with separate ledgers and explicit choice of provider | Implemented and verified in loopback with Hermes and simulated providers; no real inference. Includes admission inside the current UTC day. The operational instance was updated on 2026-12-29. OpenAI awaits provisioning, and neither provider has served a real request through the unified version. [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway). |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
 | Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
 | 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
@@ -103,6 +105,45 @@ Remaining multi-provider pilot work:
 - Complete OpenRouter trial B live homologation under an explicitly authorized policy.
 - Renew the Gemini verifier automatically through a verified workload identity.
 
+### Current functional priorities
+
+Owner decision of 2026-12-29: put the existing product to daily use. No new
+OpenAI projects, credentials or persistent instances, and no waiting for the UTC
+rollover. The prepared `piporouter-openai` instance stays inactive and will not be
+provisioned. The OpenRouter Hermes instance is the target.
+
+1. **One operational gateway for OpenAI and OpenRouter.** Running in the operational
+   Hermes instance since 2026-12-29, serving OpenRouter. Health, restricted egress and
+   an unchanged ledger were verified without inference. The OpenAI lane is installed
+   and waits for the owner's provisioning. The client chooses the provider. Each provider keeps its own ledger, controls and
+   financial scope, and nothing falls over from one to the other.
+   [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway) ·
+   [Same-day admission](PROTECTED-GATEWAY.md#admission-inside-the-current-utc-day)
+2. **First authorized real use of the OpenAI lane** in that instance, confirming the
+   returned model, incentive tier and reported costs.
+3. **Credits of the second authorized organization**, as an independent financial
+   scope.
+
+### Unified gateway backlog
+
+- Automatic selection between providers. Unified and Multi-Provider Routing require
+  one shared store and a common logical model. OpenAI also shares conversations with
+  the provider, so moving a conversation there needs explicit consent.
+- Show the OpenAI lane on the Dashboard.
+- Tools and streaming in the OpenAI lane.
+- Reconcile late provider usage and preserve the distinction between report freshness
+  and provider completeness. An attributable same-day snapshot expires after 30 minutes.
+
+### OpenAI daily use backlog
+
+- Validate personal organization eligibility, the returned model, incentive tier and reported costs in a controlled live run.
+- A completude da lista de bancos convencionais é declaração do proprietário. Um host sem nenhum banco convencional não pode usar esta versão. Avaliar descoberta verificável.
+- Reassess detection of credential revocation and concurrent conventional store edits. Project key metadata is checked at provisioning. Dispatch rechecks local binding and inventory snapshots.
+- **Recovery by verified economic scope.** Preserve submission records, unresolved commitments, and window consumption under the verified OpenAI organization and incentive group across credential or project changes, backups, and stores. Keep one admission owner and keep admission closed until prior exposure is enforced or reconciled with independently attributable provider evidence. Release only reservations proven to precede submission. Keep aggregate provider reports and estimates separate from attempt-level settlement.
+- Rotate credentials and change the local cap while preserving the same ledger and coverage history.
+- Ferramentas, streaming e saídas maiores, após confirmar o tratamento de chamadas de função no programa de franquia.
+- Conventional inventory: the unified instance reads each container's store from inside that container, so no ACL is needed. A declared container that is stopped closes OpenAI admission.
+
 Os três primeiros incrementos preservam o roteamento atual. A etapa 7.1.1 encerra o aceite da coleta passiva. A renovação UTC foi homologada retrospectivamente. Defasagem, classificação incompleta de modelos e observação direta dos estados transitórios da virada seguem abertas. [Homologação real e limitações](QUOTA-COLLECTOR.md#homologação-real-na-imagem-arm64) · [Experimento administrativo anterior](RUNBOOK.md#experimento-com-a-openai-admin-usage-api)
 
 ## Open Source Developer Preview
@@ -113,6 +154,7 @@ Plan the Developer Preview after the initial Smart Router and Cost & Savings Das
 
 - **Catalog and pricing.** Dynamic Model Discovery, Dynamic Pricing Discovery, Dynamic Free Model Discovery, and Dynamic Discount Discovery. Keep discovered models separate from account-specific quota eligibility.
 - **Pricing UI e precisão monetária.** Oferecer edição manual com fonte, vigência e precisão adaptativa. Em Pricing Settings, investigar modal transparente, ausência de acesso pela navegação normal, lista restrita a GH e TOKENROUTER e texto da fórmula desatualizado. Verificar com fixtures a diferença entre a API de listagem e a resolução de preços por modelo. [Página](../../src/app/dashboard/settings/pricing/page.js) · [Repositório de preços](../../src/lib/db/repos/pricingRepo.js)
+- **OpenAI incentive eligibility per model.** Verify experimentally which models are actually charged as complimentary: one explicitly approved, capped request per model, then compare the incentive tier and the reported costs for that project. Record model, group, date and evidence, and expire it. Nominal group membership and the sharing setting are not proof of zero charge.
 - **Free Tier Verification.** Record account and model eligibility evidence separately from nominal quota configuration and final billing. Keep any experimental inference opt-in. [Proposed procedure](DECISIONS.md#verificação-experimental-de-elegibilidade)
 - **Resource Economics evidence.** Investigate account-specific plan terms, promotional and purchased credits, overage terms and independently verified exclusion of additional charges. Make verified economic identity independent of Quota Guard mode while preserving temporal credential scope. Track revocation and expiry of binding evidence. Keep evidence scoped to the effective credential and model, and recover historical tariff and financial attribution separately from reference pricing.
 - **Provider Branding.** Distinguish the provider brand from administrator-defined connection names. Track logo provenance and usage permissions.

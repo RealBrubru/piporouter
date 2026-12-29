@@ -1,0 +1,14 @@
+[Unit]
+Description=PipoRouter OpenAI daily use gateway
+
+[Service]
+Type=simple
+ExecStart=@ROOT@/manage serve
+ExecStop=@ROOT@/manage stop-container
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=135
+UMask=0077
+
+[Install]
+WantedBy=default.target

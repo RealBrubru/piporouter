@@ -439,6 +439,7 @@ export function readOperationalQuotaGuardInputs(db, { scope, window, at, ledgerA
     attempts: registry?.attempts ?? [],
     evidence: [],
     localCoverage: { status, knownAt: at },
+    priorUsage: admission.priorUsage ?? null,
     diagnostics: {
       remote: { status: snapshot.status, coverage: snapshot.coverage, issue: remote.issue,
         reasons: remote.buckets.flatMap(bucket => bucket.issue ? [bucket.issue] : []) },
