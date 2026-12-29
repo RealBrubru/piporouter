@@ -146,15 +146,8 @@ function protectedSelectionCurrent(db, { key, keyId, connectionId, model, at, al
   const lockedUntil = cooldown(data, model);
   const observation = connectionAvailability(db, row, data, model, at, !budgetBindings, budgetRevision ?? null);
   const resume = allowStaleResume === true && !budgetBindings && observation.status === "stale";
-  return (lockedUntil === null || lockedUntil <= at) && !(resume && unresolvedSubmission(db, connectionId)) &&
+  return (lockedUntil === null || lockedUntil <= at) &&
     assessSmartRouterAvailability(observation, allowColdStart, at, resume).reason === null;
-}
-
-// An unresolved submission of the same financial scope forbids resuming.
-function unresolvedSubmission(db, connectionId) {
-  return Boolean(db.get(`SELECT 1 FROM quotaEnforcementDecisions d
-    JOIN quotaConnectionBindings b ON b.organizationId=d.organizationId
-    WHERE b.connectionId=? AND d.state NOT IN ('released','denied','measured','reserved') LIMIT 1`, [connectionId]));
 }
 
 function readGuard(db, controller, row, model, body, at) {
@@ -284,9 +277,6 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
               item.operationalPath = "unsupported";
               facts.issue = "quota_credential_conflict";
             }
-          }
-          if (allowStaleResume && item.availability.status === "stale" && unresolvedSubmission(db, row.id)) {
-            item.availability = { ...item.availability, lastSucceeded: false };
           }
           if (facts.evidence) {
             item.financial = { connectionId: row.id, model: canonical, mode, comparisonKey, status: "unknown",

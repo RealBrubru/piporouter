@@ -25,11 +25,11 @@ assert_stopped() {
 case ${1:-status} in
   serve)
     exec flock -n "$root/owner.lock" python3 "$root/relay.py" "$port" -- \
-      docker run "${containers[@]}" --stop-timeout 75 --name "$name" \
+      docker run "${containers[@]}" --stop-timeout 105 --name "$name" \
       --add-host api.openai.com:127.0.0.1 --sysctl net.ipv4.ip_unprivileged_port_start=443 "$image" --no-warnings /code/scripts/openai-daily.mjs serve
     ;;
   stop-container)
-    if docker container inspect "$name" >/dev/null 2>&1; then docker stop --time 75 "$name" >/dev/null; fi
+    if docker container inspect "$name" >/dev/null 2>&1; then docker stop --time 105 "$name" >/dev/null; fi
     ;;
   start)
     echo "Admission opens at the next 00:00 UTC after each start." >&2

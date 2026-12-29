@@ -1,5 +1,5 @@
 import { validProtectedGatewayKey } from "../src/lib/routing/protectedGatewayKey.js";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, statSync, existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { registerHooks } from "node:module";
@@ -49,7 +49,7 @@ async function main() {
   if (command === "init") {
     const input = await readPrivateInput();
     const { model, localApiKey, inputPaddingPercent, maxBodyBytes, maxCompletionTokens, strategy = "quota_first" } = input;
-    const { conversation, reasoningEffort, resumeAfterIdle } = input;
+    const { conversation, reasoningEffort, resumeAfterIdle, credentialInventory } = input;
     const profile = { model, inputPaddingPercent, maxBodyBytes, maxCompletionTokens,
       ...(conversation === undefined ? {} : { conversation }), ...(reasoningEffort === undefined ? {} : { reasoningEffort }) };
     const entries = multi || unified ? input.connections : [input];
@@ -65,8 +65,15 @@ async function main() {
       Number.isFinite(safetyMargin) && safetyMargin > 0 && safetyMargin < 1 &&
       acceptResidualRisk === true && acceptUnknownExternalUse === true;
     const { isOpenAiGuardProfile } = await import("../src/lib/quota/openAiGuardEstimate.js");
+    const { OPENAI_SCOPE_CHECK } = await import("../src/lib/quota/openAiProtectedRequest.js");
     if (!isOpenAiGuardProfile(profile) || typeof localApiKey !== "string" || (!/^[a-f0-9]{64}$/.test(localApiKey) && !validProtectedGatewayKey(localApiKey)) ||
         (resumeAfterIdle !== undefined && (typeof resumeAfterIdle !== "boolean" || !multi || input.connections.length !== 1)) ||
+        Boolean(resumeAfterIdle) !== (credentialInventory !== undefined) ||
+        (credentialInventory !== undefined && (!Array.isArray(credentialInventory?.storeDigests) ||
+          !credentialInventory.storeDigests.length || !credentialInventory.storeDigests.every(store => /^[a-f0-9]{64}$/.test(store)) ||
+          !input.connections?.every(entry => entry?.scopeCheck?.method === OPENAI_SCOPE_CHECK &&
+            entry.scopeCheck.organizationId === entry.openAiOrganizationId && entry.scopeCheck.projectId === entry.projectId &&
+            Number.isSafeInteger(entry.scopeCheck.checkedAt)))) ||
         !Array.isArray(entries) || (multi && (entries.length < (validProtectedGatewayKey(localApiKey) ? 1 : 2) || entries.length > 8)) ||
         !entries.every(validConnection) ||
         new Set(entries.map(entry => entry.openAiOrganizationId)).size !== entries.length ||
@@ -110,10 +117,16 @@ async function main() {
         quota.bindConnection({ organizationId: orgId, connectionId, projectId, apiKeyId: issuance.api_key.id, validFrom: start });
         const scope = { organizationId: orgId, groupId };
         const revision = repository.setGuardPolicy({ ...scope, source: "local_only", localCap: String(localCap),
-          zeroAdditionalChargesRequired: false, estimator: profile, maxCollectionAgeMs: 300000, maxObservationTailMs: 60000, maxReportingLagMs: 0 });
+          zeroAdditionalChargesRequired: false, estimator: profile, ...(resumeAfterIdle ? { unresolvedBlocksDispatch: true } : {}), maxCollectionAgeMs: 300000, maxObservationTailMs: 60000, maxReportingLagMs: 0 });
         repository.acceptGuardRisk({ ...scope, revision, version: QUOTA_GUARD_RISK_VERSION, accepted: true, externalUnknownAccepted: true });
         repository.protectConnection(connectionId);
         recordOpenAiGuardIssuance(db, { connectionId, projectId, apiKey: issuance.api_key });
+        if (credentialInventory) {
+          const { method, checkedAt } = entry.scopeCheck;
+          db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardOpenAiScopeCheck',?,?)", [connectionId,
+            JSON.stringify({ method, checkedAt, organizationId: openAiOrganizationId, projectId, apiKeyId: issuance.api_key.id,
+              credentialDigest: createHash("sha256").update(issuance.api_key.value).digest("hex") })]);
+        }
       }
       const budgetIds = [];
       if (unified) {
@@ -149,7 +162,7 @@ async function main() {
         if (!writeSmartRouterPreferences(db, { ...defaults, strategy, priorityOrder: allIds,
           allowedModes: unified ? ["quota_guard", "budget_manager"] : ["quota_guard"], allowMonetarySpend: true,
           allowColdStart: (unified || validProtectedGatewayKey(localApiKey)) && input.allowColdStart === true })) throw new Error();
-        db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot',?,?)", [fleetKey, JSON.stringify({ profile, connectionIds, ...(resumeAfterIdle ? { resumeAfterIdle } : {}), ...(unified ? { budgetConnectionIds: budgetIds,
+        db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot',?,?)", [fleetKey, JSON.stringify({ profile, connectionIds, ...(resumeAfterIdle ? { resumeAfterIdle, credentialInventory: { storeDigests: credentialInventory.storeDigests } } : {}), ...(unified ? { budgetConnectionIds: budgetIds,
           allowBudgetTransition: budget.allowTransition === true } : {}) })]);
       }
     } finally {

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,8 +28,13 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const DAY = 86_400_000, MINUTE = 60_000;
 const model = "gpt-5.6-luna";
-let peer, calls, respond, directory, db, gateway, clock, today, localKey;
+// A fixed, controlled clock: neither provisioning nor the cases read the real UTC time.
+const START = Date.UTC(2027, 0, 14, 12);
+const store = "a".repeat(64), credential = "fixture-transport-credential";
+const digest = value => createHash("sha256").update(value).digest("hex");
+let peer, calls, respond, directory, db, gateway, clock, today, localKey, inventory;
 const now = () => clock;
+const currentInventory = () => ({ observedAt: clock, complete: true, stores: 1, storeDigests: [store], fingerprints: [] });
 
 const ok = res => {
   res.writeHead(200, { "content-type": "application/json" });
@@ -53,22 +58,25 @@ function provision({ localCap = 1_000_000, ...overrides } = {}) {
   const input = {
     model, localApiKey: localKey, inputPaddingPercent: 150, maxBodyBytes: 65536, maxCompletionTokens: 1024,
     conversation: true, reasoningEffort: "low", resumeAfterIdle: true, strategy: "priority_order", allowColdStart: true,
+    credentialInventory: { storeDigests: [store] },
     connections: [{ openAiOrganizationId: "org_fixture", projectId: "proj_fixture", nominalTokens: 10_000_000,
       localCap, safetyMargin: 0.2, acceptResidualRisk: true, acceptUnknownExternalUse: true,
+      scopeCheck: { method: "openai-scoped-model-read-v1", organizationId: "org_fixture", projectId: "proj_fixture", checkedAt: START },
       issuance: { object: "organization.project.service_account", api_key: {
-        object: "organization.project.service_account.api_key", id: "key_fixture", value: "fixture-transport-credential",
-        created_at: Math.floor(Date.now() / 1000) - 60 } } }],
+        object: "organization.project.service_account.api_key", id: "key_fixture", value: credential,
+        created_at: Math.floor(START / 1000) - 60 } } }],
     ...overrides,
   };
-  const store = join(directory, "store");
-  execFileSync(process.execPath, [resolve("..", "scripts/quota-guard-pilot.mjs"), "init", store, "--smart-router-multi"],
+  const storeDirectory = join(directory, "store");
+  execFileSync(process.execPath, ["--import", `data:text/javascript,Date.now=()=>${START}`,
+    resolve("..", "scripts/quota-guard-pilot.mjs"), "init", storeDirectory, "--smart-router-multi"],
     { input: JSON.stringify(input), stdio: ["pipe", "ignore", "pipe"] });
-  return store;
+  return storeDirectory;
 }
 
 async function open(options = {}) {
   db ??= await openQuotaPilotWriter(protectedGatewayFile(join(directory, "store")), { manageSignals: false });
-  gateway = await createProtectedGateway({ db, conventionalDb: { all: () => [] }, mode: "quota_guard",
+  gateway = await createProtectedGateway({ db, conventionalCredentialInventory: () => inventory(), mode: "quota_guard",
     expectedKeyId: "pilot-local", now, ...options });
 }
 const restart = async options => { await gateway.close(); gateway = null; await open(options); };
@@ -76,7 +84,6 @@ const restart = async options => { await gateway.close(); gateway = null; await 
 /** Provision, seal tomorrow and move the clock inside that window. */
 async function start(options, gatewayOptions) {
   provision(options);
-  clock = Date.now(); // the binding cannot be newer than the clock
   await open(gatewayOptions);
   clock = today + DAY + MINUTE;
 }
@@ -95,8 +102,9 @@ const decisions = () => db.all("SELECT state, windowStart FROM quotaEnforcementD
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "openai-daily-"));
   calls = []; respond = ok; gateway = null; db = null;
-  clock = Date.now();
+  clock = START;
   today = clock - clock % DAY;
+  inventory = currentInventory;
   localKey = "pr-protected-" + randomBytes(32).toString("hex");
 });
 afterEach(async () => {
@@ -149,7 +157,7 @@ describe("resuming after idle", () => {
   });
 
   it("stays closed after idle without the explicit option", async () => {
-    await start({ resumeAfterIdle: false });
+    await start({ resumeAfterIdle: false, credentialInventory: undefined });
     expect((await ask(hello)).status).toBe(200);
     clock += 6 * MINUTE;
     expect(await ask(followUp)).toEqual({ status: 403, code: "no_eligible_candidate" });
@@ -185,23 +193,155 @@ describe("resuming after idle", () => {
 });
 
 describe("unresolved submissions", () => {
-  it("never retries a timeout, keeps the exposure and blocks the next window", async () => {
-    await start(undefined, { timeoutMs: 200 });
+  /** The peer has the request, then the gateway deadline expires: no wall clock involved. */
+  function timeoutAfterSend() {
+    const deadline = new AbortController();
+    const spy = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+    respond = () => { spy.mockRestore(); deadline.abort(new DOMException("deadline", "TimeoutError")); };
+  }
+  const incomplete = res => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ model, choices: [{ finish_reason: "stop", message: { role: "assistant", content: "fine" } }] }));
+  };
+
+  it.each([["a timeout after a possible send", timeoutAfterSend], ["HTTP 200 without complete usage", () => { respond = incomplete; }]])(
+    "blocks every later dispatch after %s, with fresh or stale evidence", async (_label, fail) => {
+      await start();
+      expect((await ask(hello)).status).toBe(200);
+      clock += MINUTE;
+      fail();
+      await ask(followUp);
+      respond = ok;
+      // The earlier success stays fresh for five minutes; this was the gap.
+      for (const later of [1, MINUTE, 60 * MINUTE]) {
+        clock += later;
+        expect((await ask(followUp)).status).toBe(403);
+      }
+      expect(calls).toHaveLength(2);
+      expect(decisions().map(row => row.state)).toEqual(["measured", "dispatch_possible"]);
+      expect(db.all("SELECT COUNT(*) AS count FROM inferenceAttemptEvents WHERE kind='usage'")[0].count).toBe(1);
+
+      await gateway.close(); gateway = null;
+      clock = today + 2 * DAY - 10 * MINUTE;
+      await expect(open()).rejects.toThrow("admission_previous_commitments_unresolved");
+      expect(decisions().map(row => row.state)).toEqual(["measured", "dispatch_possible"]);
+    });
+
+  it("lets only one of two concurrent turns pass the persistent barrier", async () => {
+    await start();
     expect((await ask(hello)).status).toBe(200);
     clock += MINUTE;
-    respond = () => {};
-    expect((await ask(followUp)).status).toBeGreaterThanOrEqual(400);
-    respond = ok;
-    clock += 60 * MINUTE;
-    expect((await ask(followUp)).status).toBe(403);
+    const held = [];
+    respond = res => held.push(res);
+    const turns = [ask(followUp), ask(followUp)];
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    expect((await Promise.race(turns)).status).toBe(403);
+    ok(held[0]);
+    expect((await Promise.all(turns)).map(turn => turn.status).sort()).toEqual([200, 403]);
     expect(calls).toHaveLength(2);
-    expect(decisions().map(row => row.state)).toEqual(["measured", "dispatch_possible"]);
-    expect(db.all("SELECT COUNT(*) AS count FROM inferenceAttemptEvents WHERE kind='usage'")[0].count).toBe(1);
+    expect(decisions().map(row => row.state).filter(state => state === "measured")).toHaveLength(2);
+    expect(decisions().some(row => row.state === "dispatch_possible")).toBe(false);
+  });
 
+  it("enables the single-submission policy and refuses while any earlier one is unresolved", async () => {
+    await start();
+    expect((await ask(hello)).status).toBe(200);
+    clock += MINUTE;
+    expect(db.get("SELECT json_extract(settings,'$.unresolvedBlocksDispatch') AS flag FROM quotaGuardPolicies").flag).toBe(1);
+    db.run("UPDATE quotaEnforcementDecisions SET state='dispatch_possible',measured=NULL,usageEventId=NULL,attributionEvidenceId=NULL");
+    expect((await ask(followUp)).status).toBe(403);
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("credential identity and exclusivity", () => {
+  it.each([
+    ["absent", () => null],
+    ["incomplete", () => ({ ...currentInventory(), complete: false })],
+    ["expired", () => ({ ...currentInventory(), observedAt: clock - 60_000 })],
+    ["missing a provisioned store", () => ({ ...currentInventory(), storeDigests: ["b".repeat(64)] })],
+  ])("refuses an inventory that is %s, before activation and before dispatch", async (_label, broken) => {
+    provision();
+    inventory = broken;
+    await expect(open()).rejects.toThrow("conventional_inventory_unavailable");
+    inventory = currentInventory;
+    await open();
+    clock = today + DAY + MINUTE;
+    inventory = broken;
+    expect(await ask(hello)).toEqual({ status: 503, code: "protected_inventory_unavailable" });
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses a conventional copy of the credential, also when it appears at the barrier", async () => {
+    const copied = () => ({ ...currentInventory(), fingerprints: [digest(credential)] });
+    provision();
+    inventory = copied;
+    await expect(open()).rejects.toThrow("conventional_credential_conflict");
+    let reads = 0, limit = Infinity;
+    inventory = () => (++reads > limit ? copied() : currentInventory());
+    await open();
+    clock = today + DAY + MINUTE;
+    reads = 0; limit = 1; // ingress sees a clean inventory, the barrier sees the copy
+    expect((await ask(hello)).status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it("accepts an added store, and refuses an unverified scope or a gateway without inventory", async () => {
+    provision();
+    inventory = () => ({ ...currentInventory(), storeDigests: [store, "b".repeat(64)] });
+    await open();
     await gateway.close(); gateway = null;
-    clock = today + 2 * DAY - 10 * MINUTE;
+    await expect(createProtectedGateway({ db, conventionalDb: { all: () => [] }, mode: "quota_guard",
+      expectedKeyId: "pilot-local", now })).rejects.toThrow("conventional_inventory_unavailable");
+    db.run("UPDATE kv SET value=json_set(value,'$.projectId','proj_other') WHERE scope='quotaGuardOpenAiScopeCheck'");
+    await expect(open()).rejects.toThrow("provider_scope_unverified");
+  });
+
+  it("does not provision daily use without the provider scope check", () => {
+    expect(() => provision({ connections: [{ openAiOrganizationId: "org_fixture", projectId: "proj_fixture",
+      nominalTokens: 10_000_000, localCap: 1000, safetyMargin: 0.2, acceptResidualRisk: true, acceptUnknownExternalUse: true,
+      issuance: { object: "organization.project.service_account", api_key: { id: "key_fixture", value: credential,
+        object: "organization.project.service_account.api_key", created_at: Math.floor(START / 1000) - 60 } } }] })).toThrow();
+  });
+});
+
+describe("slow answers, shutdown and midnight", () => {
+  const margin = { drainMarginMs: 10 * MINUTE };
+
+  it("finishes and accounts an accepted submission while closing", async () => {
+    await start(undefined, margin);
+    let held;
+    respond = res => { held = res; };
+    const turn = ask(hello);
+    await vi.waitFor(() => expect(held).toBeDefined());
+    const closing = gateway.close();
+    expect((await ask(followUp)).code).toBe("protected_gateway_closed");
+    ok(held);
+    expect((await turn).status).toBe(200);
+    await closing;
+    expect(decisions().map(row => row.state)).toEqual(["measured"]);
+    expect(db.all("SELECT COUNT(*) AS count FROM inferenceCoverageEpochs WHERE closedAt IS NULL")[0].count).toBe(0);
+    gateway = null;
+  });
+
+  it("stops dispatching before midnight so an accepted answer stays in its own day", async () => {
+    await start(undefined, margin);
+    clock = today + 2 * DAY - 10 * MINUTE - 1;
+    respond = res => { clock += 89_000; ok(res); }; // as slow as the deadline allows
+    expect((await ask(hello)).status).toBe(200);
+    expect((await ask(hello)).code).toBe("protected_utc_admission_unavailable");
+    expect(decisions().map(row => row.state)).toEqual(["measured"]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps a submission unresolved and the next day closed if the answer crosses midnight", async () => {
+    await start(); // without the margin, to show what it prevents
+    clock = today + 2 * DAY - 1;
+    respond = res => { clock += 2; ok(res); };
+    await ask(hello);
+    expect(decisions().map(row => row.state)).toEqual(["dispatch_possible"]);
+    await gateway.close(); gateway = null;
     await expect(open()).rejects.toThrow("admission_previous_commitments_unresolved");
-    expect(decisions().map(row => row.state)).toEqual(["measured", "dispatch_possible"]);
   });
 });
 
@@ -227,7 +367,7 @@ describe("daily window and restarts", () => {
   it("refuses a second owner and needs offline recovery after an unclean exit", async () => {
     await start();
     expect((await ask(hello)).status).toBe(200);
-    await expect(createProtectedGateway({ db, conventionalDb: { all: () => [] }, mode: "quota_guard",
+    await expect(createProtectedGateway({ db, conventionalCredentialInventory: currentInventory, mode: "quota_guard",
       expectedKeyId: "pilot-local", now })).rejects.toThrow("unrecovered owner epoch");
     db.close(); db = null; gateway = null; // the owner dies without closing
     rmSync(join(directory, "store/db/.quota-guard-owner"));
@@ -252,5 +392,41 @@ describe("daily window and restarts", () => {
     expect((await ask(big)).status).toBe(403);
     expect((await ask(hello)).status).toBe(200);
     expect(calls).toHaveLength(2);
+  });
+});
+
+describe("host side", () => {
+  const script = path => readFileSync(resolve("..", path), "utf8");
+  const number = (path, pattern) => Number(script(path).match(pattern)[1].replaceAll("_", ""));
+
+  it("keeps every outer deadline longer than the submission deadline", () => {
+    const submission = number("scripts/openai-daily.mjs", /SUBMISSION_TIMEOUT_MS = ([0-9_]+)/) / 1000;
+    const relayIdle = number("scripts/openai-daily/relay.py", /IDLE_TIMEOUT = (\d+)/);
+    const profile = "scripts/openai-daily/templates/profile.yaml";
+    const drain = number("scripts/openai-daily/manage", /docker stop --time (\d+)/);
+    expect(number("scripts/openai-daily/manage", /--stop-timeout (\d+)/)).toBe(drain);
+    for (const outer of [relayIdle, drain, number(profile, /request_timeout_seconds: (\d+)/),
+      number(profile, /stale_timeout_seconds: (\d+)/), number("scripts/hermes-dogfood/chat.py", /run_budget_seconds=(\d+) if text_only/)]) {
+      expect(outer).toBeGreaterThan(submission);
+    }
+    expect(number("scripts/openai-daily/templates/gateway.service", /TimeoutStopSec=(\d+)/)).toBeGreaterThan(drain);
+    // Renewal at 23:50 and the in-gateway margin both leave room for one full drain before midnight.
+    expect(number("scripts/openai-daily.mjs", /DRAIN_MARGIN_MS = ([0-9_]+)/) / 1000).toBeGreaterThan(drain);
+  });
+
+  it("builds the inventory read-only from the declared stores and refuses an incomplete one", () => {
+    const file = join(directory, "conventional.sqlite");
+    const collect = stores => JSON.parse(execFileSync("python3", ["-B", "-c",
+      "import json,sys,inventory; print(json.dumps(inventory.collect({'conventionalStores': json.loads(sys.argv[1])})))",
+      JSON.stringify(stores)], { cwd: resolve("..", "scripts/openai-daily"), env: { ...process.env, HOME: directory } }));
+    execFileSync("python3", ["-c", "import json,sqlite3,sys; c=sqlite3.connect(sys.argv[1]); " +
+      "c.execute('CREATE TABLE providerConnections(data TEXT)'); " +
+      "c.execute('INSERT INTO providerConnections VALUES (?)',(json.dumps({'apiKey':sys.argv[2]}),)); c.commit()", file, credential]);
+    expect(collect([file])).toMatchObject({ complete: true, stores: 1, fingerprints: [digest(credential)] });
+    for (const stores of [[], [file, join(directory, "absent.sqlite")], ["relative.sqlite"]]) {
+      expect(collect(stores)).toMatchObject({ complete: false, fingerprints: [] });
+    }
+    writeFileSync(join(directory, "broken.sqlite"), "not a database");
+    expect(collect([join(directory, "broken.sqlite")]).complete).toBe(false);
   });
 });

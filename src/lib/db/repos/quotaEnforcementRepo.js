@@ -298,8 +298,19 @@ export function createQuotaEnforcementRepository(db, { now = Date.now, isSubmiss
     };
   }
 
+  // A policy may require every earlier submission of the organization to be
+  // settled. The caller's own reservation is still 'reserved' here, and both
+  // callers hold the writer lock, so at most one submission can pass.
+  function hasUnsettledSubmission([organizationId, groupId]) {
+    return Boolean(db.get(`SELECT 1 FROM quotaGuardPolicies p WHERE p.organizationId=? AND p.groupId=?
+      AND json_extract(p.settings,'$.unresolvedBlocksDispatch')=1 AND EXISTS (SELECT 1 FROM quotaEnforcementDecisions d
+        WHERE d.organizationId=p.organizationId AND d.state NOT IN ('released','denied','measured','reserved'))`,
+    [organizationId, groupId]));
+  }
+
   function evaluate(ctx, submission, at, additional) {
     if (ctx.reason) return { reason: ctx.reason };
+    if (mode === "quota_guard" && hasUnsettledSubmission(ctx.scope)) return { reason: "unresolved_submission" };
     const ledger = readLedger(ctx);
     if (ledger.reason) return ledger;
     if (mode === "quota_guard") return guard.evaluate(ctx, submission, at, ledger, additional);

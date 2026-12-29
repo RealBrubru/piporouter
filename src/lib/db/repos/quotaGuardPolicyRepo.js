@@ -18,13 +18,14 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
 
   function setGuardPolicy(input) {
     fields(input, [...RESOURCE, "source", "localCap", "zeroAdditionalChargesRequired", "estimator",
-      "nominalLimit", "safetyMargin", "expectedRevision", ...TOLERANCE]);
+      "nominalLimit", "safetyMargin", "expectedRevision", "unresolvedBlocksDispatch", ...TOLERANCE]);
     const ids = RESOURCE.map(key => textId(input[key], ID));
     const { source, zeroAdditionalChargesRequired } = input;
     requireValue(["reconciled", "local_only"].includes(source) && typeof zeroAdditionalChargesRequired === "boolean");
     const localCap = input.localCap ?? null;
     requireValue(source === "local_only" ? typeof localCap === "string" && /^[1-9][0-9]{0,39}$/.test(localCap) : localCap === null);
-    const estimator = input.estimator;
+    const { estimator, unresolvedBlocksDispatch } = input;
+    requireValue(unresolvedBlocksDispatch === undefined || unresolvedBlocksDispatch === true);
     if (estimator !== undefined) {
       fields(estimator, ["model", "inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens", "conversation", "reasoningEffort"]);
       requireValue(isOpenAiGuardProfile(estimator));
@@ -33,7 +34,7 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
       requireValue(Number.isSafeInteger(input.nominalLimit) && input.nominalLimit > 0 &&
         Number.isFinite(input.safetyMargin) && input.safetyMargin >= 0 && input.safetyMargin < 1);
     }
-    const settings = JSON.stringify({ source, localCap, zeroAdditionalChargesRequired, ...(estimator ? {
+    const settings = JSON.stringify({ source, localCap, zeroAdditionalChargesRequired, unresolvedBlocksDispatch, ...(estimator ? {
       estimator: { model: estimator.model, inputPaddingPercent: estimator.inputPaddingPercent,
         maxBodyBytes: estimator.maxBodyBytes, maxCompletionTokens: estimator.maxCompletionTokens,
         conversation: estimator.conversation, reasoningEffort: estimator.reasoningEffort },

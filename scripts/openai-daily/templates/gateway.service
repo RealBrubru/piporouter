@@ -7,7 +7,7 @@ ExecStart=@ROOT@/manage serve
 ExecStop=@ROOT@/manage stop-container
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=85
+TimeoutStopSec=135
 UMask=0077
 
 [Install]

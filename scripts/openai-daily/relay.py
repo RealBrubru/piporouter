@@ -6,8 +6,15 @@ import socket
 import subprocess
 import sys
 import threading
+import time
+
+import inventory
 
 DESTINATION = ("api.openai.com", 443)
+CONNECT_TIMEOUT = 10
+# Longest silence from OpenAI. The gateway's 90 s total deadline must expire first.
+IDLE_TIMEOUT = 150
+INVENTORY_INTERVAL = 10
 
 
 def pump(source, target):
@@ -47,7 +54,9 @@ def serve(listener, connect):
 
 
 def openai():
-    return socket.create_connection(DESTINATION, timeout=30)
+    upstream = socket.create_connection(DESTINATION, timeout=CONNECT_TIMEOUT)
+    upstream.settimeout(IDLE_TIMEOUT)
+    return upstream
 
 
 def gateway():
@@ -62,7 +71,22 @@ def main():
         sys.exit("Usage: relay.py PORT -- COMMAND")
     os.umask(0o077)
     # Short relative names keep the Unix socket paths within the system limit.
-    os.chdir(Path(__file__).resolve().parent / "runtime")
+    root = Path(__file__).resolve().parent
+    os.chdir(root / "runtime")
+
+    def publish():
+        inventory.publish(Path("settings.json"), Path("conventional-inventory.json"))
+
+    def refresh():
+        while True:
+            time.sleep(INVENTORY_INTERVAL)
+            try:
+                publish()
+            except OSError:
+                pass  # The previous file expires and the gateway closes.
+
+    publish()
+    threading.Thread(target=refresh, daemon=True).start()
     for name in ("egress.sock", "ingress.sock"):
         Path(name).unlink(missing_ok=True)
     egress = socket.socket(socket.AF_UNIX)

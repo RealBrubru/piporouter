@@ -25,14 +25,16 @@ and your data sharing page. On 2026-12-29 `gpt-5.6-luna` was in the group with
 
 **One failed submission closes the instance.** A timeout, any HTTP error from
 OpenAI (including 429) or incomplete usage stays recorded as unresolved. It is
-not retried, the instance does not resume after idle, and no later UTC window is
-admitted. There is no reconciliation command in this version. See
+not retried. From then on no submission is dispatched, however recent the last
+success, and no later UTC window is admitted. For the same reason only one
+submission can be in flight. There is no reconciliation command in this version. See
 [When the instance stays closed](#when-the-instance-stays-closed).
 
 **Each start opens the next UTC day.** After provisioning, a reboot, a crash or
 `./manage restart`, requests are refused until 00:00 UTC (21:00 in Brasília). A
-timer restarts the service at 23:50 UTC to seal the following day, which refuses
-requests during those ten minutes.
+timer restarts the service at 23:50 UTC to seal the following day. The gateway
+also refuses new submissions in the last ten minutes of a window, so an answer
+cannot cross midnight even if the timer does not run.
 
 ## Limits of this version
 
@@ -89,7 +91,33 @@ loginctl enable-linger "$USER"
 The defaults are port 24150 and a name separate from the OpenRouter dogfood,
 with its own profile, key, database and conversation.
 
-### 3. Set the cap and provision
+### 3. Declare the conventional stores
+
+A dedicated credential must not also serve the conventional router. List in
+`conventionalStores`, inside `runtime/settings.json`, the absolute path of every
+other PipoRouter or 9Router database on this host, including ones in containers
+(the host path of their data volume):
+
+```json
+"conventionalStores": ["/home/you/other-router/db/data.sqlite"]
+```
+
+`~/.9router/db/data.sqlite` is added automatically when it exists. The host relay
+reads these databases read-only every ten seconds and keeps only SHA-256
+fingerprints of their API keys and access tokens. A missing, unreadable or
+incompatible store, a list with no store at all, or an inventory older than
+60 seconds keeps dispatch closed. A matching fingerprint closes it too, both at
+activation and at the dispatch barrier.
+
+Stores listed at provisioning must stay readable afterwards. Stores added later
+are checked as well.
+
+**Limits.** The completeness of this list is your declaration. It says nothing
+about other hosts, environment variables, other applications, or other keys and
+projects of the organization. A host with no conventional store at all cannot use
+this version.
+
+### 4. Set the cap and provision
 
 Review `runtime/settings.json` **before** provisioning. These values cannot be
 changed afterwards.
@@ -113,8 +141,17 @@ cd "$HOME/piporouter-openai"
 ./manage status
 ```
 
-Provisioning checks that the key can read the model, without inference. Delete
-`service-account.json` afterwards.
+Provisioning reads the model's metadata with the key and the organization and
+project headers, without inference. It then repeats the read with a wrong
+organization and a wrong project and requires OpenAI to refuse both. If OpenAI
+accepts a wrong value, the scope cannot be verified and nothing is provisioned.
+No Admin key is used. Delete `service-account.json` afterwards.
+
+| Verified with OpenAI, at provisioning | Declared by you |
+| --- | --- |
+| The key is accepted for this organization and project and can read the model | The key ID, taken from the issuance response |
+| | Data sharing eligibility, usage tier and daily allowance |
+| | The list of conventional stores |
 
 ## Daily use
 
@@ -129,8 +166,22 @@ ledger for the current UTC day.
 After more than five minutes idle, availability evidence is stale. This profile
 allows one further submission when the latest one succeeded and nothing is
 unresolved. The evidence is still reported as stale, and credential, binding,
-consent, cap, cooldown and window are checked again before every dispatch. No
-probe inference is ever sent.
+consent, inventory, cap, cooldown and window are checked again before every
+dispatch. No probe inference is ever sent.
+
+### Deadlines
+
+| Step | Limit |
+| --- | --- |
+| Relay connecting to OpenAI | 10 s |
+| One submission, total, in the gateway | 90 s |
+| Relay silence from OpenAI; Hermes request | 150 s |
+| Drain on stop (Docker) | 105 s |
+| systemd stop | 135 s |
+
+`./manage stop` closes ingress first and waits for the accepted submission. If the
+process is killed before it finishes, the submission stays unresolved and
+admission stays closed.
 
 ## First real homologation
 
@@ -151,6 +202,9 @@ submission unresolved.
 | `closed until <date>` | Wait for that time |
 | `closed: unrecovered_owner_epoch` | `./manage stop`, confirm no container is running, `./manage recover`, `./manage start`. Recovery releases only what was never sent |
 | `closed: admission_previous_commitments_unresolved` or `unresolvedAllTime` above 0 | See below |
+| `closed: conventional_inventory_unavailable` or `conventionalInventory: unavailable` | Check the declared paths and read the journal. Restart after fixing them |
+| `closed: conventional_credential_conflict` | The key is also in a conventional store. Remove it there |
+| `closed: provisioning_outdated` | The store predates these checks. It stays closed |
 | Another `closed:` reason | Keep it closed and check `journalctl --user -u piporouter-openai-daily` |
 
 Keep admission closed while a submission is unresolved. Preserve the original

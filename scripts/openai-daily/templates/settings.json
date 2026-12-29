@@ -7,5 +7,6 @@
   "nominalTokens": 10000000,
   "localCap": 1000000,
   "safetyMargin": 0.2,
-  "maxTextContinuations": 0
+  "maxTextContinuations": 0,
+  "conventionalStores": []
 }

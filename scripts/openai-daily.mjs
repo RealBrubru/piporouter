@@ -12,15 +12,27 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 
 const DAY = 86_400_000;
+// Upstream deadline for one submission. The relay, Hermes, Docker and systemd all allow longer.
+const SUBMISSION_TIMEOUT_MS = 90_000;
+// No dispatch in the last ten minutes of a window, so an answer cannot cross midnight.
+const DRAIN_MARGIN_MS = 600_000;
 const state = process.env.DAILY_STATE ?? "/state";
 const root = join(state, "protected");
 const file = join(root, "db/data.sqlite");
 const admissionFile = join(state, "admission.json");
+// Written by the host relay from the declared conventional stores.
+const inventoryFile = join(state, "conventional-inventory.json");
 const reply = (status, code) => Response.json({ error: { code } }, { status });
 const readJson = path => JSON.parse(readFileSync(path, "utf8"));
 
 async function status(settings) {
-  const output = { model: settings.model, control: "estimated local cap; not the official OpenAI balance and not a no-charge guarantee" };
+  let inventory = null;
+  try { inventory = readJson(inventoryFile); } catch { /* The relay is not running. */ }
+  const output = { model: settings.model, control: "estimated local cap; not the official OpenAI balance and not a no-charge guarantee",
+    identity: { checkedWithProvider: "key accepted for the organization and project, at provisioning",
+      declaredByOwner: ["key ID from the issuance response", "data sharing eligibility and tier", "list of conventional stores"] },
+    conventionalInventory: inventory?.complete === true && Date.now() - inventory.observedAt < 60_000
+      ? "current, " + inventory.stores + " store(s)" : "unavailable" };
   if (!existsSync(file)) return console.log(JSON.stringify({ ...output, state: "provisioning_required" }, null, 2));
   const { DatabaseSync } = await import("node:sqlite");
   const reader = new DatabaseSync(file, { readOnly: true });
@@ -77,10 +89,9 @@ async function main() {
       if (fleet.connectionIds.length !== 1 || fleet.profile.model !== settings.model.replace(/^openai\//, "") ||
           fleet.profile.maxCompletionTokens !== settings.maxCompletionTokens) throw new Error("settings_do_not_match_provisioning");
       const windowStart = (Math.floor(Date.now() / DAY) + 1) * DAY;
-      // This inventory has no conventional handler or credential store.
-      gateway = await createProtectedGateway({ db, conventionalDb: { all: () => [] }, mode: "quota_guard", expectedKeyId: "pilot-local",
-        // A timeout leaves an unresolved submission that closes later windows, so allow a slow answer.
-        timeoutMs: 90_000 });
+      if (!fleet.credentialInventory) throw new Error("provisioning_outdated");
+      gateway = await createProtectedGateway({ db, conventionalCredentialInventory: () => readJson(inventoryFile),
+        mode: "quota_guard", expectedKeyId: "pilot-local", timeoutMs: SUBMISSION_TIMEOUT_MS, drainMarginMs: DRAIN_MARGIN_MS });
       admission = { state: "sealed", windowStart, windowEnd: windowStart + DAY };
       closed = null;
     } catch (error) {
@@ -107,11 +118,16 @@ async function main() {
   for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, async () => {
     if (stopping) return;
     stopping = true;
-    listener.close();
+    // Ingress closes first. Submissions already accepted finish and are accounted.
+    const drained = new Promise(resolve => listener.close(resolve));
+    listener.closeIdleConnections();
+    writeFileSync(admissionFile, JSON.stringify({ state: "closed", reason: "stopped" }), { mode: 0o600 });
     try {
-      // Drains pending submissions before the epoch closes.
       await gateway?.close();
+      // Give finished answers time to reach their client.
+      await Promise.race([drained, new Promise(resolve => setTimeout(resolve, 5_000))]);
     } catch {
+      // The epoch stays open, so the next start keeps admission closed.
       process.exitCode = 1;
       console.warn("Shutdown needs offline inspection.");
     } finally {

@@ -2,6 +2,8 @@ const UNACCEPTED_AUTH_HEADERS = ["x-api-key", "x-goog-api-key", "x-9r-cli-token"
 const BODY_FIELDS = ["model", "messages", "max_completion_tokens", "n", "stream"];
 const TEXT_ROLES = ["user", "system"];
 
+/** Provisioning-time metadata read that OpenAI refuses for a wrong organization or project. */
+export const OPENAI_SCOPE_CHECK = "openai-scoped-model-read-v1";
 export const REASONING_EFFORTS = ["none", "low"];
 
 /** Request options an administrator enabled in the stored text profile. */

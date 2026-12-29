@@ -152,7 +152,7 @@ tool_names = [] if text_only else ["local_sum"]
 create_custom_toolset("piporouter_local","Deterministic tools for the isolated PipoRouter profile",tool_names)
 key_file=Path(os.environ.get("DOGFOOD_TEST_KEY_FILE") or root/"runtime/client.key")
 agent=AIAgent(model=model,provider="custom",api_mode="chat_completions",
-    base_url=endpoint,api_key=key_file.read_text().strip(),max_iterations=3,max_tokens=output_limit,run_budget_seconds=120 if text_only else 45,
+    base_url=endpoint,api_key=key_file.read_text().strip(),max_iterations=3,max_tokens=output_limit,run_budget_seconds=180 if text_only else 45,
     reasoning_config={"enabled":False} if text_only else {"enabled":True,"effort":"low"},enabled_toolsets=["piporouter_local"],disabled_toolsets=[],
     platform="cli",skip_context_files=True,skip_memory=True,skip_background_review=True,quiet_mode=True,
     fallback_model=None,save_trajectories=False)
