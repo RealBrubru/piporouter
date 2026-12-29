@@ -18,6 +18,8 @@ containers=(--rm --pull never --user "$(id -u):$(id -g)" --cap-drop ALL
   --security-opt no-new-privileges:true --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777
   --mount "type=bind,src=$root/source,dst=/code,readonly"
   --mount "type=bind,src=$root/runtime,dst=/state" --entrypoint node)
+relay_network=(--network none --add-host api.openai.com:127.0.0.1 --add-host openrouter.ai:127.0.0.2
+  --sysctl net.ipv4.ip_unprivileged_port_start=443 -e DOGFOOD_RELAY=1)
 assert_stopped() {
   if systemctl --user is-active --quiet "$unit" || docker container inspect "$name" >/dev/null 2>&1; then
     echo "Stop the dedicated service before offline maintenance." >&2
@@ -26,12 +28,8 @@ assert_stopped() {
 }
 case ${1:-status} in
   serve)
-    supervise=()
-    if [[ -d runtime/openai ]]; then
-      # Keeps the credential inventory and reported usage fresh for the OpenAI lane.
-      supervise=(python3 -B inventory.py supervise runtime/settings.json runtime/conventional-inventory.json --)
-    fi
-    exec "${supervise[@]}" flock -n "$root/owner.lock" docker run "${containers[@]}" --network host --stop-timeout 105 \
+    exec flock -n "$root/owner.lock" python3 -B relay.py --dogfood "$port" -- docker run "${containers[@]}" \
+      "${relay_network[@]}" --stop-timeout 105 \
       --name "$name" -e "DOGFOOD_PORT=$port" --health-interval 15s --health-start-period 5s --health-timeout 4s \
       --health-cmd 'node --no-warnings /code/scripts/hermes-dogfood-health.mjs' \
       "$image" --no-warnings /code/scripts/hermes-dogfood.mjs serve
@@ -53,7 +51,7 @@ case ${1:-status} in
     exec 9>"$root/owner.lock"; flock -n 9
     assert_stopped
     test ! -e runtime/protected
-    python3 provision.py | docker run -i "${containers[@]}" --network host "$image" \
+    python3 provision.py | python3 -B relay.py --dogfood "$port" -- docker run -i "${containers[@]}" "${relay_network[@]}" "$image" \
       --no-warnings /code/scripts/hermes-dogfood-provision.mjs
     ;;
   provision-openai)

@@ -115,8 +115,12 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
       return { reason: source.diagnostics?.local?.coverageReason ?? "guard_coverage_unavailable" };
     }
     const evidenceRevision = opaqueId(source.revision);
-    // Usage the provider reported before a same-day admission counts against the local cap.
-    const used = ledger.used + BigInt(source.priorTokens ?? "0");
+    // The dedicated key's provider total can overlap local measurements.
+    // A higher provider total challenges exclusive coverage and cannot be attributed.
+    const prior = source.priorUsage;
+    const measured = (ledger.observed ?? 0n) + BigInt(prior?.previousTokens ?? "0");
+    if (prior && BigInt(prior.credentialTokens) > measured) return { reason: "dedicated_usage_unattributed" };
+    const used = prior ? BigInt(prior.externalTokens) + measured + ledger.pending : ledger.used;
     const settings = JSON.parse(row.settings);
     if (!diagnostic && settings.estimator && submission.model !== settings.estimator.model) {
       return { reason: "guard_estimate_unavailable" };

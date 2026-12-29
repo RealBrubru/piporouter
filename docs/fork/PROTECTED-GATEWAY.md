@@ -26,11 +26,15 @@ be sealed after midnight when all of these hold:
   the day measured. After a crash, admission waits for the next UTC day.
 - No submission in the scope is unresolved.
 
-The reported tokens are recorded in the coverage receipt and count against the local
-cap, together with this ledger's own consumption. Tokens present in both are counted
-twice, which is the conservative direction. Counters are never reset and replaced
-receipts are kept. Usage that the provider had not reported yet, and use by other keys
-after admission, are not covered. The owner accepts that risk at provisioning.
+The receipt records the observed split by project and API key. Capacity uses other
+credentials' reported usage, the dedicated key's locally measured total and open
+reservations. Verified, closed earlier stores contribute deduplicated same-day
+measurements. A higher provider total for the dedicated key blocks dispatch
+because exclusive coverage cannot account for it. A clean reseal keeps the former
+receipt and carries its usage floor forward. Same-day dispatch stays closed when
+the observation expires and a valid replacement is unavailable. Collector time
+records when usage was observed. It does not establish a completeness watermark
+or a remaining provider allowance.
 
 With this option the gateway also seals the next window in the same process before
 midnight.

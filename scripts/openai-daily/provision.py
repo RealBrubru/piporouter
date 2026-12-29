@@ -50,7 +50,7 @@ def verify_project_key(issued, project_id, admin_key, read=read_object):
     return {**key, "expires_at": expires_at}
 
 
-def check_previous_store(path, credential):
+def check_previous_store(path, credential, start=None):
     """An earlier ledger of the same credential must be closed, with every submission measured."""
     if not Path(path).is_absolute() or (Path(path).parent / ".quota-guard-owner").exists():
         raise ValueError("in use")
@@ -59,8 +59,18 @@ def check_previous_store(path, credential):
         keys = [json.loads(row[0]).get("apiKey") for row in database.execute("SELECT data FROM providerConnections")]
         if (credential not in keys
                 or database.execute("SELECT 1 FROM inferenceCoverageEpochs WHERE closedAt IS NULL").fetchone()
-                or database.execute("SELECT 1 FROM quotaEnforcementDecisions WHERE state NOT IN ('measured','released','denied')").fetchone()):
+                or database.execute("SELECT 1 FROM quotaEnforcementDecisions WHERE state NOT IN ('measured','released','denied')").fetchone()
+                or database.execute("""SELECT 1 FROM inferenceAttempts a LEFT JOIN quotaEnforcementDecisions d ON d.attemptId=a.id
+                    WHERE a.dispatchAt IS NOT NULL AND (d.state IS NOT 'measured' OR d.usageEventId IS NOT (
+                        SELECT eventId FROM inferenceAttemptEvents e WHERE e.attemptId=a.id AND e.kind='usage'
+                        ORDER BY e.version DESC LIMIT 1))""").fetchone()):
             raise ValueError("unresolved")
+        if start is None:
+            return []
+        return database.execute("""SELECT d.attemptId, d.measured FROM quotaEnforcementDecisions d
+            JOIN inferenceAttempts a ON a.id=d.attemptId JOIN providerConnections c ON c.id=a.connectionId
+            WHERE c.provider='openai' AND json_extract(c.data,'$.apiKey')=? AND d.state='measured' AND d.windowStart=?""",
+                                (credential, start)).fetchall()
     finally:
         database.close()
 
@@ -96,7 +106,8 @@ def main():
         if not path.is_file() or stat.S_IMODE(path.stat().st_mode) & 0o077:
             sys.exit("The response file must exist and be readable only by you (chmod 600).")
         issued = json.loads(path.read_text())
-        if isinstance(issued, dict) and isinstance(issued.get("issuance"), dict):
+        reused = isinstance(issued, dict) and isinstance(issued.get("issuance"), dict)
+        if reused:
             organization, project, issued = str(issued.get("openAiOrganizationId")), str(issued.get("projectId")), issued["issuance"]
         else:
             organization = ask(terminal, "OpenAI organization ID: ")
@@ -113,9 +124,18 @@ def main():
             or not isinstance(key.get("value"), str) or not key["value"] or key["value"].strip() != key["value"]):
         sys.exit("The file is not a service account creation response with its key.")
 
+    start = int(time.time()) // 86400 * 86400000
+    earlier = {}
     try:
-        for previous in settings.get("previousStores", []):
-            check_previous_store(previous, key["value"])
+        previous_stores = settings.get("previousStores", [])
+        if not isinstance(previous_stores, list) or (same_day and reused and not previous_stores):
+            raise ValueError("previous stores required for reuse")
+        for previous in previous_stores:
+            for attempt, tokens in check_previous_store(previous, key["value"], start):
+                if not isinstance(tokens, str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,18})", tokens):
+                    raise ValueError("unmeasured usage")
+                if earlier.setdefault(attempt, tokens) != tokens:
+                    raise ValueError("conflicting usage")
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         sys.exit("An earlier protected store of this credential is unreadable, in use or has unresolved submissions. Nothing was stored.")
 
@@ -148,7 +168,7 @@ def main():
                "serviceAccountId": issued["id"], "checkedAt": int(time.time() * 1000)}
     json.dump({
         "model": model, "localApiKey": local_key, "strategy": "priority_order", "allowColdStart": True,
-        "conversation": True, "resumeAfterIdle": True, **({"sameDayAdmission": True} if same_day else {}), "reasoningEffort": settings["reasoningEffort"],
+        "conversation": True, "resumeAfterIdle": True, **({"sameDayAdmission": True, "previousUsage": {"windowStart": start, "tokens": str(sum(map(int, earlier.values())))}} if same_day else {}), "reasoningEffort": settings["reasoningEffort"],
         "inputPaddingPercent": settings["inputPaddingPercent"], "maxBodyBytes": settings["bodyBytes"],
         "maxCompletionTokens": settings["maxCompletionTokens"],
         "credentialInventory": {"storeDigests": observed["storeDigests"]},

@@ -509,6 +509,30 @@ it("connects the explicit gateway budget mode using the protected OpenRouter sto
   expect(sent).toHaveLength(1);
 });
 
+it("closes only the opted-in OpenRouter scope while a zero-cost send is indeterminate", async () => {
+  await start({ variant: free });
+  await runtime.close();
+  runtime = null;
+  const localKey = "pr-protected-" + "b".repeat(64);
+  db.run("UPDATE apiKeys SET key=? WHERE id='pilot'", [localKey]);
+  db.run("INSERT INTO kv(scope,key,value) VALUES ('budgetExecutionPilot','listener',?)",
+    [JSON.stringify({ provider: "openrouter", model, connectionIds: [id] })]);
+  runtime = await createProtectedGateway({ db, conventionalDb: { all: () => [] }, mode: "budget_manager",
+    expectedKeyId: "pilot", budgetProofKey: proofKey, now, budgetUnsettledScope: policy.scopeId,
+    loopbackOrigin: "http://127.0.0.1:" + upstream.address().port });
+  const request = () => new Request("http://127.0.0.1/v1/chat/completions", { method: "POST",
+    headers: { authorization: "Bearer " + localKey, "content-type": "application/json" },
+    body: JSON.stringify({ model: "openrouter/" + model, messages: [{ role: "user", content: "fixture" }], max_completion_tokens: 32 }) });
+  reply = res => completion(res, { usage: false, cost: "0" });
+  await runtime.handle(request());
+  expect(records()).toMatchObject([{ state: "dispatch_possible", reserved: "0" }]);
+  const second = await runtime.handle(request());
+  expect(second.status).toBe(403);
+  expect(await second.json()).toEqual({ error: { code: "unresolved_submission" } });
+  expect(dispatches()).toHaveLength(1);
+  expect(sent).toHaveLength(1);
+});
+
 it("refuses unavailable protected routing without handing off to conventional routing", async () => {
   const request = new Request("http://127.0.0.1/v1/chat/completions", { method:"POST",
     headers:{authorization:"Bearer pr-protected-"+"b".repeat(64)} });

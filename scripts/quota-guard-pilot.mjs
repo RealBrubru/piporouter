@@ -49,7 +49,7 @@ async function main() {
   if (command === "init") {
     const input = await readPrivateInput();
     const { model, localApiKey, inputPaddingPercent, maxBodyBytes, maxCompletionTokens, strategy = "quota_first" } = input;
-    const { conversation, reasoningEffort, resumeAfterIdle, credentialInventory, sameDayAdmission } = input;
+    const { conversation, reasoningEffort, resumeAfterIdle, credentialInventory, sameDayAdmission, previousUsage } = input;
     const profile = { model, inputPaddingPercent, maxBodyBytes, maxCompletionTokens,
       ...(conversation === undefined ? {} : { conversation }), ...(reasoningEffort === undefined ? {} : { reasoningEffort }) };
     const entries = multi || unified ? input.connections : [input];
@@ -68,7 +68,9 @@ async function main() {
     const { OPENAI_SCOPE_CHECK } = await import("../src/lib/quota/openAiProtectedRequest.js");
     if (!isOpenAiGuardProfile(profile) || typeof localApiKey !== "string" || (!/^[a-f0-9]{64}$/.test(localApiKey) && !validProtectedGatewayKey(localApiKey)) ||
         (resumeAfterIdle !== undefined && (typeof resumeAfterIdle !== "boolean" || !multi || input.connections.length !== 1)) ||
-        (sameDayAdmission !== undefined && (sameDayAdmission !== true || !resumeAfterIdle)) ||
+        (sameDayAdmission !== undefined && (sameDayAdmission !== true || !resumeAfterIdle ||
+          !Number.isSafeInteger(previousUsage?.windowStart) || previousUsage.windowStart < 0 || previousUsage.windowStart % 86_400_000 !== 0 ||
+          typeof previousUsage.tokens !== "string" || !/^(?:0|[1-9][0-9]{0,18})$/.test(previousUsage.tokens))) ||
         Boolean(resumeAfterIdle) !== (credentialInventory !== undefined) ||
         (credentialInventory !== undefined && (!Array.isArray(credentialInventory?.storeDigests) ||
           !credentialInventory.storeDigests.length || !credentialInventory.storeDigests.every(store => /^[a-f0-9]{64}$/.test(store)) ||
@@ -165,7 +167,7 @@ async function main() {
         if (!writeSmartRouterPreferences(db, { ...defaults, strategy, priorityOrder: allIds,
           allowedModes: unified ? ["quota_guard", "budget_manager"] : ["quota_guard"], allowMonetarySpend: true,
           allowColdStart: (unified || validProtectedGatewayKey(localApiKey)) && input.allowColdStart === true })) throw new Error();
-        db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot',?,?)", [fleetKey, JSON.stringify({ profile, connectionIds, ...(resumeAfterIdle ? { resumeAfterIdle, credentialInventory: { storeDigests: credentialInventory.storeDigests } } : {}), ...(sameDayAdmission ? { sameDayAdmission } : {}), ...(unified ? { budgetConnectionIds: budgetIds,
+        db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot',?,?)", [fleetKey, JSON.stringify({ profile, connectionIds, ...(resumeAfterIdle ? { resumeAfterIdle, credentialInventory: { storeDigests: credentialInventory.storeDigests } } : {}), ...(sameDayAdmission ? { sameDayAdmission, previousUsage } : {}), ...(unified ? { budgetConnectionIds: budgetIds,
           allowBudgetTransition: budget.allowTransition === true } : {}) })]);
       }
     } finally {

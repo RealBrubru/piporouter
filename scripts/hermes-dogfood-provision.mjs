@@ -1,3 +1,4 @@
+import { startDogfoodEgress } from "./hermes-dogfood-relay.mjs";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createOpenRouterResourceClient } from "../src/lib/openrouter/client.js";
@@ -28,6 +29,7 @@ async function configureDailyLimit(scopeId, limit) {
   }
 }
 
+const egress = process.env.DOGFOOD_RELAY === "1" ? await startDogfoodEgress("/state") : [];
 try {
   const input = JSON.parse(readFileSync(0,"utf8"));
   const expected = input.connections[0].route.endpoint;
@@ -54,4 +56,7 @@ try {
 } catch {
   console.error("Provisioning refused. Verify the dedicated credential, exact free route and a fresh private store.");
   process.exitCode = 1;
+}
+finally {
+  for (const relay of egress) relay.close();
 }

@@ -15,7 +15,10 @@ DAY = 86400
 INTERVAL = 20
 USAGE_SCOPE = json.dumps(["1d", ["api_key_id", "model", "project_id", "service_tier"], {}], separators=(",", ":"))
 USAGE_QUERY = """SELECT o.externalId, b.data, b.collectedAt FROM quotaBuckets b JOIN quotaOrganizations o ON o.id=b.organizationId
-  WHERE o.provider='openai' AND b.source='usage' AND b.scope=? AND b.bucketStart=?"""
+  JOIN quotaCollectionState c ON c.organizationId=b.organizationId AND c.source=b.source AND c.scope=b.scope
+  WHERE o.provider='openai' AND b.source='usage' AND b.scope=? AND b.bucketStart=?
+  AND json_extract(c.lastSuccess,'$.collectionId')=b.collectionId
+  AND json_extract(c.lastAttempt,'$.outcome')='success'"""
 # Runs inside a container that owns its store. Only hashes and token counts leave it.
 CONTAINER_READER = """
 import { DatabaseSync } from "node:sqlite";
@@ -78,21 +81,31 @@ def read_usage(database, start):
 
 
 def reported_usage(rows, start):
-    """Every reported token of the organization today, whatever the model, project or tier."""
+    """Keep a disjoint breakdown by credential and project for admission."""
     found = []
     for organization, text, collected in rows:
         try:
             data = json.loads(text)
-            tokens = 0
+            window = data["window"]
+            if window["start"] > start or window["end"] <= start:
+                continue
+            counts = {}
             for row in data["rows"]:
-                counts = (row["input_tokens"], row["output_tokens"])
-                if any(type(count) is not int or count < 0 for count in counts):
+                quantity = (row["input_tokens"], row["output_tokens"])
+                if any(type(count) is not int or count < 0 for count in quantity):
                     raise ValueError
-                tokens += sum(counts)
-            observed = min(collected, data["window"]["end"] * 1000)
+                if not sum(quantity):
+                    continue
+                key, project = row["api_key_id"], row["project_id"]
+                if not isinstance(key, str) or not key or not isinstance(project, str) or not project:
+                    raise ValueError("unattributed usage")
+                pair = hashlib.sha256(json.dumps([project, key], separators=(",", ":")).encode()).hexdigest()
+                counts[pair] = counts.get(pair, 0) + sum(quantity)
+            observed = min(collected, window["end"] * 1000)
         except (ValueError, KeyError, TypeError):
-            continue  # unreadable evidence is absent evidence
-        found.append({"organizationDigest": organization, "windowStart": start * 1000, "observedAt": observed, "tokens": str(tokens)})
+            continue  # Unattributed or incomplete observations cannot open admission.
+        found.append({"organizationDigest": organization, "windowStart": start * 1000, "observedAt": observed,
+                      "counts": {pair: str(tokens) for pair, tokens in counts.items()}})
     return found
 
 

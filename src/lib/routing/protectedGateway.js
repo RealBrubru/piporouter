@@ -35,7 +35,7 @@ const refuse = protectedGatewayError;
 const MODES = new Set(["quota_guard", "budget_manager", "unified", "multi_provider"]);
 
 export async function createProtectedGateway({ db, conventionalDb, conventionalCredentialInventory, mode, expectedKeyId, budgetProofKey,
-  now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, drainMarginMs = 0, toolDiagnostics, verifyGeminiProject, verifyAnthropicConsole, anthropicManualPilot = false, anthropicFollowupAttemptId, trialProvider, trialDiagnostic }) {
+  now = Date.now, loopbackOrigin, loopbackOrigins, timeoutMs, drainMarginMs = 0, budgetUnsettledScope, toolDiagnostics, verifyGeminiProject, verifyAnthropicConsole, anthropicManualPilot = false, anthropicFollowupAttemptId, trialProvider, trialDiagnostic }) {
   if (!MODES.has(mode)) throw new Error("Invalid protected gateway mode");
   const key = db.get("SELECT key FROM apiKeys WHERE id=?", [expectedKeyId])?.key;
   if (!validProtectedGatewayKey(key)) throw new Error("Provision a protected gateway local key");
@@ -78,7 +78,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
           !required.storeDigests.every(store => inventory.storeDigests.includes(store))))) {
       return null;
     }
-    return { observedAt, hashes: new Set(fingerprints) };
+    return { observedAt, hashes: new Set(fingerprints), snapshot: inventory };
   };
   const initial = fingerprintCheck ? currentFingerprints() : null;
   if (fingerprintCheck && !initial) {
@@ -107,7 +107,10 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     const evidence = await verifyAnthropicConsole(input);
     return evidence && { ...evidence, validUntil: Math.min(evidence.validUntil, initial.observedAt + 60_000) };
   } : verifyAnthropicConsole;
-  const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs, isGatewayCurrent: () => windowOpen() && allowed() };
+  const budgetHasUnsettled = () => budgetUnsettledScope !== undefined && Boolean(db.get(
+    "SELECT 1 FROM budgetCommitments WHERE scopeId=? AND state='dispatch_possible' LIMIT 1", [budgetUnsettledScope]));
+  const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs,
+    isGatewayCurrent: () => windowOpen() && allowed() && !budgetHasUnsettled() };
   const providerAdapter = provider === "anthropic"
     ? createAnthropicBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
       connectionId: config.connectionIds[0], verify: verifyAnthropic, followupAttemptId: anthropicFollowupAttemptId, nativePilot: anthropicManualPilot && loopbackOrigin === undefined }) : provider === "openrouter"
@@ -122,7 +125,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     : createSmartRouterExecution({ ...options, model: config.profile.model, profile: config.profile,
       connectionIds: config.connectionIds, resealBeforeWindow: true, resumeAfterIdle: config.resumeAfterIdle === true });
   const pending = new Set();
-  let shutdown, admitting;
+  let shutdown, admitting, activePrior;
   staged = Boolean(executor.stage);
 
   // Usage of the whole organization today, as last reported by the provider to a
@@ -131,12 +134,24 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     const start = Math.floor(at / DAY) * DAY;
     if (config.sameDayAdmission !== true || at >= start + DAY - drainMarginMs || sameDayRefused === start) return null;
     try {
-      const inventory = readInventory();
-      const { externalId } = db.get(`SELECT o.externalId FROM quotaConnectionBindings b JOIN quotaOrganizations o ON o.id=b.organizationId
+      const inventory = currentFingerprints()?.snapshot;
+      const { externalId, projectId, apiKeyId } = db.get(`SELECT o.externalId,b.projectId,b.apiKeyId
+        FROM quotaConnectionBindings b JOIN quotaOrganizations o ON o.id=b.organizationId
         WHERE b.connectionId=? AND b.validTo IS NULL`, [config.connectionIds[0]]);
-      const digest = createHash("sha256").update(externalId).digest("hex");
-      return inventory.usage.filter(item => item.organizationDigest === digest && validPriorUsage(item, { start, end: start + DAY }, at))
-        .sort((a, b) => b.observedAt - a.observedAt)[0] ?? null;
+      const digest = value => createHash("sha256").update(value).digest("hex");
+      const organization = digest(externalId), key = digest(JSON.stringify([projectId, apiKeyId]));
+      const previousTokens = config.previousUsage?.windowStart === start ? config.previousUsage.tokens : "0";
+      const candidates = inventory?.usage?.filter(item => item.organizationDigest === organization && item.windowStart === start)
+        .map(({ observedAt, counts }) => {
+          if (!counts || Object.entries(counts).some(([id, count]) => !/^[a-f0-9]{64}$/.test(id) ||
+              typeof count !== "string" || !/^(?:0|[1-9][0-9]{0,18})$/.test(count))) return null;
+          const external = Object.entries(counts).reduce((total, [id, count]) => id === key ? total : total + BigInt(count), 0n);
+          return { externalTokens: String(external), credentialTokens: counts[key] ?? "0", previousTokens, observedAt };
+        }).filter(item => validPriorUsage(item, { start, end: start + DAY }, at))
+        .sort((a, b) => b.observedAt - a.observedAt) ?? [];
+      const [latest, other] = candidates;
+      if (latest?.observedAt === other?.observedAt && JSON.stringify(latest) !== JSON.stringify(other)) return null;
+      return latest ?? null;
     } catch { return null; }
   };
 
@@ -144,8 +159,9 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     const at = now(), start = Math.floor(at / DAY) * DAY;
     const prior = reportedUsage(at);
     window = undefined;
+    activePrior = null;
     if (prior) {
-      try { window = await executor.stage(start, prior); return; }
+      try { window = await executor.stage(start, prior); activePrior = prior; return; }
       catch { sameDayRefused = start; } // the next window has its own checks
     }
     window = await executor.stage(start + DAY);
@@ -155,7 +171,11 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   async function maintain() {
     if (!staged || closing) return;
     const at = now();
-    if (window && at < window.end - drainMarginMs && (at >= window.start || !reportedUsage(at))) return;
+    if (window && at < window.end - drainMarginMs) {
+      if (at >= window.start && (!activePrior || validPriorUsage(activePrior, window, at + 5 * 60_000))) return;
+      const fresh = reportedUsage(at);
+      if (at < window.start ? !fresh : fresh && fresh.observedAt <= activePrior.observedAt) return;
+    }
     admitting ??= admit().finally(() => { admitting = undefined; });
     await admitting;
   }
@@ -177,6 +197,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
       return refuse(415, "protected_json_required", mode);
     }
     if (!allowed()) return refuse(503, "protected_inventory_unavailable", mode);
+    if (budgetHasUnsettled()) return refuse(403, "unresolved_submission", mode);
     if (!windowOpen()) {
       return refuse(503, "protected_utc_admission_unavailable", mode);
     }

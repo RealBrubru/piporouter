@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { startDogfoodEgress } from "./hermes-dogfood-relay.mjs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
 
@@ -65,6 +66,7 @@ async function main() {
     return;
   }
   if (command !== "serve" || !Number.isSafeInteger(port) || port < 1024 || port > 65535) throw new Error("configuration");
+  const egress = process.env.DOGFOOD_RELAY === "1" ? await startDogfoodEgress(state) : [];
   const { protectedGatewayFile } = await import("../src/lib/routing/protectedGatewayStore.js");
   const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
   const { createProtectedGateway } = await import("../src/lib/routing/protectedGateway.js");
@@ -90,11 +92,12 @@ async function main() {
       const current = () => bindings.resolve(id, model, Date.now());
       const binding = current();
       const configuredCount = db.get("SELECT value FROM kv WHERE scope='budgetDailySubmissionLimits' AND key='hermes-dogfood'")?.value;
-      if (!zero(binding) || binding.profile.maxCompletionTokens !== settings.maxCompletionTokens ||
+      if (!zero(binding) || binding.scopeId !== "hermes-dogfood" || binding.profile.maxCompletionTokens !== settings.maxCompletionTokens ||
           !Number.isSafeInteger(settings.dailySubmissionLimit) || settings.dailySubmissionLimit < 1 ||
           JSON.parse(configuredCount ?? "null") !== settings.dailySubmissionLimit) throw new Error("unapproved economics or capacity");
       // This inventory has no conventional handler or credential store.
-      gateway = await createProtectedGateway({ db, conventionalDb:{all:()=>[]}, mode:"budget_manager", expectedKeyId, budgetProofKey:proofKey });
+      gateway = await createProtectedGateway({ db, conventionalDb:{all:()=>[]}, mode:"budget_manager", expectedKeyId, budgetProofKey:proofKey,
+        budgetUnsettledScope:binding.scopeId });
       const client = createOpenRouterResourceClient();
       const lifecycle = createOpenRouterLifecycle(db, { proofKey, client });
       const currentLifecycle = lifecycle.status(id);
@@ -156,7 +159,13 @@ async function main() {
   const listener = createGuardPilotListener({
     handle: request => stopping ? reply(503,"dogfood_stopped") : operational.handle(request),
   }, { maxBodyBytes:Math.max(...Object.values(lanes).map(lane => lane.maxBodyBytes)) });
-  await new Promise((resolve,reject) => listener.once("error",reject).listen(port,"127.0.0.1",resolve));
+  if (process.env.DOGFOOD_RELAY === "1") {
+    const socket = join(state, "ingress.sock");
+    rmSync(socket, { force: true });
+    await new Promise((resolve,reject) => listener.once("error",reject).listen(socket,resolve));
+  } else {
+    await new Promise((resolve,reject) => listener.once("error",reject).listen(port,"127.0.0.1",resolve));
+  }
   console.log("PipoRouter dogfood listening on IPv4 loopback.");
   void openAiLane?.start();
   for (const signal of ["SIGTERM","SIGINT"]) process.once(signal, async () => {
@@ -175,6 +184,7 @@ async function main() {
       console.warn("Dogfood shutdown needs offline inspection.");
     } finally {
       db?.close();
+      for (const relay of egress) relay.close();
       listener.closeAllConnections();
     }
   });

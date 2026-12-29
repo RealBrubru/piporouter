@@ -123,10 +123,10 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
           if (inventory?.rows.length !== 1 || inventory.rows[0].id !== id ||
               currentInventory?.revision !== inventory.revision) throw new Error("admission_inventory_incompatible");
           const key = guardCoverageKey(scope, window.start);
-          const value = JSON.stringify({ kind: GUARD_ADMISSION_KIND, evidenceId: randomUUID(),
+          const receipt = { kind: GUARD_ADMISSION_KIND, evidenceId: randomUUID(),
             epochId, ownerId, sealedAt: at, inventoryRevision: inventory.revision, policyRevision: scope.policyRevision,
             ...(fleet ? { connectionIds: fleet } : {}), ...(budget ? { budget } : {}),
-            ...(sameDay ? { priorUsage: { tokens: priorUsage.tokens, observedAt: priorUsage.observedAt } } : {}) });
+            ...(sameDay ? { priorUsage } : {}) };
           const existing = resealBeforeWindow && db.get("SELECT value FROM kv WHERE scope='quotaGuardAdmission' AND key=?", [key]);
           if (existing) {
             // Before the window, the old receipt was never active. Within the same day its
@@ -139,10 +139,17 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
                 (!sameDay && db.get("SELECT 1 FROM inferenceAttempts WHERE epochId=? AND dispatchAt IS NOT NULL", [prior.epochId]))) {
               throw new Error("admission_receipt_already_issued");
             }
+            if (sameDay && prior.priorUsage) {
+              for (const field of ["externalTokens", "credentialTokens", "previousTokens"]) {
+                if (BigInt(prior.priorUsage[field]) > BigInt(receipt.priorUsage[field])) {
+                  receipt.priorUsage = { ...receipt.priorUsage, [field]: prior.priorUsage[field] };
+                }
+              }
+            }
             db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmissionHistory',?,?)", [prior.evidenceId, existing.value]);
-            db.run("UPDATE kv SET value=? WHERE scope='quotaGuardAdmission' AND key=?", [value, key]);
+            db.run("UPDATE kv SET value=? WHERE scope='quotaGuardAdmission' AND key=?", [JSON.stringify(receipt), key]);
           } else {
-            db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmission',?,?)", [key, value]);
+            db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmission',?,?)", [key, JSON.stringify(receipt)]);
           }
           const handle = createOpenAiGuardNativePilot({ db, connectionId: id, model, profile, now, timeoutMs, loopbackOrigin,
             instanceId: ownerId, epochId, requireIssuance: true });

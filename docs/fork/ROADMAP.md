@@ -129,11 +129,11 @@ provisioned. The OpenRouter Hermes instance is the target.
   one shared store and a common logical model. OpenAI also shares conversations with
   the provider, so moving a conversation there needs explicit consent.
 - Show the OpenAI lane on the Dashboard.
-- Restrict container egress to the approved providers. The unified container uses the
-  host network, as the OpenRouter instance already did.
+- Verify the bounded OpenAI and OpenRouter relay during the operator-led cutover.
+  The gateway container uses no attached network.
 - Tools and streaming in the OpenAI lane.
-- Refresh usage reported by OpenAI after admission. It is read once per admission, so
-  later use by other keys of the organization is not counted that day.
+- Reconcile late provider usage and preserve the distinction between report freshness
+  and provider completeness. An attributable same-day snapshot expires after 30 minutes.
 
 ### OpenAI daily use backlog
 

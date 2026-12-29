@@ -32,8 +32,9 @@ const ok = res => {
   res.end(JSON.stringify({ model, choices: [{ finish_reason: "stop", message: { role: "assistant", content: "fine" } }],
     usage: { prompt_tokens: 40, completion_tokens: 8 } }));
 };
-const reported = (tokens, age = MINUTE) => [{ organizationDigest: digest("org_fixture"), windowStart: clock - clock % DAY,
-  observedAt: clock - age, tokens: String(tokens) }];
+const own = digest(JSON.stringify(["proj_fixture", "key_fixture"]));
+const reported = (tokens, age = MINUTE, credential = 0) => [{ organizationDigest: digest("org_fixture"), windowStart: clock - clock % DAY,
+  observedAt: clock - age, counts: { [digest("other")]: String(tokens), [own]: String(credential) } }];
 
 beforeAll(async () => {
   peer = createServer((req, res) => { req.resume().on("end", () => { calls++; respond(res); }); });
@@ -59,7 +60,7 @@ const day = () => gateway.admission()?.start;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "unified-gateway-"));
   calls = 0; respond = ok; clock = START; gateway = db = null; usage = () => reported(1000);
-  const input = { model, localApiKey: localKey, inputPaddingPercent: 150, maxBodyBytes: 65536, maxCompletionTokens: 1024,
+  const input = { model, localApiKey: localKey, inputPaddingPercent: 150, maxBodyBytes: 65536, maxCompletionTokens: 1024, previousUsage: { windowStart: today, tokens: "120" },
     conversation: true, reasoningEffort: "low", resumeAfterIdle: true, sameDayAdmission: true, strategy: "priority_order", allowColdStart: true,
     credentialInventory: { storeDigests: [store] },
     connections: [{ openAiOrganizationId: "org_fixture", projectId: "proj_fixture", nominalTokens: 10_000_000,
@@ -98,7 +99,7 @@ describe("admission during the running UTC day", () => {
     ["older than 30 minutes", () => reported(0, 31 * MINUTE)],
     ["from another organization", () => reported(0).map(item => ({ ...item, organizationDigest: digest("org_other") }))],
     ["from yesterday", () => reported(0).map(item => ({ ...item, observedAt: today - 1 }))],
-    ["not a count", () => reported(0).map(item => ({ ...item, tokens: null }))],
+    ["not a count", () => reported(0).map(item => ({ ...item, counts: { [own]: null } }))],
   ])("does not assume zero when the reported usage is %s", async (_label, evidence) => {
     usage = evidence;
     await open();
@@ -122,6 +123,42 @@ describe("admission during the running UTC day", () => {
     expect(db.get("SELECT COUNT(*) AS n FROM kv WHERE scope='quotaGuardAdmissionHistory'").n).toBe(1);
   });
 
+  it("counts dedicated-key usage once and preserves earlier measurements", async () => {
+    const body = { model, messages: [{ role: "user", content: "hello" }], max_completion_tokens: 1024,
+      stream: false, n: 1, reasoning_effort: "low" };
+    const external = 80_000 - 168 - (Math.ceil(Buffer.byteLength(JSON.stringify(body)) * 1.5) + 1024);
+    usage = () => reported(external, MINUTE, 120);
+    await open(); // 120 measured earlier; 120 already in the provider report.
+    expect((await ask()).status).toBe(200);
+    expect(calls).toBe(1);
+    usage = () => reported(external, MINUTE, 168); // Includes the 48 local tokens too.
+    await reopen();
+    expect((await ask()).status).toBe(200);
+    expect(calls).toBe(2);
+  });
+
+  it("refuses provider usage for the dedicated key beyond the verified ledgers", async () => {
+    usage = () => reported(0, MINUTE, 121);
+    await open();
+    expect((await ask()).status).toBe(403);
+    expect(calls).toBe(0);
+  });
+
+  it("refuses a stale same-day observation even after admission and reopens only with fresh evidence", async () => {
+    const first = reported(1000);
+    usage = () => first;
+    await open();
+    clock += 31 * MINUTE;
+    await ask();
+    expect(calls).toBe(0);
+    await gateway.maintain();
+    expect(day()).toBe(today + DAY);
+    usage = () => reported(1000);
+    await gateway.maintain();
+    expect(day()).toBe(today);
+    expect((await ask()).status).toBe(200);
+  });
+
   it("admits neither today nor tomorrow after an unresolved submission", async () => {
     await open();
     respond = res => { res.writeHead(500, { "content-type": "application/json" }); res.end("{}"); };
@@ -140,6 +177,7 @@ describe("admission during the running UTC day", () => {
     await open();
     expect((await ask()).status).toBe(200);
     const file = join(directory, "store/db/.quota-guard-owner");
+    db.close(); db = gateway = null;
     rmSync(file); // the owner vanished without closing its epoch
     await expect(open()).rejects.toThrow(/unrecovered owner/);
     clock += MINUTE;
@@ -170,8 +208,8 @@ describe("host side", () => {
   it("reads a store through its container and adds up only complete usage rows", () => {
     const result = JSON.parse(python(`
 import json, subprocess, sys, inventory
-rows = [["o1", json.dumps({"rows": [{"input_tokens": 5, "output_tokens": 2}, {"input_tokens": 1, "output_tokens": 0}], "window": {"end": 90000}}), 90500000],
-        ["o2", json.dumps({"rows": [{"input_tokens": 5}], "window": {"end": 90000}}), 90500000], ["o3", "broken", 1]]
+rows = [["o1", json.dumps({"rows": [{"input_tokens": 5, "output_tokens": 2, "api_key_id": "k", "project_id": "p"}, {"input_tokens": 1, "output_tokens": 0, "api_key_id": "k", "project_id": "p"}], "window": {"start": 0, "end": 90000}}), 90500000],
+        ["o2", json.dumps({"rows": [{"input_tokens": 5}], "window": {"start": 0, "end": 90000}}), 90500000], ["o3", "broken", 1]]
 def run(command, **kwargs):
     assert command[:5] == ["docker", "exec", "-i", "box", "node"] and command[-4] == "/data.sqlite"
     return subprocess.CompletedProcess(command, 0, json.dumps({"fingerprints": ["a" * 64], "usage": rows}), "")
@@ -184,7 +222,7 @@ for bad in ({"container": "-v", "path": "/x"}, {"container": "box", "path": "x"}
     except ValueError: refused += 1
 print(json.dumps({"found": len(found), "usage": inventory.reported_usage(usage, 86400), "container": ["box", "/data.sqlite"] in [list(s) for s in stores], "refused": refused}))`));
     expect(result).toEqual({ found: 1, container: true, refused: 4,
-      usage: [{ organizationDigest: "o1", windowStart: 86_400_000, observedAt: 90_000_000, tokens: "8" }] });
+      usage: [{ organizationDigest: "o1", windowStart: 86_400_000, observedAt: 90_000_000, counts: { [digest(JSON.stringify(["p", "k"]))]: "8" } }] });
   });
 
   it("accepts an earlier store of the credential only when it is closed and fully measured", async () => {

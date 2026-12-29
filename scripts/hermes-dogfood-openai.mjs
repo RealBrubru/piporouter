@@ -65,14 +65,18 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
     const receipt = all("SELECT value FROM kv WHERE scope='quotaGuardAdmission' AND json_extract(value,'$.sealedAt')<=? AND key LIKE ?",
       at, `%,${today}]`).map(row => JSON.parse(row.value))[0];
     const unresolved = all("SELECT COUNT(*) AS count FROM quotaEnforcementDecisions WHERE state='dispatch_possible'")[0].count;
+    const inventoryCurrent = inventory?.complete === true && inventory.observedAt <= at && at - inventory.observedAt < 60_000;
+    const prior = receipt?.priorUsage;
     return { ...output,
       admission: unresolved ? "closed: unresolved submission" : state?.reason ? "closed: " + state.reason : !window ? "closed: not started"
         : at < window.start ? "closed until " + new Date(window.start).toISOString()
+        : !inventoryCurrent ? "closed: conventional inventory unavailable"
+        : prior && at - prior.observedAt > 30 * 60_000 ? "closed: prior usage expired"
         : at < window.end - DRAIN_MARGIN_MS ? "open" : "closed until " + new Date(window.end).toISOString(),
-      conventionalInventory: inventory?.complete === true && at - inventory.observedAt < 60_000
+      conventionalInventory: inventoryCurrent
         ? `current, ${inventory.stores} store(s)` : "unavailable",
       localCapTokens: String(settings.localCap), safetyMargin: settings.safetyMargin,
-      today: { reportedBeforeAdmissionTokens: receipt?.priorUsage?.tokens ?? null, measuredTokens: sum("measured", row => row.measured),
+      today: { reportedBeforeAdmissionTokens: receipt?.priorUsage ? String(BigInt(receipt.priorUsage.externalTokens) + BigInt(receipt.priorUsage.credentialTokens)) : null, measuredTokens: sum("measured", row => row.measured),
         unresolvedEstimatedTokens: sum("dispatch_possible", row => JSON.parse(row.submission).estimate.tokens), submissions: rows.length },
       unresolvedAllTime: unresolved };
   } finally {

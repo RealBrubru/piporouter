@@ -11,6 +11,7 @@ import time
 import inventory
 
 DESTINATION = ("api.openai.com", 443)
+OPENROUTER_DESTINATION = ("openrouter.ai", 443)
 CONNECT_TIMEOUT = 10
 # Longest silence from OpenAI. The gateway's 90 s total deadline must expire first.
 IDLE_TIMEOUT = 150
@@ -53,55 +54,75 @@ def serve(listener, connect):
     threading.Thread(target=accept, daemon=True).start()
 
 
-def openai():
-    upstream = socket.create_connection(DESTINATION, timeout=CONNECT_TIMEOUT)
+def connect_provider(destination):
+    upstream = socket.create_connection(destination, timeout=CONNECT_TIMEOUT)
     upstream.settimeout(IDLE_TIMEOUT)
     return upstream
 
 
-def gateway():
+def local_gateway():
     peer = socket.socket(socket.AF_UNIX)
     peer.connect("ingress.sock")
     return peer
 
 
+def listen_private(name, connect):
+    Path(name).unlink(missing_ok=True)
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(name)
+    serve(listener, connect)
+    return listener
+
+
 def main():
-    port, separator, command = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+    args = sys.argv[1:]
+    dogfood = args[0] == "--dogfood"
+    if dogfood:
+        args = args[1:]
+    port, separator, *command = args
     if separator != "--" or not command:
-        sys.exit("Usage: relay.py PORT -- COMMAND")
+        sys.exit("Usage: relay.py [--dogfood] PORT -- COMMAND")
     os.umask(0o077)
-    # Short relative names keep the Unix socket paths within the system limit.
-    root = Path(__file__).resolve().parent
-    os.chdir(root / "runtime")
+    # Relative socket names fit even when the runtime directory has a long name.
+    os.chdir(Path(__file__).resolve().parent / "runtime")
+    settings_file = Path("settings.json")
+    inventory_enabled = not dogfood or Path("openai/db/data.sqlite").is_file()
 
     def publish():
-        inventory.publish(Path("settings.json"), Path("conventional-inventory.json"))
+        inventory.publish(settings_file, Path("conventional-inventory.json"))
 
     def refresh():
         while True:
-            time.sleep(INVENTORY_INTERVAL)
             try:
                 publish()
             except OSError:
                 print("Conventional inventory could not be published; the previous snapshot will expire.",
                       file=sys.stderr, flush=True)
+            time.sleep(INVENTORY_INTERVAL if not dogfood else inventory.INTERVAL)
 
-    publish()
-    threading.Thread(target=refresh, daemon=True).start()
-    for name in ("egress.sock", "ingress.sock"):
-        Path(name).unlink(missing_ok=True)
-    egress = socket.socket(socket.AF_UNIX)
-    egress.bind("egress.sock")
-    serve(egress, openai)
+    if inventory_enabled:
+        if not dogfood:
+            publish()
+        else:
+            Path("conventional-inventory.json").unlink(missing_ok=True)
+        threading.Thread(target=refresh, daemon=True).start()
+    Path("ingress.sock").unlink(missing_ok=True)
+    sockets = [listen_private("egress.sock", lambda: connect_provider(DESTINATION))]
+    if dogfood:
+        sockets.append(listen_private("openrouter-egress.sock", lambda: connect_provider(OPENROUTER_DESTINATION)))
     ingress = socket.socket()
     ingress.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    ingress.bind(("127.0.0.1", port))
-    serve(ingress, gateway)
+    ingress.bind(("127.0.0.1", int(port)))
+    serve(ingress, local_gateway)
     child = subprocess.Popen(command)
     for number in (signal.SIGTERM, signal.SIGINT):
         # The gateway drains first; egress stays up until it exits.
         signal.signal(number, lambda received, _frame: child.send_signal(received))
-    sys.exit(child.wait())
+    try:
+        sys.exit(child.wait())
+    finally:
+        for listener in [ingress, *sockets]:
+            listener.close()
 
 
 if __name__ == "__main__":

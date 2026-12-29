@@ -5,7 +5,7 @@ umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 daily=$here/../openai-daily
 root=$1 port=$2
-install -m 600 "$daily/inventory.py" "$root/inventory.py"
+install -m 600 "$daily/inventory.py" "$daily/relay.py" "$root/"
 install -m 600 "$daily/provision.py" "$root/provision-openai.py"
 profile=$root/home/profiles/piporouter-openai
 mkdir -p "$profile/home"

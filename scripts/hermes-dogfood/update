@@ -26,6 +26,22 @@ backup=$(mktemp -d "$root/backups/update.XXXXXXXX")
 # A complete copy for rollback before any new submission. The live ledger stays in place.
 cp -a "$root/runtime" "$root/manage" "$root/chat" "$root/chat.py" "$root/provision.py" "$backup/"
 cp -a "$unit" "$backup/gateway.service"
+rollback() {
+  # The service is stopped and no new dispatch can have happened under this lock.
+  # Restore code and settings only. The runtime databases stay in place.
+  if [[ -d $backup/source ]]; then
+    [[ ! -d $root/source ]] || mv "$root/source" "$backup/failed-source"
+    mv "$backup/source" "$root/source"
+    cp -a "$backup/manage" "$backup/chat" "$backup/chat.py" "$backup/provision.py" "$root/"
+    cp -a "$backup/gateway.service" "$unit"
+    cp -a "$backup/runtime/settings.json" "$root/runtime/settings.json"
+    if [[ -f $backup/runtime/source-checkpoint ]]; then
+      cp -a "$backup/runtime/source-checkpoint" "$root/runtime/source-checkpoint"
+    fi
+  fi
+  echo "Update stopped. Inspect the private backup before starting: $backup" >&2
+}
+trap rollback ERR
 mkdir "$root/source.new"
 git -C "$repo" archive "$commit" | tar -x -C "$root/source.new"
 ln -s /app/node_modules "$root/source.new/node_modules"
@@ -38,6 +54,7 @@ sed "s|@ROOT@|$root|g" "$here/templates/gateway.service" > "$unit"
 printf 'application=%s\n' "$commit" > "$root/runtime/source-checkpoint"
 "$root/chat" --check
 "$root/chat" --openai --check
+trap - ERR
 cat <<DONE
 Updated $name to ${commit:0:12}. Nothing was started.
 Rollback, only before a new submission: $backup

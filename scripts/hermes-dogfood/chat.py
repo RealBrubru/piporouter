@@ -67,6 +67,7 @@ refusal_guidance = {
     "openrouter_route_not_approved": "No approved route or credential matches this request.",
     "openrouter_output_limit_exceeded": "The requested output exceeds the approved output limit.",
     "openrouter_parameters_unsupported": "The approved endpoint does not support the requested parameters.",
+    "unresolved_submission": "This provider is paused because an earlier submission is unresolved. Inspect the protected ledger.",
     "daily_submission_limit_reached": "The local UTC daily submission limit has been reached.",
     "insufficient_capacity": "The local USD budget cannot cover this request. Check Budgets before sending again.",
     "protected_inventory_unavailable": "The protected route is unavailable. Check the dogfood service status.",

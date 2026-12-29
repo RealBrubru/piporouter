@@ -55,7 +55,8 @@ const PRIOR_USAGE_MAX_AGE = 30 * 60_000;
  * provider last reported it for that same day. It is never assumed to be zero.
  */
 export function validPriorUsage(prior, window, sealedAt) {
-  return typeof prior?.tokens === "string" && /^(?:0|[1-9][0-9]{0,18})$/.test(prior.tokens) &&
+  const quantity = value => typeof value === "string" && /^(?:0|[1-9][0-9]{0,18})$/.test(value);
+  return quantity(prior?.externalTokens) && quantity(prior?.credentialTokens) && quantity(prior?.previousTokens) &&
     Number.isSafeInteger(prior.observedAt) && prior.observedAt >= window.start && prior.observedAt <= sealedAt &&
     sealedAt < window.end && sealedAt - prior.observedAt <= PRIOR_USAGE_MAX_AGE;
 }
@@ -77,7 +78,7 @@ export function readGuardProtectedCoverage(db, { scope, window, at, epochId, own
       receipt.epochId !== epochId || receipt.ownerId !== ownerId ||
       receipt.policyRevision !== scope.policyRevision ||
       !Number.isSafeInteger(receipt.sealedAt) || receipt.sealedAt < 0 ||
-      (sameDay ? !validPriorUsage(receipt.priorUsage, window, receipt.sealedAt) : receipt.sealedAt > window.start) || at < window.start || at >= window.end) return denied("admission_receipt_unavailable");
+      (sameDay ? !validPriorUsage(receipt.priorUsage, window, receipt.sealedAt) || !validPriorUsage(receipt.priorUsage, window, at) : receipt.sealedAt > window.start) || at < window.start || at >= window.end) return denied("admission_receipt_unavailable");
   const epoch = db.get("SELECT * FROM inferenceCoverageEpochs WHERE id=?", [epochId]);
   if (epoch?.instanceId !== ownerId ||
       ![GUARD_NATIVE_EPOCH, GUARD_NATIVE_LIVE_EPOCH].includes(epoch.instrumentationVersion) ||
@@ -96,7 +97,7 @@ export function readGuardProtectedCoverage(db, { scope, window, at, epochId, own
   if (!inventory || inventory.revision !== receipt.inventoryRevision) return denied("admission_inventory_changed");
 
   if (guardAdmissionHasUnresolved(db, { scope, window, at, epochId, sameDay })) return denied("admission_submissions_unreconciled");
-  return { complete: true, reason: null, evidenceId: receipt.evidenceId, priorTokens: receipt.priorUsage?.tokens ?? "0" };
+  return { complete: true, reason: null, evidenceId: receipt.evidenceId, priorUsage: receipt.priorUsage ?? null };
 }
 
 export function guardAdmissionHasUnresolved(db, { scope, window, at, epochId, sameDay = false }) {
