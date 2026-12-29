@@ -305,6 +305,32 @@ describe("credential identity and exclusivity", () => {
   });
 });
 
+describe("reported admission", () => {
+  it("never reports a refused personal lane as open", async () => {
+    const { readOpenAiStatus } = await import("../../scripts/hermes-dogfood-openai.mjs");
+    await start();
+    expect((await ask(hello)).status).toBe(200);
+    const inventoryFile = join(directory, "inventory.json"), admissionFile = join(directory, "admission.json");
+    writeFileSync(admissionFile, JSON.stringify({ reason: null, admission: gateway.admission() }));
+    const observe = extra => writeFileSync(inventoryFile, JSON.stringify({ stores: 1, ...currentInventory(), ...extra }));
+    const read = async (extra = {}) => (await readOpenAiStatus({ root: join(directory, "store"), inventoryFile, admissionFile,
+      settings: { model: `openai/${model}`, localCap: 1_000_000, safetyMargin: 0.2, bodyBytes: 65536, ...extra } }, clock)).admission;
+    observe();
+    expect(await read()).toBe("open");
+    expect(await read({ bodyBytes: "65536" })).toBe("closed: lane_body_limit_invalid");
+    observe({ storeDigests: [] });
+    expect(await read()).toBe("closed: conventional inventory unavailable");
+    observe({ fingerprints: [createHash("sha256").update(credential).digest("hex")] });
+    expect(await read()).toBe("closed: conventional_credential_conflict");
+    observe();
+    db.run("UPDATE kv SET value=json_set(value,'$.expiresAt',?) WHERE scope='quotaGuardOpenAiIssuance'", [clock]);
+    expect(await read()).toBe("closed: credential_expired");
+    db.run("UPDATE kv SET value=json_set(value,'$.expiresAt',NULL) WHERE scope='quotaGuardOpenAiIssuance'");
+    db.run("DELETE FROM kv WHERE scope='quotaGuardAdmission'");
+    expect(await read()).toBe("closed: admission evidence missing");
+  });
+});
+
 describe("slow answers, shutdown and midnight", () => {
   const margin = { drainMarginMs: 10 * MINUTE };
 

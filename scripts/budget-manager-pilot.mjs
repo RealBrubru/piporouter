@@ -42,15 +42,19 @@ async function main() {
   const { readSmartRouterPreferences, writeSmartRouterPreferences, validId } = await import("../src/lib/routing/smartRouterPreferences.js");
 
   if (command === "init") {
-    const { model, localApiKey, policy, tariff, connections, provider = "openai", strategy = "lowest_estimated_cost", allowColdStart = false, geminiProject } = await stdin();
+    const { model, localApiKey, policy, tariff, connections, provider = "openai", strategy = "lowest_estimated_cost", allowColdStart = false, geminiProject, credits } = await stdin();
     const { exactOpenRouterModel } = await import("../src/lib/modelCatalog/openRouterCatalog.js");
     const openrouter = provider === "openrouter";
     const gemini = provider === "gemini";
     const { BUDGET_EXECUTION_RISK_VERSION } = await import("../src/lib/budget/budgetExecutionConstants.js");
+    const { saveCreditAuthorization, saveCreditIdentity, validCreditAuthorization } = await import("../src/lib/budget/openAiCredits.js");
     if (!["openai", "openrouter", "gemini"].includes(provider) ||
         (openrouter ? !exactOpenRouterModel(model) : typeof model !== "string" || !/^[a-z0-9][a-z0-9_.:-]{0,100}$/.test(model)) ||
         typeof localApiKey !== "string" || (!/^[a-f0-9]{64}$/.test(localApiKey) && !validProtectedGatewayKey(localApiKey)) ||
         (gemini && (!validProtectedGatewayKey(localApiKey) || !geminiProject || connections?.length !== 1 || !allowColdStart)) ||
+        (credits !== undefined && (provider !== "openai" || connections?.length !== 1 || !validProtectedGatewayKey(localApiKey) ||
+          !validCreditAuthorization(credits?.authorization) || !credits.credentialInventory?.storeDigests?.length ||
+          !credits.credentialInventory.storeDigests.every(store => /^[a-f0-9]{64}$/.test(store)))) ||
         typeof allowColdStart !== "boolean" || policy?.zeroAdditionalChargesRequired !== false ||
         !Array.isArray(connections) || !connections.length || connections.length > 8 ||
         connections.some(item => !item || typeof item.providerApiKey !== "string" || !item.providerApiKey.trim() ||
@@ -93,9 +97,14 @@ async function main() {
           route = { revision: "gemini-pilot-v1", projectNumber: number, projectRevision: evidence.revision };
           repo.configureDailySubmissionLimit(policy.scopeId, 1);
         }
-        bindings.enable({ connectionId: id, scopeId: policy.scopeId, model, profile: item.profile, enabled: true,
+        bindings.enable({ connectionId: id, scopeId: policy.scopeId, model,
+          profile: credits ? { ...item.profile, serviceTier: "default" } : item.profile, enabled: true,
           riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION, ...(openrouter || gemini ? { route } : {}) });
         maxBodyBytes = Math.max(maxBodyBytes, item.profile.maxBodyBytes);
+        if (credits) {
+          saveCreditIdentity(db, id, credits.identity);
+          saveCreditAuthorization(db, { connectionId: id, scopeId: policy.scopeId, authorization: credits.authorization });
+        }
       }
       db.run(`INSERT INTO apiKeys(id,key,isActive,createdAt,accessRestricted,accessAllow,connectionPolicy)
         VALUES (?,?,1,?,1,?,?)`, [keyId, localApiKey, stamp, JSON.stringify([provider + "/" + model]),
@@ -103,7 +112,9 @@ async function main() {
       if (!writeSmartRouterPreferences(db, { ...readSmartRouterPreferences(db), strategy, allowColdStart,
         priorityOrder: ids, allowedModes: ["budget_manager"], allowMonetarySpend: true })) throw new Error("Routing consent unavailable");
       db.run("INSERT INTO kv(scope,key,value) VALUES (?,?,?)",
-        [profileScope, profileKey, JSON.stringify({ model, connectionIds: ids, maxBodyBytes, ...(provider !== "openai" ? { provider } : {}) })]);
+        [profileScope, profileKey, JSON.stringify({ model, connectionIds: ids, maxBodyBytes, ...(provider !== "openai" ? { provider } : {}),
+          ...(credits ? { credits: { scopeId: policy.scopeId }, profile: { ...connections[0].profile, model, serviceTier: "default" }, resumeAfterIdle: true,
+            credentialInventory: { storeDigests: credits.credentialInventory.storeDigests } } : {}) })]);
       console.log("Initialized private Budget Manager pilot. Connection IDs in priority order: " + ids.join(", "));
     } finally { db.close(); }
     return;
@@ -135,7 +146,7 @@ async function main() {
   }
   let execution;
   try {
-    const { model, connectionIds, maxBodyBytes, provider = "openai" } = JSON.parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?",
+    const { model, connectionIds, maxBodyBytes, provider = "openai", credits } = JSON.parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?",
       [profileScope, profileKey])?.value ?? "null");
     const proofKey = readFileSync(proofPath);
     if (command === "reconcile" || applyReconciliation) {
@@ -198,6 +209,7 @@ async function main() {
       console.log("Live budget consent revoked. Existing commitments remain recorded.");
       return;
     }
+    if (credits) throw new Error("OpenAI credits require the Protected Gateway");
     if (provider === "gemini") throw new Error("Gemini execution requires the isolated Protected Gateway");
     const { createBudgetManagerExecution } = await import("../src/lib/routing/budgetManagerExecution.js");
     const { createGuardPilotListener } = await import("../src/lib/quota/guardPilotListener.js");

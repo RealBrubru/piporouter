@@ -6,6 +6,7 @@ root=$PWD
 profile=$root/home/profiles/piporouter
 store=protected provision=provision
 [[ " $* " != *' --openai '* ]] || { profile+=-openai; store=openai; provision=provision-openai; }
+[[ " $* " != *' --openai-credits '* ]] || { profile+=-openai-credits; store=openai-credits; provision=provision-openai-credits; }
 if [[ " $* " != *' --check '* && ! -f $root/runtime/$store/db/data.sqlite ]]; then
   echo "Run ./manage $provision before starting a conversation." >&2
   exit 1

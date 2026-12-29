@@ -86,7 +86,8 @@ def main():
     # Relative socket names fit even when the runtime directory has a long name.
     os.chdir(Path(__file__).resolve().parent / "runtime")
     settings_file = Path("settings.json")
-    inventory_enabled = not dogfood or Path("openai/db/data.sqlite").is_file()
+    inventory_enabled = not dogfood or any(
+        Path(store, "db/data.sqlite").is_file() for store in ("openai", "openai-credits"))
 
     def publish():
         inventory.publish(settings_file, Path("conventional-inventory.json"))

@@ -1,5 +1,12 @@
 import { protectedGatewayError } from "./protectedGatewayKey.js";
 
+/** The same bounds as the protected text profile. */
+export const validBodyLimit = value => Number.isSafeInteger(value) && value >= 256 && value <= 65_536;
+
+/** An invalid limit closes only its own lane and never removes the limit of the shared ingress. */
+export const misconfiguredLane = lane => ({ ...lane, maxBodyBytes: 65_536,
+  handle: () => protectedGatewayError(503, "lane_body_limit_invalid") });
+
 /**
  * One ingress for independent protected gateways. The canonical model in the
  * request selects exactly one lane. Each lane keeps its own store, ledger,
@@ -9,11 +16,13 @@ export function createOperationalGateway(lanes, fallbackLane) {
   if (!lanes[fallbackLane]) throw new TypeError("Unknown default lane");
   return {
     async handle(request) {
-      const body = Buffer.from(await request.arrayBuffer());
-      let model;
-      try { model = JSON.parse(body)?.model; } catch { /* The default lane reports the malformed request. */ }
+      let body = Buffer.from(await request.arrayBuffer());
+      let parsed, model;
+      try { parsed = JSON.parse(body); model = parsed?.model; } catch { /* The default lane reports the malformed request. */ }
       const provider = typeof model === "string" ? model.split("/", 1)[0] : fallbackLane;
       const lane = Object.hasOwn(lanes, provider) ? lanes[provider] : lanes[fallbackLane];
+      // A lane may name a second resource of a provider. Its own store sees the canonical model.
+      if (lane.forwardAs) body = Buffer.from(JSON.stringify({ ...parsed, model: lane.forwardAs + model.slice(provider.length) }));
       if (body.length > lane.maxBodyBytes) return protectedGatewayError(413, "guard_pilot_body_too_large");
       return lane.handle(new Request(request.url, { method: request.method, headers: request.headers,
         signal: request.signal, ...(body.length ? { body } : {}) }));

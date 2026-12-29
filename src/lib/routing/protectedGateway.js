@@ -4,12 +4,13 @@ import { createOpenRouterBudgetProvider } from "../openrouter/budgetProvider.js"
 import { createHash, timingSafeEqual } from "node:crypto";
 import { validPriorUsage } from "../quota/quotaGuardCoverage.js";
 import { hasProtectedOpenAiAuth, OPENAI_SCOPE_CHECK } from "../quota/openAiProtectedRequest.js";
+import { assertCreditIdentity, creditRefusal } from "../budget/openAiCredits.js";
 import { createBudgetManagerExecution } from "./budgetManagerExecution.js";
 import { createSmartRouterExecution } from "./smartRouterExecution.js";
 import { createMultiProviderRouting } from "./multiProviderRouting.js";
 import { createUnifiedResourceRouting } from "./unifiedResourceRouting.js";
 import { isProtectedGatewayChat, protectedGatewayError, validProtectedGatewayKey } from "./protectedGatewayKey.js";
-import { gatewayCredentialSet, gatewayCredentialValues } from "./protectedGatewayStore.js";
+import { currentCredentialInventory, gatewayCredentialSet, gatewayCredentialValues, inventoryHasCredential } from "./protectedGatewayStore.js";
 
 const DAY = 86_400_000;
 
@@ -63,22 +64,21 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   const readInventory = typeof conventionalCredentialInventory === "function" ? conventionalCredentialInventory
     : anthropicNative ? () => conventionalCredentialInventory : null;
   const required = config.credentialInventory;
-  if ((required && typeof conventionalCredentialInventory !== "function") || ((config.resumeAfterIdle || config.sameDayAdmission) && !required)) {
+  if ((required && typeof conventionalCredentialInventory !== "function") || ((config.resumeAfterIdle || config.sameDayAdmission || config.credits) && !required)) {
     throw new Error("conventional_inventory_unavailable");
   }
-  if (required) assertDailyIdentity(db, config, now());
+  const credits = config.credits;
+  if (credits && (!budgetMode || provider !== "openai" || config.connectionIds.length !== 1)) throw new Error("credit_resource_unsupported");
+  if (credits) {
+    if (config.profile?.serviceTier !== "default" || assertCreditIdentity(db, config.connectionIds[0], now()).model !== config.model) throw new Error("credit_identity_unverified");
+    budgetUnsettledScope = credits.scopeId;
+  } else if (required) assertDailyIdentity(db, config, now());
+  const creditsRefused = () => credits ? creditRefusal(db, { connectionId: config.connectionIds[0], scopeId: credits.scopeId, at: now() }) : null;
   const fingerprintCheck = readInventory !== null;
   const currentFingerprints = () => {
     let inventory;
     try { inventory = readInventory(); } catch { return null; }
-    const { observedAt, fingerprints } = inventory ?? {};
-    if (!Number.isSafeInteger(observedAt) || observedAt > now() || now() >= observedAt + 60_000 ||
-        !Array.isArray(fingerprints) || !fingerprints.every(value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value)) ||
-        (required && (inventory.complete !== true || !Array.isArray(inventory.storeDigests) || !required.storeDigests?.length ||
-          !required.storeDigests.every(store => inventory.storeDigests.includes(store))))) {
-      return null;
-    }
-    return { observedAt, hashes: new Set(fingerprints), snapshot: inventory };
+    return currentCredentialInventory(inventory, required, now());
   };
   const initial = fingerprintCheck ? currentFingerprints() : null;
   if (fingerprintCheck && !initial) {
@@ -89,10 +89,10 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   let staged = false, sameDayRefused = null;
   const windowOpen = () => !staged || Boolean(window) && (now() >= window.start && now() < window.end - drainMarginMs);
   const credentialsAreExclusive = inventory => {
-    const conventional = fingerprintCheck ? null : gatewayCredentialSet(conventionalDb.all("SELECT data FROM providerConnections"));
     const protectedRows = db.all("SELECT data FROM providerConnections");
-    return protectedRows.every(row => !gatewayCredentialValues(JSON.parse(row.data)).some(value => inventory
-      ? inventory.hashes.has(createHash("sha256").update(value.trim()).digest("hex")) : conventional.has(value)));
+    if (fingerprintCheck) return !inventoryHasCredential(inventory, protectedRows);
+    const conventional = gatewayCredentialSet(conventionalDb.all("SELECT data FROM providerConnections"));
+    return protectedRows.every(row => !gatewayCredentialValues(JSON.parse(row.data)).some(value => conventional.has(value)));
   };
   const allowed = () => {
     if (closing) return false;
@@ -110,7 +110,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   const budgetHasUnsettled = () => budgetUnsettledScope !== undefined && Boolean(db.get(
     "SELECT 1 FROM budgetCommitments WHERE scopeId=? AND state='dispatch_possible' LIMIT 1", [budgetUnsettledScope]));
   const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs,
-    isGatewayCurrent: () => windowOpen() && allowed() && !budgetHasUnsettled() };
+    isGatewayCurrent: () => windowOpen() && allowed() && !budgetHasUnsettled() && creditsRefused() === null };
   const providerAdapter = provider === "anthropic"
     ? createAnthropicBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
       connectionId: config.connectionIds[0], verify: verifyAnthropic, followupAttemptId: anthropicFollowupAttemptId, nativePilot: anthropicManualPilot && loopbackOrigin === undefined }) : provider === "openrouter"
@@ -119,7 +119,8 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
       verify: verifyGeminiProject, live: loopbackOrigin === undefined }) : undefined;
   const executor = multiProvider ? createMultiProviderRouting({ ...options, config, proofKey: budgetProofKey,
     verifyGeminiProject, loopbackOrigins, trialProvider, trialDiagnostic }) : budgetMode ? createBudgetManagerExecution({ ...options, model: config.model, proofKey: budgetProofKey,
-    connectionIds: config.connectionIds, providerAdapter }) : mode === "unified"
+    connectionIds: config.connectionIds, providerAdapter, textProfile: config.profile,
+    ...(credits ? { submissionRefusal: () => budgetHasUnsettled() ? "unresolved_submission" : creditsRefused() } : {}), resumeAfterIdle: config.resumeAfterIdle === true }) : mode === "unified"
     ? createUnifiedResourceRouting({ ...options, model: config.profile.model, profile: config.profile, budgetProofKey, resealBeforeWindow: true,
       guardConnectionIds: config.connectionIds, budgetConnectionIds: config.budgetConnectionIds, allowBudgetTransition: config.allowBudgetTransition })
     : createSmartRouterExecution({ ...options, model: config.profile.model, profile: config.profile,
@@ -199,6 +200,8 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     }
     if (!allowed()) return refuse(503, "protected_inventory_unavailable", mode);
     if (budgetHasUnsettled()) return refuse(403, "unresolved_submission", mode);
+    const creditReason = creditsRefused();
+    if (creditReason) return refuse(403, creditReason, mode);
     if (!windowOpen()) {
       return refuse(503, "protected_utc_admission_unavailable", mode);
     }

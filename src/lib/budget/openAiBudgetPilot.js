@@ -21,18 +21,18 @@ export function createOpenAiBudgetPilot({ db, connectionId, model, proofKey, pre
 
 /** The isolated execution owner provides the certified epoch and sole transport. */
 export function createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs,
-  loopbackOrigin, now = Date.now, providerAdapter, streamOwner }) {
+  loopbackOrigin, now = Date.now, providerAdapter, streamOwner, textProfile }) {
   const bindings = createBudgetExecutionBindings(db, { proofKey, now, provider: providerAdapter?.id });
-  return createBudgetPilot({ db, connectionId, model, now, bindings, instanceId, coverageEpochId: epochId, budgetNative: true, providerAdapter, streamOwner, streamTimeoutMs: timeoutMs,
+  return createBudgetPilot({ db, connectionId, model, now, bindings, instanceId, coverageEpochId: epochId, budgetNative: true, providerAdapter, streamOwner, textProfile, streamTimeoutMs: timeoutMs,
     prepareTransport: stream => providerAdapter ? prepareProtectedSingleSend(providerAdapter.url, { timeoutMs, loopbackOrigin, stream, authHeader: providerAdapter.authHeader, fixedHeaders: providerAdapter.fixedHeaders })
       : prepareOpenAiSingleSend({ timeoutMs, loopbackOrigin }) });
 }
 
-function createBudgetPilot({ db, connectionId, model, now, bindings, prepareTransport, instanceId, coverageEpochId, budgetNative, providerAdapter, streamOwner, streamTimeoutMs }) {
+function createBudgetPilot({ db, connectionId, model, now, bindings, prepareTransport, instanceId, coverageEpochId, budgetNative, providerAdapter, streamOwner, streamTimeoutMs, textProfile }) {
   textId(connectionId, LABEL);
   textId(model, providerAdapter ? /^[a-z0-9_.:/-]{1,149}$/ : LABEL);
   return createOpenAiQuotaPilot({
-    db, connectionId, model, now, mode: "budget_manager", prepareTransport, instanceId, coverageEpochId, budgetNative, providerAdapter, streamOwner, streamTimeoutMs,
+    db, connectionId, model, now, mode: "budget_manager", prepareTransport, instanceId, coverageEpochId, budgetNative, providerAdapter, streamOwner, streamTimeoutMs, textProfile,
     attestSubmission: ({ body, apiKey, submissionIdentity }) => {
       const at = now();
       const binding = db.transaction(() => bindings.resolve(connectionId, model, at, apiKey));

@@ -26,6 +26,19 @@ assert_stopped() {
     exit 1
   fi
 }
+# Builds a store aside and publishes it only when complete, so a failed attempt can simply be repeated.
+# An unpublished store never served a request. A published one is never touched. Needs owner.lock.
+initialize_store() {
+  local store=$1 script=$2; shift 2
+  staging=$root/runtime/.$store.provisioning
+  rm -rf -- "$staging"
+  trap 'rm -rf -- "$staging"' EXIT
+  docker run -i "${containers[@]}" --network none "$image" \
+    --no-warnings "/code/scripts/$script" init "/state/.$store.provisioning" "$@"
+  test -f "$staging/db/data.sqlite"
+  test ! -e "runtime/$store"
+  mv -T -- "$staging" "runtime/$store"
+}
 case ${1:-status} in
   serve)
     exec flock -n "$root/owner.lock" python3 -B relay.py --dogfood "$port" -- docker run "${containers[@]}" \
@@ -60,14 +73,32 @@ case ${1:-status} in
     assert_stopped
     test ! -e runtime/openai || { echo "An OpenAI store already exists. It is never overwritten." >&2; exit 1; }
     input=$(python3 -B provision-openai.py)
-    printf '%s' "$input" | docker run -i "${containers[@]}" --network none "$image" \
-      --no-warnings /code/scripts/quota-guard-pilot.mjs init /state/openai --smart-router-multi
+    initialize_store openai quota-guard-pilot.mjs --smart-router-multi <<< "$input"
     unset input
     echo "OpenAI lane provisioned. Start the service, then run ./manage status."
     ;;
+  provision-openai-credits)
+    # Second OpenAI organization, paid from its API credits. The other stores are not changed.
+    exec 9>"$root/owner.lock"; flock -n 9 || { echo "Stop the dedicated service first." >&2; exit 1; }
+    assert_stopped
+    test ! -e runtime/openai-credits || { echo "A credits store already exists. It is never overwritten." >&2; exit 1; }
+    input=$(python3 -B provision_credits.py)
+    initialize_store openai-credits budget-manager-pilot.mjs <<< "$input"
+    unset input
+    echo "OpenAI credits lane provisioned. Start the service, then run ./manage status."
+    ;;
+  renew-openai-credits)
+    # Approves a new credit grant. The ledger and earlier approvals are kept.
+    exec 9>"$root/owner.lock"; flock -n 9 || { echo "Stop the dedicated service first." >&2; exit 1; }
+    assert_stopped
+    test -f runtime/openai-credits/db/data.sqlite || { echo "Run ./manage provision-openai-credits first." >&2; exit 1; }
+    input=$(python3 -B provision_credits.py --renew)
+    printf '%s' "$input" | docker run -i "${containers[@]}" --network none "$image" \
+      --no-warnings /code/scripts/openai-credits-authorization.mjs /state/openai-credits
+    ;;
   recover)
     store=protected
-    case ${2:-} in '') ;; openai) store=openai ;; *) exit 2 ;; esac
+    case ${2:-} in '') ;; openai|openai-credits) store=$2 ;; *) exit 2 ;; esac
     exec 9>"$root/owner.lock"; flock -n 9
     assert_stopped
     test -f "runtime/$store/db/data.sqlite"
@@ -127,7 +158,7 @@ PY_USD
     mv -T -- "$pending" runtime/settings.json
     ;;
   *)
-    echo "Usage: manage {status|operations|start|stop|restart|provision|provision-openai|recover [openai]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
+    echo "Usage: manage {status|operations|start|stop|restart|provision|provision-openai|provision-openai-credits|renew-openai-credits|recover [openai|openai-credits]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
     exit 2
     ;;
 esac

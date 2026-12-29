@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
@@ -25,17 +26,26 @@ settings = json.loads(settings_path.read_text())
 arguments = sys.argv[1:]
 # One gateway, port and key. The model selects the provider; each keeps its own conversation,
 # so text written for one provider is never sent to the other.
-openai_lane = "--openai" in arguments
-if openai_lane:
-    arguments.remove("--openai")
-    if not isinstance(settings.get("openai"), dict):
-        raise SystemExit("This instance has no OpenAI settings.")
-    settings = settings["openai"]
+lanes = {"--openai": ("openai", "conversation-openai.json", "openai"),
+         "--openai-credits": ("openaiCredits", "conversation-openai-credits.json", "openai-credits")}
+chosen = [option for option in lanes if option in arguments]
+if len(chosen) > 1:
+    raise SystemExit("Choose one provider.")
+conversation_name, provider = "conversation.json", "openrouter"
+for option in chosen:
+    arguments.remove(option)
+    section, conversation_name, provider = lanes[option]
+    if not isinstance(settings.get(section), dict):
+        raise SystemExit("This instance has no settings for that provider.")
+    settings = settings[section]
 output_limit = settings["maxCompletionTokens"]
 continuation_limit = settings.get("maxTextContinuations", 0)
-model = settings.get("model", "openrouter/nvidia/nemotron-3.5-lightning:free")
+model = settings.get("model", "openrouter/nvidia/nemotron-3.5-lightning:free" if provider == "openrouter" else None)
+# The gateway routes by this prefix, so a wrong one would spend another organization's resources.
+if not isinstance(model, str) or not re.fullmatch(re.escape(provider) + r"/[A-Za-z0-9][A-Za-z0-9_.:/-]{0,148}", model):
+    raise SystemExit("The configured model does not belong to the selected provider. Nothing was sent.")
 # The OpenAI daily profile is text only; its reasoning effort is set by the gateway.
-text_only = model.startswith("openai/")
+text_only = provider != "openrouter"
 if type(output_limit) is not int or not 1 <= output_limit <= 1024:
     raise SystemExit("Invalid dogfood output limit.")
 if type(continuation_limit) is not int or not 0 <= continuation_limit <= 3:
@@ -90,6 +100,21 @@ refusal_guidance = {
         "The submission may have reached OpenAI and its usage is unknown. It stays recorded as unresolved, is not "
         "retried and will close later windows. Run ./manage status and read the OpenAI daily use runbook."),
     "guard_admission_invalidated": "The sealed admission is no longer valid. Nothing was sent. Run ./manage status.",
+    "openai_credits_provisioning_required": "The credits lane is not provisioned. Run ./manage stop, provision-openai-credits and start.",
+    "openai_credits_admission_closed": "The credits lane is closed and nothing was sent. Run ./manage status to see the reason.",
+    "credit_authorization_required": "The API credits have no valid approval. Nothing was sent. Run ./manage renew-openai-credits.",
+    "credit_authorization_expired": (
+        "The approval for this credit grant ended, so nothing was sent. If OpenAI granted new credits, stop the service "
+        "and run ./manage renew-openai-credits."),
+    "credit_identity_unverified": "The project key's verified binding is unavailable or expired. Nothing was sent.",
+    "credit_terms_changed": "The approved tariff or budget limits changed. Nothing was sent.",
+    "credit_grant_limit_reached": "The local limit for this credit grant is used up. Nothing was sent.",
+    "daily_limit_reached": "The local USD daily limit is used up. Nothing was sent.",
+    "monthly_limit_reached": "The local USD monthly limit is used up. Nothing was sent.",
+    "exceeds_daily_capacity": "This turn does not fit the rest of the local USD daily limit. Nothing was sent. Try /new for a shorter history.",
+    "exceeds_monthly_capacity": "This turn does not fit the rest of the local USD monthly limit. Nothing was sent. Try /new for a shorter history.",
+    "lane_body_limit_invalid": "bodyBytes for this provider is invalid in runtime/settings.json. Nothing was sent.",
+    "credit_day_closing": "The UTC day is about to end. Nothing was sent. Try again in two minutes.",
     "guard_pilot_body_too_large": "The conversation is larger than the approved request size. Use /new.",
 }
 
@@ -220,7 +245,7 @@ def save_history(path, messages):
             temporary.unlink(missing_ok=True)
 
 
-history_path = (root if endpoint == production else settings_path.parent) / ("conversation-openai.json" if openai_lane else "conversation.json")
+history_path = (root if endpoint == production else settings_path.parent) / conversation_name
 try:
     lock = private_file(history_path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -230,7 +255,7 @@ except (OSError, ValueError):
 if arguments == ["--new"]:
     history_path.unlink(missing_ok=True)
 elif arguments:
-    raise SystemExit("Usage: ./chat [--openai] [--check|--new]")
+    raise SystemExit("Usage: ./chat [--openai|--openai-credits] [--check|--new]")
 
 try:
     history = load_history(history_path)
