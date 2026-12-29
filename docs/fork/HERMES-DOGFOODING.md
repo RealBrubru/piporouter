@@ -48,17 +48,63 @@ sending another turn. For an oversized conversation, start a new chat
 with `/new` and supply a short summary yourself. The launcher does not
 automatically compact history or retry a truncated tool turn.
 
-## Versioned launchers
+## Install a new instance
 
-The host launchers live in `scripts/hermes-dogfood/` and are installed
-in the private deployment root. The gateway and maintenance entry points
-are the `scripts/hermes-dogfood*.mjs` files in the matching application
-source snapshot. Keep the deployed application source and its Docker
-image pinned together. The host launchers read the private
-`runtime/runner-image` and `runtime/hermes-python` files for the local
-image ID and isolated Hermes interpreter. Keep these files, the profile,
-conversation history, SQLite, settings, passwords, and keys outside Git.
-Use `./chat --check` to verify the client without sending a request.
+Requirements: Linux with a user systemd manager, Docker usable without
+`sudo`, `git`, `jq`, `flock`, `python3`, `sha256sum` and
+[uv](https://docs.astral.sh/uv/). The host needs network access to GitHub,
+the Python and npm package indexes and the Debian repositories. This
+sequence was checked on ARM64.
+
+The homologated client is Hermes Agent tag `v1.0.6`, commit
+`bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`. `chat.py` replaces private
+Hermes functions, so the installer verifies the files it depends on
+against `scripts/hermes-dogfood/hermes-checkpoint.sha256`. Reuse an
+existing checkout and environment of that version when you have one.
+Otherwise create a separate one, leaving other Hermes installations as
+they are:
+
+```sh
+git clone --depth 1 --branch v1.0.6 https://github.com/NousResearch/hermes-agent.git "$HOME/hermes-v1.0.6"
+(cd "$HOME/hermes-v1.0.6" && uv sync --frozen --no-dev --python 3.14)
+```
+
+From this repository's checkout, choose a directory that does not exist:
+
+```sh
+scripts/hermes-dogfood/install \
+  --root "$HOME/piporouter-dogfood" \
+  --hermes-source "$HOME/hermes-v1.0.6" \
+  --hermes-python "$HOME/hermes-v1.0.6/.venv/bin/python"
+systemctl --user daemon-reload
+systemctl --user enable piporouter-hermes-dogfood.service
+loginctl enable-linger "$USER"
+```
+
+The installer creates the following. It refuses to reuse a directory or a
+systemd unit, contacts no model provider and starts nothing.
+
+| Path in the deployment root | Content |
+| --- | --- |
+| `source/` | Snapshot of the committed `HEAD`. `runtime/source-checkpoint` records it |
+| `runtime/runner-image` | ID of the image built from the `dependencies` stage of `Dockerfile.preview`, which supplies Node and `node_modules`. `--image` reuses one |
+| `runtime/settings.json` | Limits, from `scripts/hermes-dogfood/templates/settings.json` |
+| `runtime/client.key` | Local PipoRouter key, generated on this host and never printed |
+| `runtime/hermes-python`, `hermes-source` | The verified Hermes environment and checkout |
+| `home/profiles/piporouter/` | Isolated Hermes profile and its copy of the local key |
+| `manage`, `chat`, `chat.py`, `provision.py` | Host launchers |
+
+The unit is written to `~/.config/systemd/user/`. A second instance on the
+same host needs its own `--root`, `--name` and `--port`.
+
+Review `runtime/settings.json` before provisioning. `dailyNanoUsd` and
+`monthlyNanoUsd` are the USD limits in billionths, and
+`dailySubmissionLimit` (1 to 100000, initially 20) is mandatory.
+`bodyBytes`, `maxCompletionTokens` (up to 1024), `discoveryMinutes` and
+`maxTextContinuations` (0 to 3) keep their template values for ordinary use.
+
+Keep the deployment directory private and outside Git. Use `./chat --check`
+to verify the client without sending a request.
 
 ## Enrollment and operation
 
@@ -72,10 +118,12 @@ Catalog discovery runs on the existing Collector scheduler. The exact
 execution observation is refreshed separately on the same scheduler because
 its validity is 60 seconds. Both activities use GET-only OpenRouter APIs.
 
-The private deployment contains the `manage` and `chat` commands. From its root:
+Provisioning stores the daily submission limit from `settings.json` with the
+route. The service keeps protected execution closed unless the setting and the
+stored limit exist and match. From the deployment root:
 
 ```sh
-./manage stop
+./manage stop        # safe before the first start
 ./manage provision
 ./manage start
 ./manage status
@@ -140,12 +188,42 @@ approve or refresh a route, change a ledger, or resume execution.
 ## Recovery
 
 The user service starts automatically. A clean restart closes its prior coverage
-epoch and retains the database. An abrupt exit leaves the owner marker and
-causes requests to fail closed. Stop the dedicated service, confirm that its
-container is stopped and run `./manage recover` from the private deployment
-root. Recovery backs up the database and WAL and preserves the stale marker
-before calling the existing offline recovery utility. Possible submissions
-remain indeterminate and retain their financial commitments. A second
-recovery does not release them or replay requests. Restart manually after
-reviewing the recovery result. Keep the operational gateway and existing Hermes
-profiles outside these procedures.
+epoch and retains the database. After an abrupt exit, systemd may show the
+service as `active` while it refuses every turn with
+`dogfood_recovery_or_configuration_required`. Nothing is sent upstream in that
+state. `ownerMarker` in `./manage status` is also `true` during normal
+operation, so confirm the condition with these commands (use your instance name
+and port if you changed them):
+
+```sh
+curl -s -X POST http://127.0.0.1:24146/v1/chat/completions -d '{}'
+journalctl --user -u piporouter-hermes-dogfood.service -n 20 --no-pager
+```
+
+A healthy gateway answers `protected_bearer_required`. A closed one answers
+`dogfood_recovery_or_configuration_required` and logs
+`Dogfood protected ingress is closed`. An unprovisioned one answers
+`dogfood_provisioning_required`.
+
+The same code covers a configuration mismatch. If you edited
+`runtime/settings.json`, compare `maxCompletionTokens` and
+`dailySubmissionLimit` with the values last approved, and apply changes with
+`./manage capacity`. After an abrupt exit, recover offline:
+
+```sh
+./manage stop
+./manage recover
+./manage start
+./manage status
+```
+
+Recovery backs up the database and WAL and preserves the stale marker before
+calling the existing offline recovery utility. Possible submissions remain
+indeterminate and retain their financial commitments. A second recovery does
+not release them or replay requests. Keep the operational gateway and existing
+Hermes profiles outside these procedures.
+
+**Backups:** do not restore `runtime/protected` from a copy taken before any
+later submission. The restored ledger would forget that spend and those daily
+slots, and could admit requests beyond your limits. Keep `backups/` for
+inspection.

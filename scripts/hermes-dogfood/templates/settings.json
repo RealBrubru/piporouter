@@ -1,0 +1,9 @@
+{
+  "discoveryMinutes": 15,
+  "bodyBytes": 24576,
+  "maxCompletionTokens": 1024,
+  "dailyNanoUsd": "1000000",
+  "monthlyNanoUsd": "10000000",
+  "dailySubmissionLimit": 20,
+  "maxTextContinuations": 0
+}

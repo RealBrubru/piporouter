@@ -1,0 +1,14 @@
+[Unit]
+Description=PipoRouter dedicated Hermes dogfood gateway
+
+[Service]
+Type=simple
+ExecStart=@ROOT@/manage serve
+ExecStop=@ROOT@/manage stop-container
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=85
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -85,7 +85,8 @@ async function main() {
       const binding = current();
       const configuredCount = db.get("SELECT value FROM kv WHERE scope='budgetDailySubmissionLimits' AND key='hermes-dogfood'")?.value;
       if (!zero(binding) || binding.profile.maxCompletionTokens !== settings.maxCompletionTokens ||
-          JSON.parse(configuredCount ?? "null") !== (settings.dailySubmissionLimit ?? null)) throw new Error("unapproved economics or capacity");
+          !Number.isSafeInteger(settings.dailySubmissionLimit) || settings.dailySubmissionLimit < 1 ||
+          JSON.parse(configuredCount ?? "null") !== settings.dailySubmissionLimit) throw new Error("unapproved economics or capacity");
       // This inventory has no conventional handler or credential store.
       gateway = await createProtectedGateway({ db, conventionalDb:{all:()=>[]}, mode:"budget_manager", expectedKeyId, budgetProofKey:proofKey });
       const client = createOpenRouterResourceClient();

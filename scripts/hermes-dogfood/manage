@@ -4,11 +4,16 @@ umask 077
 cd "$(dirname "$0")"
 root=$PWD
 name=piporouter-hermes-dogfood
+port=24146
+# The installer records these; an instance without the files keeps the defaults.
+[[ ! -f runtime/instance ]] || IFS= read -r name < runtime/instance
+[[ ! -f runtime/port ]] || IFS= read -r port < runtime/port
+[[ $name =~ ^[a-z0-9][a-z0-9-]{0,62}$ && $port =~ ^[1-9][0-9]{3,4}$ ]] || { echo "Invalid runtime/instance or runtime/port." >&2; exit 1; }
 if ! IFS= read -r image < "$root/runtime/runner-image" || [[ ! $image =~ ^sha256:[a-f0-9]{64}$ ]]; then
   echo "Set runtime/runner-image to the approved local image ID." >&2
   exit 1
 fi
-unit=piporouter-hermes-dogfood.service
+unit=$name.service
 containers=(--rm --pull never --user "$(id -u):$(id -g)" --cap-drop ALL
   --security-opt no-new-privileges:true --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777
   --mount "type=bind,src=$root/source,dst=/code,readonly"
@@ -22,7 +27,7 @@ assert_stopped() {
 case ${1:-status} in
   serve)
     exec flock -n "$root/owner.lock" docker run "${containers[@]}" --network host --stop-timeout 75 \
-      --name "$name" -e DOGFOOD_PORT=24146 --health-interval 15s --health-start-period 5s --health-timeout 4s \
+      --name "$name" -e "DOGFOOD_PORT=$port" --health-interval 15s --health-start-period 5s --health-timeout 4s \
       --health-cmd 'node --no-warnings /code/scripts/hermes-dogfood-health.mjs' \
       "$image" --no-warnings /code/scripts/hermes-dogfood.mjs serve
     ;;

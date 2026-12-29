@@ -14,7 +14,9 @@ from agent import chat_completion_helpers, message_sanitization, turn_recovery, 
 from tools.registry import registry
 from tools.toolsets import create_custom_toolset
 
-production = "http://127.0.0.1:24146/v1"
+port_file = root / "runtime/port"
+port = int(port_file.read_text()) if port_file.exists() else 24146
+production = f"http://127.0.0.1:{port}/v1"
 endpoint = os.environ.get("DOGFOOD_TEST_URL", production)
 settings_path = root / "runtime/settings.json"
 if endpoint != production:
@@ -58,6 +60,10 @@ refusal_guidance = {
     "insufficient_capacity": "The local USD budget cannot cover this request. Check Budgets before sending again.",
     "protected_inventory_unavailable": "The protected route is unavailable. Check the dogfood service status.",
     "budget_manager_unavailable": "PipoRouter could not complete this turn. Inspect Budgets before sending again.",
+    "dogfood_recovery_or_configuration_required": (
+        "PipoRouter kept protected execution closed; nothing was sent upstream. Run ./manage status and read the "
+        "service journal. See Recovery in the dogfood runbook before running ./manage recover."),
+    "dogfood_provisioning_required": "PipoRouter is not provisioned yet. Run ./manage stop, provision and start.",
     "local_key_policy_unavailable": "The dedicated local key does not have the required route and model permissions.",
 }
 

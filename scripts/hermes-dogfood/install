@@ -1,0 +1,81 @@
+#!/bin/bash
+# Create a new private Hermes dogfood deployment. It never updates an existing one,
+# contacts no provider and does not start the service.
+set -euo pipefail
+umask 077
+usage() {
+  echo "Usage: install --root DIR --hermes-source DIR --hermes-python PATH [--name NAME] [--port PORT] [--image sha256:ID]" >&2
+  exit 2
+}
+fail() { echo "$1" >&2; exit 1; }
+root='' hermes='' python='' image='' name=piporouter-hermes-dogfood port=24146
+while (( $# )); do
+  (( $# >= 2 )) || usage
+  case $1 in
+    --root) root=$2 ;;
+    --hermes-source) hermes=$2 ;;
+    --hermes-python) python=$2 ;;
+    --name) name=$2 ;;
+    --port) port=$2 ;;
+    --image) image=$2 ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+[[ -n $root && -n $hermes && -n $python ]] || usage
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(git -C "$here" rev-parse --show-toplevel)
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+for tool in docker git jq flock python3 sha256sum tar; do
+  command -v "$tool" >/dev/null || fail "Install $tool first."
+done
+[[ $root =~ ^/[A-Za-z0-9._/-]+$ ]] || fail "--root must be an absolute path without spaces."
+[[ $name =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || fail "--name accepts lowercase letters, digits and hyphens."
+[[ $port =~ ^[1-9][0-9]{3,4}$ ]] && (( port >= 1024 && port <= 65535 )) || fail "--port must be between 1024 and 65535."
+[[ ! -e $root ]] || fail "$root already exists. Choose a new directory."
+[[ ! -e $units/$name.service ]] || fail "$units/$name.service already exists. Choose another --name."
+hermes=$(cd "$hermes" && pwd) || fail "--hermes-source is not a directory."
+[[ $python == /* && -x $python ]] || fail "--hermes-python must be an absolute path to an executable."
+(cd "$hermes" && sha256sum --quiet --check "$here/hermes-checkpoint.sha256") ||
+  fail "The Hermes source differs from the homologated checkpoint. See the dogfood runbook."
+
+commit=$(git -C "$repo" rev-parse HEAD)
+if [[ -z $image ]]; then
+  # The dependency stage of the public preview build holds /app/node_modules.
+  docker build --target dependencies -f "$repo/Dockerfile.preview" -t "$name-deps:${commit:0:12}" "$repo"
+  image=$(docker image inspect --format '{{.Id}}' "$name-deps:${commit:0:12}")
+fi
+[[ $image =~ ^sha256:[a-f0-9]{64}$ ]] || fail "--image must be a local image ID (sha256:...)."
+docker image inspect "$image" >/dev/null || fail "The image is not available locally."
+
+profile=$root/home/profiles/piporouter
+mkdir -p "$root/source" "$root/runtime" "$profile/home"
+git -C "$repo" archive "$commit" | tar -x -C "$root/source"
+ln -s /app/node_modules "$root/source/node_modules"
+install -m 700 "$here/manage" "$here/chat" "$root/"
+install -m 600 "$here/chat.py" "$here/provision.py" "$root/"
+ln -s "$hermes" "$root/hermes-source"
+install -m 600 "$here/templates/settings.json" "$root/runtime/settings.json"
+printf '%s\n' "$python" > "$root/runtime/hermes-python"
+printf '%s\n' "$image" > "$root/runtime/runner-image"
+printf '%s\n' "$name" > "$root/runtime/instance"
+printf '%s\n' "$port" > "$root/runtime/port"
+printf 'application=%s\n' "$commit" > "$root/runtime/source-checkpoint"
+# The local key is generated here and never printed.
+python3 -c 'import secrets; print("pr-protected-" + secrets.token_hex(32))' > "$root/runtime/client.key"
+sed "s|@PORT@|$port|" "$here/templates/profile.yaml" > "$profile/config.yaml"
+printf 'HERMES_MODEL_API_KEY=%s\n' "$(cat "$root/runtime/client.key")" > "$profile/.env"
+echo "This profile opted out of bundled-skill seeding." > "$profile/.no-bundled-skills"
+"$root/chat" --check || fail "Hermes did not load with this Python. Remove $root and check the Hermes environment."
+mkdir -p "$units"
+sed "s|@ROOT@|$root|g" "$here/templates/gateway.service" > "$units/$name.service"
+
+cat <<DONE
+Installed $name in $root. Nothing is running and no provider was contacted.
+Next:
+  systemctl --user daemon-reload
+  systemctl --user enable $name.service
+  loginctl enable-linger "\$USER"
+  cd $root && ./manage provision && ./manage start && ./manage status
+DONE
