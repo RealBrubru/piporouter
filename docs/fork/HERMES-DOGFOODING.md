@@ -157,7 +157,8 @@ incomplete tool call is never automatically resubmitted.
 
 The instance can also serve one OpenAI model, under
 [OpenAI daily use](OPENAI-DAILY-USE.md) rules, on the same port and with the same
-local key. **Verified with simulated providers only.**
+local key. **Conversations are verified with simulated
+providers only.**
 
 | | OpenRouter | OpenAI |
 | --- | --- | --- |
@@ -286,7 +287,7 @@ operation, so confirm the condition with these commands (use your instance name
 and port if you changed them):
 
 ```sh
-curl -s -X POST http://127.0.0.1:24146/v1/chat/completions -d '{}'
+curl -s -X POST -H 'content-type: application/json' http://127.0.0.1:24146/v1/chat/completions -d '{}'
 journalctl --user -u piporouter-hermes-dogfood.service -n 20 --no-pager
 ```
 

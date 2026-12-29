@@ -90,7 +90,7 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | Step 242 — Munito AI Protected Execution | Evaluate a verified single-submit text adapter and homologate in loopback | Requires approved tariffs, verified limits, scoped authorization, bounded dispatch and attributable usage. |
 | Step 243 — Ollama & Self-hosted Resource Management | Identify model, host, capacity and operating cost evidence for local resources | Distinguish absence of a provider charge from hardware, energy and hosting costs. Evaluate availability and admission independently. |
 | OpenAI Daily Use v1 | Persistent text-only Hermes route for one personal OpenAI model under Quota Guard, with resume after idle and daily window renewal | Implemented and verified in loopback with Hermes; no real inference. Every dispatch requires all earlier submissions settled, a current conventional credential inventory and verified project key metadata at provisioning. Awaiting final review. Estimative control with residual charge risk. [Runbook and limits](OPENAI-DAILY-USE.md) · [Backlog](#openai-daily-use-backlog). |
-| Unified gateway v1 — OpenAI and OpenRouter | Serve both protected providers from the Hermes instance's single port, key and client, with separate ledgers and explicit choice of provider | Implemented and verified in loopback with Hermes and simulated providers; no real inference. Includes admission inside the current UTC day. The operational instance is not updated yet. [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway). |
+| Unified gateway v1 — OpenAI and OpenRouter | Serve both protected providers from the Hermes instance's single port, key and client, with separate ledgers and explicit choice of provider | Implemented and verified in loopback with Hermes and simulated providers; no real inference. Includes admission inside the current UTC day. The operational instance was updated on 2026-12-29. OpenAI awaits provisioning, and neither provider has served a real request through the unified version. [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway). |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
 | Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
 | 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
@@ -112,9 +112,10 @@ OpenAI projects, credentials or persistent instances, and no waiting for the UTC
 rollover. The prepared `piporouter-openai` instance stays inactive and will not be
 provisioned. The OpenRouter Hermes instance is the target.
 
-1. **One operational gateway for OpenAI and OpenRouter.** Implemented and verified
-   in loopback, awaiting review and the update of the operational instance. The
-   client chooses the provider. Each provider keeps its own ledger, controls and
+1. **One operational gateway for OpenAI and OpenRouter.** Running in the operational
+   Hermes instance since 2026-12-29, serving OpenRouter. Health, restricted egress and
+   an unchanged ledger were verified without inference. The OpenAI lane is installed
+   and waits for the owner's provisioning. The client chooses the provider. Each provider keeps its own ledger, controls and
    financial scope, and nothing falls over from one to the other.
    [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway) ·
    [Same-day admission](PROTECTED-GATEWAY.md#admission-inside-the-current-utc-day)
@@ -129,8 +130,6 @@ provisioned. The OpenRouter Hermes instance is the target.
   one shared store and a common logical model. OpenAI also shares conversations with
   the provider, so moving a conversation there needs explicit consent.
 - Show the OpenAI lane on the Dashboard.
-- Verify the bounded OpenAI and OpenRouter relay during the operator-led cutover.
-  The gateway container uses no attached network.
 - Tools and streaming in the OpenAI lane.
 - Reconcile late provider usage and preserve the distinction between report freshness
   and provider completeness. An attributable same-day snapshot expires after 30 minutes.
