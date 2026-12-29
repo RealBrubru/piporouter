@@ -1,0 +1,61 @@
+#!/bin/bash
+# Temporary read-only ACL so this user can fingerprint conventional stores owned by
+# Copy into the instance root before running. Temporary, until the unified gateway.
+# another user. Grants: search (x) on the closed directories of each path, read on
+# data.sqlite, -wal and -shm, and denial on every sibling directory. No owner change,
+# no write, no other user or group. Run from the instance root.
+# Usage: ./grant-inventory-access [--revoke]
+set -euo pipefail
+cd "$(dirname "$0")"
+command -v setfacl >/dev/null && command -v getfacl >/dev/null ||
+  { echo "Install ACL tools first: sudo apt-get install -y acl" >&2; exit 1; }
+who=$(id -un)
+state=runtime/inventory-access.state
+
+if [[ ${1:-} == --revoke ]]; then
+  [[ -f $state ]] || { echo "Nothing recorded; no ACL was changed." >&2; exit 1; }
+  # Exact restore: the grant refuses paths that already had an ACL.
+  while IFS=$'\t' read -r kind path; do
+    if [[ $kind == tree ]]; then sudo setfacl -R -P -b "$path"; else sudo setfacl -b "$path"; fi
+  done < "$state"
+  rm "$state"
+  echo "Access revoked."
+  exit 0
+fi
+[[ $# == 0 ]] || { echo "Usage: ./grant-inventory-access [--revoke]" >&2; exit 1; }
+[[ ! -e $state ]] || { echo "Already granted. Revoke first." >&2; exit 1; }
+
+mapfile -t stores < <(python3 -IB -c \
+  'import json; print("\n".join(json.load(open("runtime/settings.json"))["conventionalStores"]))')
+trees=() traverse=() targets=()
+for store in "${stores[@]}"; do
+  [[ $(sudo stat -c %U "$store") == "$who" ]] && continue
+  db=$(dirname "$store"); root=$(dirname "$db")
+  targets+=("$store"); trees+=("$root")
+  dir=$db
+  while [[ $dir != / ]]; do
+    read -r owner mode < <(sudo stat -c '%U %A' "$dir")
+    [[ $owner != "$who" && ${mode:9:1} != [xt] ]] && traverse+=("$dir")
+    dir=$(dirname "$dir")
+  done
+done
+(( ${#targets[@]} )) || { echo "No store needs access."; exit 0; }
+existing=$(sudo getfacl -R -P -p -s "${trees[@]}"; sudo getfacl -p -s "${traverse[@]}")
+[[ -z $existing ]] || { echo "Existing ACLs found; refusing to change them." >&2; exit 1; }
+
+( umask 077
+  for path in "${trees[@]}"; do printf 'tree\t%s\n' "$path"; done
+  for path in "${traverse[@]}"; do printf 'dir\t%s\n' "$path"; done ) > "$state"
+
+for store in "${targets[@]}"; do
+  db=$(dirname "$store"); root=$(dirname "$db")
+  # Siblings such as database backups and logs stay closed to this user.
+  sudo find "$root" "$db" -mindepth 1 -maxdepth 1 -type d ! -path "$db" \
+    -exec setfacl -m "u:$who:---" {} +
+  # WAL files are recreated by the owner; new entries get no group or other access.
+  sudo setfacl -d -m "u::rwx,g::---,o::---,u:$who:r" "$db"
+  sudo find "$db" -maxdepth 1 -type f \( -name data.sqlite -o -name data.sqlite-wal -o -name data.sqlite-shm \) \
+    -exec setfacl -m "u:$who:r" {} +
+done
+for path in "${traverse[@]}"; do sudo setfacl -m "u:$who:x" "$path"; done
+echo "Read access granted. Run ./preflight"

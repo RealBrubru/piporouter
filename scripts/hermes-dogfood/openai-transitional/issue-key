@@ -1,0 +1,17 @@
+#!/bin/bash
+# Create ONE dedicated service account. Do not rerun if a previous run may have succeeded.
+# Copy into the instance root before running. Temporary, until the unified gateway.
+set -euo pipefail
+set +x
+umask 077
+read -rp 'Dedicated OpenAI Project ID: ' project
+[[ $project =~ ^[A-Za-z0-9_-]{1,120}$ ]] || { echo "Invalid project ID." >&2; exit 1; }
+issue_dir=$(mktemp -d "$HOME/piporouter-openai-issuance.XXXXXXXX")
+read -rsp 'Admin API key for the personal organization: ' admin_key; printf '\n'
+printf 'Authorization: Bearer %s\n' "$admin_key" |
+  curl -q --fail --silent --show-error --max-time 20 --proto '=https' --noproxy '*' \
+    --header @- --header 'Content-Type: application/json' \
+    --data '{"name":"piporouter-daily"}' --output "$issue_dir/service-account.json" \
+    "https://api.openai.com/v1/organization/projects/$project/service_accounts"
+unset admin_key
+printf 'Private issuance file: %s\n' "$issue_dir/service-account.json"
