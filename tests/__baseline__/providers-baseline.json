@@ -1457,5 +1457,10 @@
         }
       }
     ]
+  },
+  "munito": {
+    "baseUrl": "https://api.munito.ai/inference/v1/chat/completions",
+    "validateUrl": "https://api.munito.ai/inference/v1/models",
+    "format": "openai"
   }
 }

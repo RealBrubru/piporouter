@@ -208,6 +208,11 @@ export const MODEL_PRICING = {
  * Keyed by provider alias (cc, cx, gc, gh, ...) or provider id (openai, anthropic, ...).
  */
 export const PROVIDER_PRICING = {
+  // Munito global standard reference prices, reviewed 2026-12-29. Display estimates only.
+  munito: {
+    "deepseek-ai/deepseek-v4.1-flash-1214": { input: 0.23, output: 0.90, cached: 0.0045, reasoning: 0.90, cache_creation: 0.23 },
+    "munito/deepseek-v4.1-flash-1017-abliterated": { input: 0.30, output: 1.00, cached: 0.02, reasoning: 1.00, cache_creation: 0.30 },
+  },
   // GitHub Copilot (gh) — explicit override, matches canonical gpt-5.3-codex rate
   gh: {
     "gpt-5.3-codex": { input: 1.75, output: 14.00, cached: 0.175, reasoning: 14.00, cache_creation: 1.75 },

@@ -14,14 +14,15 @@ import { createAnthropicLifecycle, isAnthropicResourceId } from "../anthropic/re
 import { createCopilotLifecycle } from "../copilot/resourceLifecycle.js";
 import { createGeminiLifecycle } from "../gemini/resourceLifecycle.js";
 import { createGeminiProjectResources } from "../gemini/projectResources.js";
-import { anthropicAnalyticsEnabled, refreshAnthropicAnalytics, copilotBillingEnabled, refreshCopilotBilling, geminiDiscoveryEnabled, openRouterDiscoveryEnabled, refreshGeminiLifecycle, refreshOpenRouterLifecycle } from "../quota/runtime.js";
+import { createMunitoLifecycle } from "../munito/resourceLifecycle.js";
+import { anthropicAnalyticsEnabled, refreshAnthropicAnalytics, copilotBillingEnabled, refreshCopilotBilling, geminiDiscoveryEnabled, openRouterDiscoveryEnabled, refreshGeminiLifecycle, refreshOpenRouterLifecycle, munitoDiscoveryEnabled, refreshMunitoLifecycle } from "../quota/runtime.js";
 import { exactFields, readSmartRouterPreferences, validId, writeSmartRouterPreferences } from "./smartRouterPreferences.js";
 
 const LIMIT = 100;
 const COPILOT_ACCOUNT = /^(personal|organization|enterprise)-[0-9]{1,20}$/;
 const MODEL = /^openai\/(?!sk-|gh[pousr]_|github_pat_)[a-z0-9][a-z0-9_.:-]{0,100}$/;
 const isGeminiIdentity = value => typeof value === "string" && value.startsWith("gemini/") && isGeminiModel(value.slice(7));
-const SECRET = /AIza[\w-]+|sk[-_][\w-]+|gh[pousr]_[\w-]+|github_pat_|bearer\s/i;
+const SECRET = /AIza[\w-]+|sk[-_][\w-]+|gh[pousr]_[\w-]+|github_pat_|munitoai_[\w-]+|bearer\s/i;
 const reply = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "private, no-store" } });
 
 function options(db) {
@@ -43,6 +44,8 @@ function options(db) {
     openRouterConnections: safeRows(openRouter.slice(0, LIMIT)),
     copilotConnections: safeRows(db.all(`SELECT id,${label} FROM providerConnections item
       WHERE provider='github' ORDER BY name,id LIMIT ?`, [LIMIT])),
+    munitoConnections: safeRows(db.all(`SELECT id,${label} FROM providerConnections item
+      WHERE provider='munito' AND authType='apikey' AND isActive=1 ORDER BY name,id LIMIT ?`, [LIMIT])),
     geminiConnections: safeRows(db.all(`SELECT id,${label} FROM providerConnections item
       WHERE provider='gemini' AND authType='apikey' AND isActive=1 ORDER BY name,id LIMIT ?`, [LIMIT])),
     truncated: keys.length > LIMIT || connections.length > LIMIT || openRouter.length > LIMIT };
@@ -139,6 +142,7 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
   anthropicEnabled = anthropicAnalyticsEnabled, refreshAnthropic = refreshAnthropicAnalytics,
   copilotEnabled = copilotBillingEnabled, refreshCopilot = refreshCopilotBilling,
   geminiEnabled = geminiDiscoveryEnabled, refreshGemini = refreshGeminiLifecycle,
+  munitoEnabled = munitoDiscoveryEnabled, refreshMunito = refreshMunitoLifecycle,
   readMultiProvider = inspectMultiProviderDiagnostics } = {}) {
   return async request => {
     try {
@@ -168,7 +172,7 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         return (db.readTransaction ?? db.transaction).call(db, () =>
           reply({ ...options(db), preferences: readSmartRouterPreferences(db), protectedFreeDiscovery, multiProvider,
             openRouterDiscoveryEnabled: discoveryEnabled(), geminiDiscoveryEnabled: geminiEnabled(),
-            anthropicAnalyticsEnabled: anthropicEnabled(), anthropicResources: createAnthropicLifecycle(db, { now }).list(),
+            munitoDiscoveryEnabled: munitoEnabled(), anthropicAnalyticsEnabled: anthropicEnabled(), anthropicResources: createAnthropicLifecycle(db, { now }).list(),
             copilotBillingEnabled: copilotEnabled(), copilotAccounts: createCopilotLifecycle(db, { now }).list() }));
       }
       if (request.method !== "POST" || !sameOrigin(request)) return reply({ code: "invalid_router_origin" }, 403);
@@ -178,6 +182,25 @@ export function createSmartRouterAdminApi({ resolveSession = getDashboardAuthSes
         return save(await read(), settings);
       }
       if (input?.action === "simulate") return await simulate(await read(), input, now, verificationKey());
+      if (["read_munito_resources", "declare_munito_resource", "configure_munito_lifecycle",
+        "refresh_munito_lifecycle"].includes(input?.action)) {
+        const { action, connectionId } = input;
+        const fields = { declare_munito_resource: ["declaration", "expectedRevision"],
+          configure_munito_lifecycle: ["enabled", "intervalMinutes"] }[action] ?? [];
+        if (!exactFields(input, ["action", "connectionId", ...fields]) || !validId(connectionId)) return reply({ code: "invalid_router_input" }, 400);
+        const service = createMunitoLifecycle(await read(), { proofKey: verificationKey(), now });
+        if (!service.status(connectionId)) return reply({ code: "invalid_router_input" }, 400);
+        if (action === "declare_munito_resource") {
+          const saved = service.declare(connectionId, input.declaration, input.expectedRevision);
+          if (saved === false) return reply({ code: "router_preferences_changed" }, 409);
+          if (!saved) return reply({ code: "invalid_router_input" }, 400);
+        }
+        if (action === "configure_munito_lifecycle" && !service.configure(connectionId, input.enabled, input.intervalMinutes)) {
+          return reply({ code: "invalid_router_input" }, 400);
+        }
+        const refresh = action === "refresh_munito_lifecycle" ? await refreshMunito(connectionId) : null;
+        return reply({ resource: service.status(connectionId), refresh, dispatch: "not_authorized" });
+      }
       if (["declare_anthropic_resource", "configure_anthropic_analytics", "refresh_anthropic_analytics"].includes(input?.action)) {
         const { action } = input;
         const service = createAnthropicLifecycle(await read(), { proofKey: verificationKey(), now });

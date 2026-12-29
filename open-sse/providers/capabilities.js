@@ -258,6 +258,11 @@ const DEVIN_CLI_GPT_CAPS = { vision: true, reasoning: true, search: true, thinki
  * Provider-specific capability overrides. Keyed by provider alias/id.
  */
 export const PROVIDER_CAPABILITIES = {
+  // Munito takes reasoning_effort and rejects native `thinking` objects with 400.
+  "munito": {
+    "deepseek-ai/deepseek-v4.1-flash-1214": { vision: true, tools: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576 },
+    "munito/deepseek-v4.1-flash-1017-abliterated": { vision: true, tools: true, reasoning: true, thinkingFormat: "openai", contextWindow: 1048576 },
+  },
   // Native /v1/models resolves latest to Large 4 (2026-11-13); older Large IDs and resellers keep their own limits.
   "mistral": {
     "mistral-large-latest": { vision: true, contextWindow: 1048576 },
