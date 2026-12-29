@@ -4,8 +4,10 @@ umask 077
 cd "$(dirname "$0")"
 root=$PWD
 profile=$root/home/profiles/piporouter
-if [[ ${1:-} != --check && ! -f $root/runtime/protected/db/data.sqlite ]]; then
-  echo "Run ./manage provision before starting a conversation." >&2
+store=protected provision=provision
+[[ " $* " != *' --openai '* ]] || { profile+=-openai; store=openai; provision=provision-openai; }
+if [[ " $* " != *' --check '* && ! -f $root/runtime/$store/db/data.sqlite ]]; then
+  echo "Run ./manage $provision before starting a conversation." >&2
   exit 1
 fi
 if ! IFS= read -r venv < "$root/runtime/hermes-python" || [[ "$venv" != /* || ! -x "$venv" ]]; then

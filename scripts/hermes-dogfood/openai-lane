@@ -1,0 +1,17 @@
+#!/bin/bash
+# Used by install and update: files of the OpenAI lane inside a Hermes instance. Existing settings are kept.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+daily=$here/../openai-daily
+root=$1 port=$2
+install -m 600 "$daily/inventory.py" "$root/inventory.py"
+install -m 600 "$daily/provision.py" "$root/provision-openai.py"
+profile=$root/home/profiles/piporouter-openai
+mkdir -p "$profile/home"
+sed "s|@PORT@|$port|" "$daily/templates/profile.yaml" > "$profile/config.yaml"
+printf 'HERMES_MODEL_API_KEY=%s\n' "$(cat "$root/runtime/client.key")" > "$profile/.env"
+echo "This profile opted out of bundled-skill seeding." > "$profile/.no-bundled-skills"
+pending=$(mktemp "$root/runtime/.settings.XXXXXXXX")
+jq --slurpfile template "$here/templates/settings.json" '.openai //= $template[0].openai' "$root/runtime/settings.json" > "$pending"
+mv -T -- "$pending" "$root/runtime/settings.json"

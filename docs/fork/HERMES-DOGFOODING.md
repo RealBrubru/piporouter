@@ -153,6 +153,73 @@ slot. A refusal before dispatch does not. No automatic text continuations are
 enabled by default. Each enabled continuation has independent admission. An
 incomplete tool call is never automatically resubmitted.
 
+## OpenAI in the same gateway
+
+The instance can also serve one OpenAI model, under
+[OpenAI daily use](OPENAI-DAILY-USE.md) rules, on the same port and with the same
+local key. **Verified with simulated providers only.**
+
+| | OpenRouter | OpenAI |
+| --- | --- | --- |
+| Command | `./chat` | `./chat --openai` |
+| Control | Exact zero price, USD budget, 20 submissions a day | Estimated local token cap |
+| Store | `runtime/protected` | `runtime/openai` |
+| Tools | `local_sum` | None |
+
+The provider is always your choice. A refusal or failure never moves a request to
+the other provider, and conversations are kept apart. A closed OpenAI lane does not
+affect OpenRouter.
+
+**Before using OpenAI:** the cap is an estimate, not the official balance, and OpenAI
+can still charge. The complimentary token program shares your conversations with
+OpenAI. One submission with an unknown outcome closes the OpenAI lane, with no
+recovery in this version.
+
+### Update an existing instance
+
+From a clean checkout of the approved commit:
+
+```sh
+(cd "$ROOT" && ./manage stop)
+scripts/hermes-dogfood/update --root "$ROOT"
+systemctl --user daemon-reload
+```
+
+`update` copies the instance to `backups/update.*`, then replaces code, launchers and
+the unit. Ledgers, keys, conversations and image are not changed. Without the next
+step, the instance serves only OpenRouter, as before.
+
+### Add OpenAI
+
+1. In `openai`, inside `runtime/settings.json`, fill in the lists and review the
+   limits. These values are fixed once provisioned.
+   - `conventionalStores`: every conventional PipoRouter or 9Router database on this
+     host, as a path or, for one owned by a container, as
+     `{"container": "NAME", "path": "/app/data/db/data.sqlite"}`. The second form
+     reads it inside that container every 20 seconds and needs no permission change.
+     A container that stops closes the OpenAI lane.
+   - `previousStores`: the database of every earlier protected store that used this
+     credential. Provisioning refuses if one is in use or has an unresolved
+     submission.
+2. With the service stopped, run `./manage provision-openai`. It accepts an existing
+   dedicated service-account key, from its creation response or from an earlier
+   pilot's provisioning document. It asks for the organization's Admin key, uses it
+   for one metadata GET and does not store it.
+3. `./manage start`, then `./manage status`. `openai.admission` must be `open`.
+
+A key that is also in a conventional store is refused.
+
+### Admission and recovery
+
+With `sameDayAdmission`, the lane opens during the current UTC day when the Quota
+Collector of a declared store reported that organization's usage in the last 30
+minutes. The reported tokens count against the local cap. Without that report it
+opens at the next UTC day and `status` shows the date. See
+[the contract](PROTECTED-GATEWAY.md#admission-inside-the-current-utc-day).
+
+After an abrupt exit run `./manage recover` and `./manage recover openai` with the
+service stopped. OpenAI then opens at the next UTC day.
+
 ## Administrative view
 
 The optional installer provisions the gateway and CLI. Use

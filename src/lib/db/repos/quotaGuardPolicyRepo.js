@@ -115,6 +115,8 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
       return { reason: source.diagnostics?.local?.coverageReason ?? "guard_coverage_unavailable" };
     }
     const evidenceRevision = opaqueId(source.revision);
+    // Usage the provider reported before a same-day admission counts against the local cap.
+    const used = ledger.used + BigInt(source.priorTokens ?? "0");
     const settings = JSON.parse(row.settings);
     if (!diagnostic && settings.estimator && submission.model !== settings.estimator.model) {
       return { reason: "guard_estimate_unavailable" };
@@ -140,11 +142,11 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
     });
     if (diagnostic) {
       const available = result.projection?.availableConservative;
-      return { result, capacity: available == null ? null : String(BigInt(available) > ledger.used ? BigInt(available) - ledger.used : 0n) };
+      return { result, capacity: available == null ? null : String(BigInt(available) > used ? BigInt(available) - used : 0n) };
     }
     if (result.status === "paused") return { reason: result.blockers[0] ?? "guard_inputs_unavailable" };
     if (BigInt(result.projection.excessConservative) > 0n ||
-        BigInt(result.projection.availableConservative) < ledger.used + additional) return { reason: "quota_exhausted" };
+        BigInt(result.projection.availableConservative) < used + additional) return { reason: "quota_exhausted" };
     return { policyRevision: row.revision, evidenceRevision, validUntil: Math.min(source.validUntil, window.end) };
   }
 

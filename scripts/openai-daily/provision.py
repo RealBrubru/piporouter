@@ -3,6 +3,7 @@ import getpass
 import json
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import sys
 import time
@@ -49,6 +50,21 @@ def verify_project_key(issued, project_id, admin_key, read=read_object):
     return {**key, "expires_at": expires_at}
 
 
+def check_previous_store(path, credential):
+    """An earlier ledger of the same credential must be closed, with every submission measured."""
+    if not Path(path).is_absolute() or (Path(path).parent / ".quota-guard-owner").exists():
+        raise ValueError("in use")
+    database = sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True, timeout=2)
+    try:
+        keys = [json.loads(row[0]).get("apiKey") for row in database.execute("SELECT data FROM providerConnections")]
+        if (credential not in keys
+                or database.execute("SELECT 1 FROM inferenceCoverageEpochs WHERE closedAt IS NULL").fetchone()
+                or database.execute("SELECT 1 FROM quotaEnforcementDecisions WHERE state NOT IN ('measured','released','denied')").fetchone()):
+            raise ValueError("unresolved")
+    finally:
+        database.close()
+
+
 def ask(terminal, question):
     print(question, end="", file=sys.stderr, flush=True)
     return terminal.readline().strip()
@@ -57,6 +73,8 @@ def ask(terminal, question):
 def main():
     root = Path(__file__).resolve().parent
     settings = json.loads((root / "runtime/settings.json").read_text())
+    settings = settings.get("openai", settings)
+    same_day = settings.get("sameDayAdmission", False) is True
     local_key = (root / "runtime/client.key").read_text().strip()
     model = settings["model"].removeprefix("openai/")
     if not MODEL.fullmatch(model):
@@ -68,18 +86,24 @@ def main():
             "and does this project share inputs and outputs with OpenAI? (type YES): ",
             f"Local cap {settings['localCap']} of {settings['nominalTokens']} nominal daily tokens. The cap is an estimate; "
             "OpenAI can still charge this account. Accept the residual risk and unknown external use? (type YES): ",
+            *(["Allow use inside the current UTC day? Usage already reported by OpenAI for the whole organization counts against "
+               "the local cap, but usage not yet reported does not. Accept that risk? (type YES): "] if same_day else []),
         ):
             if ask(terminal, question) != "YES":
                 sys.exit("Provisioning cancelled.")
-        organization = ask(terminal, "OpenAI organization ID: ")
-        project = ask(terminal, "OpenAI project ID: ")
-        path = Path(ask(terminal, "Path to the saved service account creation response: ")).expanduser()
+        path = Path(ask(terminal, "Path to the saved service account creation response, or to an earlier pilot's "
+                                  "provisioning document: ")).expanduser()
+        if not path.is_file() or stat.S_IMODE(path.stat().st_mode) & 0o077:
+            sys.exit("The response file must exist and be readable only by you (chmod 600).")
+        issued = json.loads(path.read_text())
+        if isinstance(issued, dict) and isinstance(issued.get("issuance"), dict):
+            organization, project, issued = str(issued.get("openAiOrganizationId")), str(issued.get("projectId")), issued["issuance"]
+        else:
+            organization = ask(terminal, "OpenAI organization ID: ")
+            project = ask(terminal, "OpenAI project ID: ")
 
     if not IDENTIFIER.fullmatch(organization) or not IDENTIFIER.fullmatch(project):
         sys.exit("Invalid organization or project ID.")
-    if not path.is_file() or stat.S_IMODE(path.stat().st_mode) & 0o077:
-        sys.exit("The response file must exist and be readable only by you (chmod 600).")
-    issued = json.loads(path.read_text())
     key = issued.get("api_key") if isinstance(issued, dict) else None
     if (not isinstance(key, dict) or issued.get("object") != "organization.project.service_account"
             or key.get("object") != "organization.project.service_account.api_key"
@@ -88,6 +112,12 @@ def main():
             or type(key.get("created_at")) is not int
             or not isinstance(key.get("value"), str) or not key["value"] or key["value"].strip() != key["value"]):
         sys.exit("The file is not a service account creation response with its key.")
+
+    try:
+        for previous in settings.get("previousStores", []):
+            check_previous_store(previous, key["value"])
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+        sys.exit("An earlier protected store of this credential is unreadable, in use or has unresolved submissions. Nothing was stored.")
 
     observed = inventory.collect(settings)
     if not observed["complete"]:
@@ -118,7 +148,7 @@ def main():
                "serviceAccountId": issued["id"], "checkedAt": int(time.time() * 1000)}
     json.dump({
         "model": model, "localApiKey": local_key, "strategy": "priority_order", "allowColdStart": True,
-        "conversation": True, "resumeAfterIdle": True, "reasoningEffort": settings["reasoningEffort"],
+        "conversation": True, "resumeAfterIdle": True, **({"sameDayAdmission": True} if same_day else {}), "reasoningEffort": settings["reasoningEffort"],
         "inputPaddingPercent": settings["inputPaddingPercent"], "maxBodyBytes": settings["bodyBytes"],
         "maxCompletionTokens": settings["maxCompletionTokens"],
         "credentialInventory": {"storeDigests": observed["storeDigests"]},

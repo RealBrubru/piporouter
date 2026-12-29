@@ -2,6 +2,7 @@ import { createAnthropicBudgetProvider } from "../anthropic/budgetProvider.js";
 import { createGeminiBudgetProvider } from "../gemini/budgetProvider.js";
 import { createOpenRouterBudgetProvider } from "../openrouter/budgetProvider.js";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { validPriorUsage } from "../quota/quotaGuardCoverage.js";
 import { hasProtectedOpenAiAuth, OPENAI_SCOPE_CHECK } from "../quota/openAiProtectedRequest.js";
 import { createBudgetManagerExecution } from "./budgetManagerExecution.js";
 import { createSmartRouterExecution } from "./smartRouterExecution.js";
@@ -62,7 +63,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   const readInventory = typeof conventionalCredentialInventory === "function" ? conventionalCredentialInventory
     : anthropicNative ? () => conventionalCredentialInventory : null;
   const required = config.credentialInventory;
-  if ((required && typeof conventionalCredentialInventory !== "function") || (config.resumeAfterIdle && !required)) {
+  if ((required && typeof conventionalCredentialInventory !== "function") || ((config.resumeAfterIdle || config.sameDayAdmission) && !required)) {
     throw new Error("conventional_inventory_unavailable");
   }
   if (required) assertDailyIdentity(db, config, now());
@@ -85,7 +86,8 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
       : "Anthropic native pilot requires a current conventional credential inventory");
   }
   let closing = false, window;
-  const windowOpen = () => !window || (now() >= window.start && now() < window.end - drainMarginMs);
+  let staged = false, sameDayRefused = null;
+  const windowOpen = () => !staged || Boolean(window) && (now() >= window.start && now() < window.end - drainMarginMs);
   const credentialsAreExclusive = inventory => {
     const conventional = fingerprintCheck ? null : gatewayCredentialSet(conventionalDb.all("SELECT data FROM providerConnections"));
     const protectedRows = db.all("SELECT data FROM providerConnections");
@@ -120,9 +122,45 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     : createSmartRouterExecution({ ...options, model: config.profile.model, profile: config.profile,
       connectionIds: config.connectionIds, resealBeforeWindow: true, resumeAfterIdle: config.resumeAfterIdle === true });
   const pending = new Set();
-  let shutdown;
+  let shutdown, admitting;
+  staged = Boolean(executor.stage);
+
+  // Usage of the whole organization today, as last reported by the provider to a
+  // conventional store's collector. Absent evidence keeps the running day closed.
+  const reportedUsage = at => {
+    const start = Math.floor(at / DAY) * DAY;
+    if (config.sameDayAdmission !== true || at >= start + DAY - drainMarginMs || sameDayRefused === start) return null;
+    try {
+      const inventory = readInventory();
+      const { externalId } = db.get(`SELECT o.externalId FROM quotaConnectionBindings b JOIN quotaOrganizations o ON o.id=b.organizationId
+        WHERE b.connectionId=? AND b.validTo IS NULL`, [config.connectionIds[0]]);
+      const digest = createHash("sha256").update(externalId).digest("hex");
+      return inventory.usage.filter(item => item.organizationDigest === digest && validPriorUsage(item, { start, end: start + DAY }, at))
+        .sort((a, b) => b.observedAt - a.observedAt)[0] ?? null;
+    } catch { return null; }
+  };
+
+  async function admit() {
+    const at = now(), start = Math.floor(at / DAY) * DAY;
+    const prior = reportedUsage(at);
+    window = undefined;
+    if (prior) {
+      try { window = await executor.stage(start, prior); return; }
+      catch { sameDayRefused = start; } // the next window has its own checks
+    }
+    window = await executor.stage(start + DAY);
+  }
+
+  /** Keeps an admission in force: renews it for the next day and opens today once usage evidence exists. */
+  async function maintain() {
+    if (!staged || closing) return;
+    const at = now();
+    if (window && at < window.end - drainMarginMs && (at >= window.start || !reportedUsage(at))) return;
+    admitting ??= admit().finally(() => { admitting = undefined; });
+    await admitting;
+  }
   try {
-    if (executor.stage) window = await executor.stage((Math.floor(now() / DAY) + 1) * DAY);
+    if (staged) await admit();
   } catch (error) {
     await executor.close();
     throw error;
@@ -161,10 +199,10 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     catch { return refuse(503, "protected_gateway_unavailable", mode); }
     finally { pending.delete(operation); }
   }
-  return { handle, close() {
+  return { handle, maintain, admission: () => window ? { ...window } : null, close() {
     closing = true;
     shutdown ??= (async () => {
-      await Promise.allSettled(pending);
+      await Promise.allSettled([admitting, ...pending]);
       await executor.close();
     })();
     return shutdown;

@@ -9,9 +9,37 @@ An opt-in local key can use the ordinary gateway's `POST /v1/chat/completions` e
 3. Set `PIPOROUTER_PROTECTED_GATEWAY_DIR` to the protected directory's absolute path, `PIPOROUTER_PROTECTED_GATEWAY_MODE` to its provisioned mode, and `NEXT_MANUAL_SIG_HANDLE=1`. Start one Linux Node 22 gateway process with its supported Next.js production entry point. No separate pilot listener or per-call CLI is needed. Keep ordinary deployment controls, including loopback binding and a restricted provider egress path. Start disabled by omitting the directory.
 4. Check `X-PipoRouter-Protected-Mode` and the sanitized error code for a refusal. The client-facing header names the configured route mode, while the Attempt Registry and the appropriate ledger identify the actual financial modality. Strict zero-additional-charge requirements cannot use these estimated modes. Quota Only is outside this scope. OpenRouter has a separately provisioned Budget path. The [Gemini verified pilot](GEMINI-VERIFIED-EXECUTION.md) requires its own one-connection loopback Gateway, a private verifier token and explicit runtime opt-in.
 
-The gateway takes the existing exclusive owner lock and uses one protected runtime. Quota Guard and mixed mode require staging before the next UTC day. Requests stay closed before that window opens and after it expires. A clean stop and restart before the sealed window may restage only if the prior epoch closed cleanly without a barrier and never entered the window. A process restart after the window opened requires a fresh future UTC admission. There is no automatic rollover. Budget-only mode revalidates its own calendar, capacity, credential, policy and tariff on each reserve and barrier.
+The gateway takes the existing exclusive owner lock and uses one protected runtime. Unless same-day admission is provisioned, Quota Guard and mixed mode require staging before the next UTC day. Requests stay closed before that window opens and after it expires. A clean stop and restart before the sealed window may restage only if the prior epoch closed cleanly without a barrier and never entered the window. A process restart after the window opened requires a fresh future UTC admission. There is no automatic rollover. Budget-only mode revalidates its own calendar, capacity, credential, policy and tariff on each reserve and barrier.
 
 The [OpenAI daily use](OPENAI-DAILY-USE.md) profile adds text history, resume after idle and a systemd timer that restarts its own gateway before midnight. The admission rules above are unchanged.
+
+## Admission inside the current UTC day
+
+`sameDayAdmission` is an explicit provisioning option for a Guard store that also uses
+`resumeAfterIdle` and a conventional credential inventory. It lets the coverage window
+be sealed after midnight when all of these hold:
+
+- The provider's usage for the bound organization, for this UTC day, was observed at
+  most 30 minutes earlier. Usage that is missing, incomplete, older or from another
+  organization is never read as zero: admission waits for the next window.
+- The previous epoch in this ledger, if any, closed cleanly, with every submission of
+  the day measured. After a crash, admission waits for the next UTC day.
+- No submission in the scope is unresolved.
+
+The reported tokens are recorded in the coverage receipt and count against the local
+cap, together with this ledger's own consumption. Tokens present in both are counted
+twice, which is the conservative direction. Counters are never reset and replaced
+receipts are kept. Usage that the provider had not reported yet, and use by other keys
+after admission, are not covered. The owner accepts that risk at provisioning.
+
+With this option the gateway also seals the next window in the same process before
+midnight.
+
+## One listener for several protected stores
+
+`operationalGateway.js` serves one Quota Guard and one Budget Manager store on one
+listener. The canonical model selects the store. There is no planning or fallback
+between them, and each opens, closes and recovers independently.
 
 ## Shutdown, recovery and accounting
 

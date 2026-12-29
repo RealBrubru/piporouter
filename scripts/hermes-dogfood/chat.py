@@ -22,6 +22,15 @@ settings_path = root / "runtime/settings.json"
 if endpoint != production:
     settings_path = Path(os.environ.get("DOGFOOD_TEST_SETTINGS", settings_path))
 settings = json.loads(settings_path.read_text())
+arguments = sys.argv[1:]
+# One gateway, port and key. The model selects the provider; each keeps its own conversation,
+# so text written for one provider is never sent to the other.
+openai_lane = "--openai" in arguments
+if openai_lane:
+    arguments.remove("--openai")
+    if not isinstance(settings.get("openai"), dict):
+        raise SystemExit("This instance has no OpenAI settings.")
+    settings = settings["openai"]
 output_limit = settings["maxCompletionTokens"]
 continuation_limit = settings.get("maxTextContinuations", 0)
 model = settings.get("model", "openrouter/nvidia/nemotron-3.5-lightning:free")
@@ -68,7 +77,7 @@ refusal_guidance = {
     "dogfood_provisioning_required": "PipoRouter is not provisioned yet. Run ./manage stop, provision and start.",
     "local_key_policy_unavailable": "The dedicated local key does not have the required route and model permissions.",
     "protected_utc_admission_unavailable": (
-        "Today's UTC window is not open: it opens at 00:00 UTC after a start. Nothing was sent. Run ./manage status."),
+        "OpenAI admission is not open now, so nothing was sent. Run ./manage status to see the reason or the opening time."),
     "openai_daily_provisioning_required": "PipoRouter is not provisioned yet. Run ./manage stop, provision and start.",
     "openai_daily_admission_closed": (
         "Admission is closed and nothing was sent. Run ./manage status and see the OpenAI daily use runbook."),
@@ -171,7 +180,7 @@ def summarize_error(error):
     return original_summary(error)
 
 agent._summarize_api_error = summarize_error
-if sys.argv[1:] == ["--check"]:
+if arguments == ["--check"]:
     print("Hermes profile ready: JSON, no retry, " + ("text only." if text_only else "local_sum only."))
     raise SystemExit(0)
 
@@ -210,17 +219,17 @@ def save_history(path, messages):
             temporary.unlink(missing_ok=True)
 
 
-history_path = (root if endpoint == production else settings_path.parent) / "conversation.json"
+history_path = (root if endpoint == production else settings_path.parent) / ("conversation-openai.json" if openai_lane else "conversation.json")
 try:
     lock = private_file(history_path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR)
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except (OSError, ValueError):
     raise SystemExit("Close the other dogfood chat or check the private conversation directory.")
 
-if sys.argv[1:] == ["--new"]:
+if arguments == ["--new"]:
     history_path.unlink(missing_ok=True)
-elif sys.argv[1:]:
-    raise SystemExit("Usage: ./chat [--check|--new]")
+elif arguments:
+    raise SystemExit("Usage: ./chat [--openai] [--check|--new]")
 
 try:
     history = load_history(history_path)
@@ -229,7 +238,7 @@ except (OSError, ValueError):
 
 if history:
     print("Resumed your saved conversation.")
-print("Hermes via PipoRouter. /quit keeps this conversation. /new clears it.")
+print(f"Hermes via PipoRouter, {model}. /quit keeps this conversation. /new clears it.")
 while True:
     try:
         prompt = input("You> ").strip()

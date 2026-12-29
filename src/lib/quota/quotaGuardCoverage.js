@@ -48,6 +48,18 @@ export function readGuardCoverageInventory(db, organizationId, at, connectionIds
   return { rows, revision: createHash("sha256").update(JSON.stringify(rows)).digest("hex") };
 }
 
+const PRIOR_USAGE_MAX_AGE = 30 * 60_000;
+
+/**
+ * Admission inside a running UTC day needs the organization's usage as the
+ * provider last reported it for that same day. It is never assumed to be zero.
+ */
+export function validPriorUsage(prior, window, sealedAt) {
+  return typeof prior?.tokens === "string" && /^(?:0|[1-9][0-9]{0,18})$/.test(prior.tokens) &&
+    Number.isSafeInteger(prior.observedAt) && prior.observedAt >= window.start && prior.observedAt <= sealedAt &&
+    sealedAt < window.end && sealedAt - prior.observedAt <= PRIOR_USAGE_MAX_AGE;
+}
+
 export const guardCoverageKey = ({ organizationId, groupId, unit }, start) =>
   JSON.stringify([organizationId, groupId, unit, start]);
 
@@ -60,11 +72,12 @@ export function readGuardProtectedCoverage(db, { scope, window, at, epochId, own
   if (!UUID.test(epochId ?? "") || !UUID.test(ownerId ?? "")) return denied("admission_owner_unverified");
   const receipt = parse(db.get("SELECT value FROM kv WHERE scope='quotaGuardAdmission' AND key=?",
     [guardCoverageKey(scope, window.start)])?.value);
+  const sameDay = receipt?.priorUsage !== undefined;
   if (!receipt || receipt.kind !== GUARD_ADMISSION_KIND || !UUID.test(receipt.evidenceId ?? "") ||
       receipt.epochId !== epochId || receipt.ownerId !== ownerId ||
       receipt.policyRevision !== scope.policyRevision ||
-      !Number.isSafeInteger(receipt.sealedAt) || receipt.sealedAt > window.start ||
-      receipt.sealedAt < 0 || at < window.start || at >= window.end) return denied("admission_receipt_unavailable");
+      !Number.isSafeInteger(receipt.sealedAt) || receipt.sealedAt < 0 ||
+      (sameDay ? !validPriorUsage(receipt.priorUsage, window, receipt.sealedAt) : receipt.sealedAt > window.start) || at < window.start || at >= window.end) return denied("admission_receipt_unavailable");
   const epoch = db.get("SELECT * FROM inferenceCoverageEpochs WHERE id=?", [epochId]);
   if (epoch?.instanceId !== ownerId ||
       ![GUARD_NATIVE_EPOCH, GUARD_NATIVE_LIVE_EPOCH].includes(epoch.instrumentationVersion) ||
@@ -82,11 +95,11 @@ export function readGuardProtectedCoverage(db, { scope, window, at, epochId, own
   const inventory = readGuardCoverageInventory(db, scope.organizationId, at, fleet, budget);
   if (!inventory || inventory.revision !== receipt.inventoryRevision) return denied("admission_inventory_changed");
 
-  if (guardAdmissionHasUnresolved(db, { scope, window, at, epochId })) return denied("admission_submissions_unreconciled");
-  return { complete: true, reason: null, evidenceId: receipt.evidenceId };
+  if (guardAdmissionHasUnresolved(db, { scope, window, at, epochId, sameDay })) return denied("admission_submissions_unreconciled");
+  return { complete: true, reason: null, evidenceId: receipt.evidenceId, priorTokens: receipt.priorUsage?.tokens ?? "0" };
 }
 
-export function guardAdmissionHasUnresolved(db, { scope, window, at, epochId }) {
+export function guardAdmissionHasUnresolved(db, { scope, window, at, epochId, sameDay = false }) {
   // Previous uncertain submissions survive renewal. A historical event can
   // exclude an attempt only when its terminal and usage evidence support this.
   return Boolean(db.get(`SELECT 1 FROM inferenceAttempts a
@@ -102,9 +115,8 @@ export function guardAdmissionHasUnresolved(db, { scope, window, at, epochId }) 
           AND e.recordedAt <= ? AND e.version = (SELECT MAX(version) FROM inferenceAttemptEvents
             WHERE attemptId=a.id AND kind='usage')
       )))
-      OR (a.dispatchAt >= ? AND (a.epochId<>? OR d.attemptId IS NULL OR d.mode<>'quota_guard'
+      OR (a.dispatchAt >= ? AND ((a.epochId<>? AND NOT (? AND d.state IS 'measured')) OR d.attemptId IS NULL OR d.mode<>'quota_guard'
         OR d.organizationId IS NOT ? OR d.windowStart IS NOT ? OR d.state NOT IN ('dispatch_possible','measured')))
     ) LIMIT 1`, [scope.organizationId, scope.organizationId, window.start, window.start, at,
-    window.start, epochId, scope.organizationId, window.start]));
-
+    window.start, epochId, sameDay ? 1 : 0, scope.organizationId, window.start]));
 }

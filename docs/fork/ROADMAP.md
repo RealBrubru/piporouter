@@ -90,6 +90,7 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | Step 242 — Munito AI Protected Execution | Evaluate a verified single-submit text adapter and homologate in loopback | Requires approved tariffs, verified limits, scoped authorization, bounded dispatch and attributable usage. |
 | Step 243 — Ollama & Self-hosted Resource Management | Identify model, host, capacity and operating cost evidence for local resources | Distinguish absence of a provider charge from hardware, energy and hosting costs. Evaluate availability and admission independently. |
 | OpenAI Daily Use v1 | Persistent text-only Hermes route for one personal OpenAI model under Quota Guard, with resume after idle and daily window renewal | Implemented and verified in loopback with Hermes; no real inference. Every dispatch requires all earlier submissions settled, a current conventional credential inventory and verified project key metadata at provisioning. Awaiting final review. Estimative control with residual charge risk. [Runbook and limits](OPENAI-DAILY-USE.md) · [Backlog](#openai-daily-use-backlog). |
+| Unified gateway v1 — OpenAI and OpenRouter | Serve both protected providers from the Hermes instance's single port, key and client, with separate ledgers and explicit choice of provider | Implemented and verified in loopback with Hermes and simulated providers; no real inference. Includes admission inside the current UTC day. The operational instance is not updated yet. [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway). |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
 | Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
 | 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
@@ -104,24 +105,35 @@ Remaining multi-provider pilot work:
 - Complete OpenRouter trial B live homologation under an explicitly authorized policy.
 - Renew the Gemini verifier automatically through a verified workload identity.
 
-### Next functional priorities after OpenAI Daily Use v1
+### Current functional priorities
 
-The `piporouter-openai` instance and its Hermes profile are transitional. They
-exist to run the first real homologation and to start protected OpenAI use. A
-separate Hermes environment per provider is not the target.
+Owner decision of 2026-12-29: put the existing product to daily use. No new
+OpenAI projects, credentials or persistent instances, and no waiting for the UTC
+rollover. The prepared `piporouter-openai` instance stays inactive and will not be
+provisioned. The OpenRouter Hermes instance is the target.
 
-1. **One operational gateway for OpenAI and OpenRouter.** Start after the real
-   OpenAI homologation. Reuse the existing routing owners
-   ([Protected Gateway](PROTECTED-GATEWAY.md),
-   [Unified Resource Routing](UNIFIED-RESOURCE-ROUTING.md),
-   [Multi-Provider Routing](MULTI-PROVIDER-ROUTING.md)) and keep each provider's
-   own controls, ledger and financial scope: the OpenAI token Quota Guard with
-   its unresolved-submission block, and the OpenRouter zero-price evidence and
-   daily submission limit. The migration must carry the OpenAI commitments and
-   window consumption; a new store cannot reopen that scope. Then retire the
-   transitional instance.
-2. **Credits of the second authorized organization**, as an independent
-   financial scope.
+1. **One operational gateway for OpenAI and OpenRouter.** Implemented and verified
+   in loopback, awaiting review and the update of the operational instance. The
+   client chooses the provider. Each provider keeps its own ledger, controls and
+   financial scope, and nothing falls over from one to the other.
+   [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway) ·
+   [Same-day admission](PROTECTED-GATEWAY.md#admission-inside-the-current-utc-day)
+2. **First authorized real use of the OpenAI lane** in that instance, confirming the
+   returned model, incentive tier and reported costs.
+3. **Credits of the second authorized organization**, as an independent financial
+   scope.
+
+### Unified gateway backlog
+
+- Automatic selection between providers. Unified and Multi-Provider Routing require
+  one shared store and a common logical model. OpenAI also shares conversations with
+  the provider, so moving a conversation there needs explicit consent.
+- Show the OpenAI lane on the Dashboard.
+- Restrict container egress to the approved providers. The unified container uses the
+  host network, as the OpenRouter instance already did.
+- Tools and streaming in the OpenAI lane.
+- Refresh usage reported by OpenAI after admission. It is read once per admission, so
+  later use by other keys of the organization is not counted that day.
 
 ### OpenAI daily use backlog
 
@@ -130,10 +142,8 @@ separate Hermes environment per provider is not the target.
 - Reassess detection of credential revocation and concurrent conventional store edits. Project key metadata is checked at provisioning. Dispatch rechecks local binding and inventory snapshots.
 - **Recovery by verified economic scope.** Preserve submission records, unresolved commitments, and window consumption under the verified OpenAI organization and incentive group across credential or project changes, backups, and stores. Keep one admission owner and keep admission closed until prior exposure is enforced or reconciled with independently attributable provider evidence. Release only reservations proven to precede submission. Keep aggregate provider reports and estimates separate from attempt-level settlement.
 - Rotate credentials and change the local cap while preserving the same ledger and coverage history.
-- Admissão no mesmo dia após reinício, sem perder a continuidade da cobertura.
 - Ferramentas, streaming e saídas maiores, após confirmar o tratamento de chamadas de função no programa de franquia.
-- Exibir a instância no Dashboard.
-- Host inventory access: stores owned by another user need a read-only ACL, and a WAL store whose owner stopped cleanly cannot be read, which closes admission. Replace with an inventory that does not depend on file permissions.
+- Conventional inventory: the unified instance reads each container's store from inside that container, so no ACL is needed. A declared container that is stopped closes OpenAI admission.
 
 Os três primeiros incrementos preservam o roteamento atual. A etapa 7.1.1 encerra o aceite da coleta passiva. A renovação UTC foi homologada retrospectivamente. Defasagem, classificação incompleta de modelos e observação direta dos estados transitórios da virada seguem abertas. [Homologação real e limitações](QUOTA-COLLECTOR.md#homologação-real-na-imagem-arm64) · [Experimento administrativo anterior](RUNBOOK.md#experimento-com-a-openai-admin-usage-api)
 

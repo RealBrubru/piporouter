@@ -4,6 +4,14 @@ A persistent, text-only Hermes route to one OpenAI model through the Protected
 Gateway and Quota Guard. Verified with a simulated OpenAI in loopback.
 **No real key or inference has been used with it yet.**
 
+> **Prefer the unified gateway.** By owner decision, OpenAI is now served by the same
+> Hermes instance as OpenRouter: see
+> [OpenAI in the same gateway](HERMES-DOGFOODING.md#openai-in-the-same-gateway). The
+> separate instance described from [Provisioning](#provisioning) on is transitional.
+> The risks and limits below apply to both. The unified instance uses the host
+> network instead of the restricted relay, renews the window without a restart, and
+> can open during the current UTC day.
+
 ## What the control is, and is not
 
 Quota Guard reserves a local **estimate** against a local cap. It is not the

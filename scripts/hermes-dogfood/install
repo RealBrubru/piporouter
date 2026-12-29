@@ -63,18 +63,22 @@ profile=$root/home/profiles/piporouter
 mkdir -p "$root/source" "$root/runtime" "$profile/home"
 git -C "$repo" archive "$commit" | tar -x -C "$root/source"
 ln -s /app/node_modules "$root/source/node_modules"
+install -m 600 "$files/templates/settings.json" "$root/runtime/settings.json"
+# The local key is generated here and never printed.
+python3 -c 'import secrets; print("pr-protected-" + secrets.token_hex(32))' > "$root/runtime/client.key"
 install -m 700 "$files/manage" "$here/chat" "$root/"
 install -m 600 "$here/chat.py" "$files/provision.py" "$root/"
-[[ $provider == openrouter ]] || install -m 600 "$files/relay.py" "$files/inventory.py" "$root/"
+if [[ $provider == openrouter ]]; then
+  "$here/openai-lane" "$root" "$port"
+else
+  install -m 600 "$files/relay.py" "$files/inventory.py" "$root/"
+fi
 ln -s "$hermes" "$root/hermes-source"
-install -m 600 "$files/templates/settings.json" "$root/runtime/settings.json"
 printf '%s\n' "$python" > "$root/runtime/hermes-python"
 printf '%s\n' "$image" > "$root/runtime/runner-image"
 printf '%s\n' "$name" > "$root/runtime/instance"
 printf '%s\n' "$port" > "$root/runtime/port"
 printf 'application=%s\n' "$commit" > "$root/runtime/source-checkpoint"
-# The local key is generated here and never printed.
-python3 -c 'import secrets; print("pr-protected-" + secrets.token_hex(32))' > "$root/runtime/client.key"
 sed "s|@PORT@|$port|" "$files/templates/profile.yaml" > "$profile/config.yaml"
 printf 'HERMES_MODEL_API_KEY=%s\n' "$(cat "$root/runtime/client.key")" > "$profile/.env"
 echo "This profile opted out of bundled-skill seeding." > "$profile/.no-bundled-skills"

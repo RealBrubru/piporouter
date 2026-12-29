@@ -12,7 +12,10 @@ const model = "nvidia/nemotron-3.5-lightning:free";
 const endpoint = "nvidia/nvfp4";
 const port = Number(process.env.DOGFOOD_PORT ?? "24146");
 const root = process.env.DOGFOOD_DATA ?? "/state/protected";
-const manifestName = "/state/settings.json";
+const state = process.env.DOGFOOD_STATE ?? "/state";
+const manifestName = join(state, "settings.json");
+const openAiFiles = { root: join(state, "openai"), inventoryFile: join(state, "conventional-inventory.json"),
+  admissionFile: join(state, "openai-admission.json") };
 const file = join(root, "db/data.sqlite");
 const expectedKeyId = "budget-pilot-local";
 const reply = (status, code) => Response.json({ error: { code } }, { status });
@@ -20,10 +23,13 @@ const reply = (status, code) => Response.json({ error: { code } }, { status });
 async function main() {
   const { createGuardPilotListener } = await import("../src/lib/quota/guardPilotListener.js");
   const settings = JSON.parse(readFileSync(manifestName, "utf8"));
+  const { openai, ...openRouterSettings } = settings;
   const command = process.argv[2] ?? "serve";
   if (command === "status") {
+    const { readOpenAiStatus } = await import("./hermes-dogfood-openai.mjs");
+    const openAiStatus = openai ? { openai: await readOpenAiStatus({ ...openAiFiles, settings: openai }) } : {};
     if (!existsSync(file)) {
-      console.log(JSON.stringify({ state:"provisioning_required", model, endpoint, ...settings }));
+      console.log(JSON.stringify({ state:"provisioning_required", model, endpoint, ...openRouterSettings, ...openAiStatus }));
       return;
     }
     const { DatabaseSync } = await import("node:sqlite");
@@ -50,7 +56,7 @@ async function main() {
           AND json_extract(details,'$.providerReceipt.generationId') IS NOT NULL ORDER BY version DESC LIMIT 1)
         LEFT JOIN inferenceAttemptEvents used ON used.rowid=(SELECT rowid FROM inferenceAttemptEvents WHERE attemptId=a.id AND kind='usage' ORDER BY version DESC LIMIT 1)
         ORDER BY b.createdAt DESC LIMIT 10`);
-      console.log(JSON.stringify({ model, endpoint, ...settings, policy: policy ? JSON.parse(policy.configuration) : null,
+      console.log(JSON.stringify({ model, endpoint, ...openRouterSettings, ...openAiStatus, policy: policy ? JSON.parse(policy.configuration) : null,
         ownerMarker:existsSync(join(root,"db/.quota-guard-owner")),
         openEpochs:all("SELECT COUNT(*) AS count FROM inferenceCoverageEpochs WHERE closedAt IS NULL")[0].count,
         unsettled:all("SELECT COUNT(*) AS count FROM budgetCommitments WHERE state='dispatch_possible'")[0].count,
@@ -135,23 +141,36 @@ async function main() {
       console.warn("Dogfood protected ingress is closed. Check the private store or recover it offline.");
     }
   }
+  const { createOperationalGateway } = await import("../src/lib/routing/operationalGateway.js");
+  const lanes = { openrouter: { maxBodyBytes: settings.bodyBytes,
+    handle: request => gateway ? gateway.handle(request) : reply(503,ready) } };
+  let openAiLane;
+  if (openai) {
+    // Without a provisioned store the lane only answers with its own refusal.
+    const provisioned = existsSync(join(openAiFiles.root, "db/data.sqlite"));
+    const { createOpenAiLane } = await import("./hermes-dogfood-openai.mjs");
+    openAiLane = provisioned ? await createOpenAiLane({ ...openAiFiles, settings: openai }) : null;
+    lanes.openai = openAiLane ?? { maxBodyBytes: openai.bodyBytes, handle: () => reply(503,"openai_daily_provisioning_required") };
+  }
+  const operational = createOperationalGateway(lanes, "openrouter");
   const listener = createGuardPilotListener({
-    handle(request) {
-      if (stopping) return reply(503,"dogfood_stopped");
-      if (!gateway) return reply(503,ready);
-      return gateway.handle(request);
-    }
-  }, { maxBodyBytes:settings.bodyBytes });
+    handle: request => stopping ? reply(503,"dogfood_stopped") : operational.handle(request),
+  }, { maxBodyBytes:Math.max(...Object.values(lanes).map(lane => lane.maxBodyBytes)) });
   await new Promise((resolve,reject) => listener.once("error",reject).listen(port,"127.0.0.1",resolve));
   console.log("PipoRouter dogfood listening on IPv4 loopback.");
+  void openAiLane?.start();
   for (const signal of ["SIGTERM","SIGINT"]) process.once(signal, async () => {
     if (stopping) return;
     stopping = true;
     listener.close();
+    // Each lane drains its accepted work. A failure in one never skips the other.
+    const lane = Promise.resolve(openAiLane?.close()).then(() => true, () => false);
     try {
       await scheduler?.stop();
       await gateway?.close();
+      if (!await lane) throw new Error("openai lane");
     } catch {
+      await lane;
       process.exitCode = 1;
       console.warn("Dogfood shutdown needs offline inspection.");
     } finally {
