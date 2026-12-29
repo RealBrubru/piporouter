@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 root=$PWD
 profile=$root/home/profiles/piporouter
 if [[ ${1:-} != --check && ! -f $root/runtime/protected/db/data.sqlite ]]; then
-  echo "Provision the permanent OpenRouter credential before starting a conversation." >&2
+  echo "Run ./manage provision before starting a conversation." >&2
   exit 1
 fi
 if ! IFS= read -r venv < "$root/runtime/hermes-python" || [[ "$venv" != /* || ! -x "$venv" ]]; then

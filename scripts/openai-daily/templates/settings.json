@@ -1,0 +1,11 @@
+{
+  "model": "openai/gpt-5.6-luna",
+  "reasoningEffort": "low",
+  "maxCompletionTokens": 1024,
+  "bodyBytes": 65536,
+  "inputPaddingPercent": 150,
+  "nominalTokens": 10000000,
+  "localCap": 1000000,
+  "safetyMargin": 0.2,
+  "maxTextContinuations": 0
+}

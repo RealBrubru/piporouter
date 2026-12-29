@@ -7,7 +7,7 @@ import { getApiKeyByKey } from "../db/repos/apiKeysRepo.js";
 import { createAttemptRegistryRepository } from "../db/repos/attemptRegistryRepo.js";
 import { assertQuotaEnforcementStorage, createQuotaEnforcementRepository } from "../db/repos/quotaEnforcementRepo.js";
 import { isProtectedChatRoute, readClientConnectionPolicy } from "@/sse/services/connectionEligibility.js";
-import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isOpenAiModelShadowed, prepareOpenAiDirectBody, validTextRequest } from "./openAiProtectedRequest.js";
+import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isOpenAiModelShadowed, prepareOpenAiDirectBody, textRequestOptions, validTextRequest } from "./openAiProtectedRequest.js";
 import { normalizeUsage } from "./openAiDirectAttemptPilot.js";
 import { ProtectedTransportError } from "./openAiSingleSend.js";
 import { relayOpenRouterSse } from "../openrouter/protectedSse.js";
@@ -44,7 +44,7 @@ function transportFailure(error, signal) {
  */
 export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTransport, attestSubmission, attestUsage,
   now = Date.now, instanceId = randomUUID(), mode = "quota_only", readGuardInputs, coverageEpochId, budgetAccounting,
-  budgetNative = false, reviewedGuardResponses = false, providerAdapter, streamOwner, streamTimeoutMs = 30_000 }) {
+  budgetNative = false, reviewedGuardResponses = false, providerAdapter, streamOwner, streamTimeoutMs = 30_000, textProfile }) {
   if (![prepareTransport, attestSubmission, attestUsage].every(fn => typeof fn === "function")) {
     throw new TypeError("Protected pilot dependencies are required");
   }
@@ -88,7 +88,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       return failure(403, "quota_only_ineligible");
     }
     const body = await request.json().catch(() => null);
-    const valid = providerAdapter ? providerAdapter.validateRequest(body) : validTextRequest(body, canonical);
+    const valid = providerAdapter ? providerAdapter.validateRequest(body) : validTextRequest(body, canonical, textRequestOptions(textProfile));
     if (!valid) return failure(400, "quota_only_unsupported_body");
 
     let stage = "no_attempt";
@@ -145,8 +145,8 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       const credentials = { apiKey };
       const url = providerAdapter?.url ?? executor.buildUrl(model, false, 0, credentials);
       phase = "request_conversion";
-      const finalBody = providerAdapter ? providerAdapter.prepare(body, connectionId) : prepareOpenAiDirectBody(executor, model, body, credentials);
-      if (providerAdapter ? !finalBody : (url !== PROVIDERS.openai.baseUrl || !validTextRequest(finalBody, model))) {
+      const finalBody = providerAdapter ? providerAdapter.prepare(body, connectionId) : prepareOpenAiDirectBody(executor, model, body, credentials, textProfile);
+      if (providerAdapter ? !finalBody : (url !== PROVIDERS.openai.baseUrl || !validTextRequest(finalBody, model, textRequestOptions(textProfile)))) {
         report("request_conversion");
         return failure(403, "quota_only_unsupported_submission");
       }

@@ -75,7 +75,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     ? createUnifiedResourceRouting({ ...options, model: config.profile.model, profile: config.profile, budgetProofKey, resealBeforeWindow: true,
       guardConnectionIds: config.connectionIds, budgetConnectionIds: config.budgetConnectionIds, allowBudgetTransition: config.allowBudgetTransition })
     : createSmartRouterExecution({ ...options, model: config.profile.model, profile: config.profile,
-      connectionIds: config.connectionIds, resealBeforeWindow: true });
+      connectionIds: config.connectionIds, resealBeforeWindow: true, resumeAfterIdle: config.resumeAfterIdle === true });
   let window;
   const pending = new Set();
   let shutdown;

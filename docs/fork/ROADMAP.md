@@ -89,6 +89,7 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | Step 241 — Munito AI Resource Management | Discover model identity, tariffs, Free Tier and effective limits with read-only evidence | Review the [Munito rate-limit contract](https://docs.munito.ai/rate-limits#free-tier-limits). Keep declared, observed and unknown capacity distinct. |
 | Step 242 — Munito AI Protected Execution | Evaluate a verified single-submit text adapter and homologate in loopback | Requires approved tariffs, verified limits, scoped authorization, bounded dispatch and attributable usage. |
 | Step 243 — Ollama & Self-hosted Resource Management | Identify model, host, capacity and operating cost evidence for local resources | Distinguish absence of a provider charge from hardware, energy and hosting costs. Evaluate availability and admission independently. |
+| OpenAI Daily Use v1 | Persistent text-only Hermes route for one personal OpenAI model under Quota Guard, with resume after idle and daily window renewal | Implemented and verified in loopback with Hermes; no real inference. Estimative control with residual charge risk. [Runbook and limits](OPENAI-DAILY-USE.md) · [Backlog](#openai-daily-use-backlog). |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
 | Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
 | 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
@@ -102,6 +103,15 @@ Remaining multi-provider pilot work:
 - Design independent admission and recovery by verified financial scope.
 - Complete OpenRouter trial B live homologation under an explicitly authorized policy.
 - Renew the Gemini verifier automatically through a verified workload identity.
+
+### OpenAI daily use backlog
+
+- Homologação real na organização pessoal: elegibilidade, nome do modelo retornado, tier incentivado e custos.
+- Recuperação de tentativas indeterminadas com evidência do provedor. Hoje uma falha, inclusive um 429, encerra a instância. Liquidar pela estimativa não foi aprovado.
+- Rotação de credencial e alteração do teto sem criar um novo ledger.
+- Admissão no mesmo dia após reinício, sem perder a continuidade da cobertura.
+- Ferramentas, streaming e saídas maiores, após confirmar o tratamento de chamadas de função no programa de franquia.
+- Exibir a instância no Dashboard.
 
 Os três primeiros incrementos preservam o roteamento atual. A etapa 7.1.1 encerra o aceite da coleta passiva. A renovação UTC foi homologada retrospectivamente. Defasagem, classificação incompleta de modelos e observação direta dos estados transitórios da virada seguem abertas. [Homologação real e limitações](QUOTA-COLLECTOR.md#homologação-real-na-imagem-arm64) · [Experimento administrativo anterior](RUNBOOK.md#experimento-com-a-openai-admin-usage-api)
 

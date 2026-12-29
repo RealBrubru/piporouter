@@ -49,7 +49,9 @@ async function main() {
   if (command === "init") {
     const input = await readPrivateInput();
     const { model, localApiKey, inputPaddingPercent, maxBodyBytes, maxCompletionTokens, strategy = "quota_first" } = input;
-    const profile = { model, inputPaddingPercent, maxBodyBytes, maxCompletionTokens };
+    const { conversation, reasoningEffort, resumeAfterIdle } = input;
+    const profile = { model, inputPaddingPercent, maxBodyBytes, maxCompletionTokens,
+      ...(conversation === undefined ? {} : { conversation }), ...(reasoningEffort === undefined ? {} : { reasoningEffort }) };
     const entries = multi || unified ? input.connections : [input];
     const budget = unified ? input.budget : null;
     const budgetEntries = budget?.connections;
@@ -64,6 +66,7 @@ async function main() {
       acceptResidualRisk === true && acceptUnknownExternalUse === true;
     const { isOpenAiGuardProfile } = await import("../src/lib/quota/openAiGuardEstimate.js");
     if (!isOpenAiGuardProfile(profile) || typeof localApiKey !== "string" || (!/^[a-f0-9]{64}$/.test(localApiKey) && !validProtectedGatewayKey(localApiKey)) ||
+        (resumeAfterIdle !== undefined && (typeof resumeAfterIdle !== "boolean" || !multi || input.connections.length !== 1)) ||
         !Array.isArray(entries) || (multi && (entries.length < (validProtectedGatewayKey(localApiKey) ? 1 : 2) || entries.length > 8)) ||
         !entries.every(validConnection) ||
         new Set(entries.map(entry => entry.openAiOrganizationId)).size !== entries.length ||
@@ -146,7 +149,7 @@ async function main() {
         if (!writeSmartRouterPreferences(db, { ...defaults, strategy, priorityOrder: allIds,
           allowedModes: unified ? ["quota_guard", "budget_manager"] : ["quota_guard"], allowMonetarySpend: true,
           allowColdStart: (unified || validProtectedGatewayKey(localApiKey)) && input.allowColdStart === true })) throw new Error();
-        db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot',?,?)", [fleetKey, JSON.stringify({ profile, connectionIds, ...(unified ? { budgetConnectionIds: budgetIds,
+        db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPilot',?,?)", [fleetKey, JSON.stringify({ profile, connectionIds, ...(resumeAfterIdle ? { resumeAfterIdle } : {}), ...(unified ? { budgetConnectionIds: budgetIds,
           allowBudgetTransition: budget.allowTransition === true } : {}) })]);
       }
     } finally {

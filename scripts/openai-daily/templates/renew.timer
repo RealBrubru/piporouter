@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily UTC window renewal for @NAME@
+
+[Timer]
+OnCalendar=*-*-* 23:50:00 UTC
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

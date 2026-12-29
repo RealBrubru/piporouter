@@ -1,0 +1,83 @@
+"""Host side of the network-less gateway: loopback ingress and one fixed OpenAI destination."""
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import threading
+
+DESTINATION = ("api.openai.com", 443)
+
+
+def pump(source, target):
+    try:
+        while data := source.recv(65536):
+            target.sendall(data)
+    except OSError:
+        pass
+    try:
+        target.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+
+
+def forward(client, connect):
+    with client:
+        try:
+            upstream = connect()
+        except OSError:
+            return
+        with upstream:
+            back = threading.Thread(target=pump, args=(upstream, client), daemon=True)
+            back.start()
+            pump(client, upstream)
+            back.join()
+
+
+def serve(listener, connect):
+    listener.listen(16)
+
+    def accept():
+        while True:
+            client, _ = listener.accept()
+            threading.Thread(target=forward, args=(client, connect), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+
+
+def openai():
+    return socket.create_connection(DESTINATION, timeout=30)
+
+
+def gateway():
+    peer = socket.socket(socket.AF_UNIX)
+    peer.connect("ingress.sock")
+    return peer
+
+
+def main():
+    port, separator, command = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+    if separator != "--" or not command:
+        sys.exit("Usage: relay.py PORT -- COMMAND")
+    os.umask(0o077)
+    # Short relative names keep the Unix socket paths within the system limit.
+    os.chdir(Path(__file__).resolve().parent / "runtime")
+    for name in ("egress.sock", "ingress.sock"):
+        Path(name).unlink(missing_ok=True)
+    egress = socket.socket(socket.AF_UNIX)
+    egress.bind("egress.sock")
+    serve(egress, openai)
+    ingress = socket.socket()
+    ingress.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ingress.bind(("127.0.0.1", port))
+    serve(ingress, gateway)
+    child = subprocess.Popen(command)
+    for number in (signal.SIGTERM, signal.SIGINT):
+        # The gateway drains first; egress stays up until it exits.
+        signal.signal(number, lambda received, _frame: child.send_signal(received))
+    sys.exit(child.wait())
+
+
+if __name__ == "__main__":
+    main()

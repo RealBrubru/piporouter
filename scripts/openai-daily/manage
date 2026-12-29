@@ -1,0 +1,71 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+root=$PWD
+IFS= read -r name < runtime/instance
+IFS= read -r port < runtime/port
+[[ $name =~ ^[a-z0-9][a-z0-9-]{0,62}$ && $port =~ ^[1-9][0-9]{3,4}$ ]] || { echo "Invalid runtime/instance or runtime/port." >&2; exit 1; }
+if ! IFS= read -r image < runtime/runner-image || [[ ! $image =~ ^sha256:[a-f0-9]{64}$ ]]; then
+  echo "Set runtime/runner-image to the approved local image ID." >&2
+  exit 1
+fi
+unit=$name.service
+# Every container runs without a network interface.
+containers=(--rm --pull never --network none --user "$(id -u):$(id -g)" --cap-drop ALL
+  --security-opt no-new-privileges:true --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777
+  --mount "type=bind,src=$root/source,dst=/code,readonly"
+  --mount "type=bind,src=$root/runtime,dst=/state" --entrypoint node)
+assert_stopped() {
+  if systemctl --user is-active --quiet "$unit" || docker container inspect "$name" >/dev/null 2>&1; then
+    echo "Stop the dedicated service before offline maintenance." >&2
+    exit 1
+  fi
+}
+case ${1:-status} in
+  serve)
+    exec flock -n "$root/owner.lock" python3 "$root/relay.py" "$port" -- \
+      docker run "${containers[@]}" --stop-timeout 75 --name "$name" \
+      --add-host api.openai.com:127.0.0.1 --sysctl net.ipv4.ip_unprivileged_port_start=443 "$image" --no-warnings /code/scripts/openai-daily.mjs serve
+    ;;
+  stop-container)
+    if docker container inspect "$name" >/dev/null 2>&1; then docker stop --time 75 "$name" >/dev/null; fi
+    ;;
+  start)
+    echo "Admission opens at the next 00:00 UTC after each start." >&2
+    exec systemctl --user start "$unit"
+    ;;
+  stop|restart)
+    echo "Note: stopping or restarting inside an open window closes admission until the next 00:00 UTC." >&2
+    exec systemctl --user "$1" "$unit"
+    ;;
+  status)
+    systemctl --user is-active "$unit" || true
+    exec docker run "${containers[@]}" "$image" --no-warnings /code/scripts/openai-daily.mjs status
+    ;;
+  provision)
+    exec 9>"$root/owner.lock"; flock -n 9 || { echo "Stop the dedicated service before offline maintenance." >&2; exit 1; }
+    assert_stopped
+    test ! -e runtime/protected || { echo "A store already exists. It is never overwritten." >&2; exit 1; }
+    input=$(python3 provision.py)
+    printf '%s' "$input" | docker run -i "${containers[@]}" "$image" \
+      --no-warnings /code/scripts/quota-guard-pilot.mjs init /state/protected --smart-router-multi
+    unset input
+    echo "Provisioned. Delete the saved service account response now."
+    ;;
+  recover)
+    exec 9>"$root/owner.lock"; flock -n 9 || { echo "Stop the dedicated service before offline maintenance." >&2; exit 1; }
+    assert_stopped
+    test -f runtime/protected/db/data.sqlite
+    install -d -m 700 backups
+    backup=$(mktemp -d "$root/backups/recovery.XXXXXXXX")
+    cp -a runtime/protected "$backup/"
+    marker=runtime/protected/db/.quota-guard-owner
+    if [[ -e $marker ]]; then mv "$marker" "$backup/replaced-owner"; fi
+    docker run "${containers[@]}" "$image" --no-warnings /code/scripts/protected-gateway-recovery.mjs /state/protected --confirmed-owner-stopped
+    ;;
+  *)
+    echo "Usage: manage {status|start|stop|restart|provision|recover}" >&2
+    exit 2
+    ;;
+esac

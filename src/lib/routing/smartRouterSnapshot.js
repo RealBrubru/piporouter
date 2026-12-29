@@ -12,7 +12,7 @@ import { createQuotaEnforcementRepository } from "../db/repos/quotaEnforcementRe
 import { assertQuotaCredentialAvailable } from "../db/repos/quotaCredentialIdentity.js";
 import { readOpenAiGuardBinding } from "../quota/openAiGuardBinding.js";
 import { estimateOpenAiGuardSubmission } from "../quota/openAiGuardEstimate.js";
-import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isDirectOpenAiConnection, isOpenAiModelShadowed, prepareOpenAiDirectBody, validTextRequest } from "../quota/openAiProtectedRequest.js";
+import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isDirectOpenAiConnection, isOpenAiModelShadowed, prepareOpenAiDirectBody, textRequestOptions, validTextRequest } from "../quota/openAiProtectedRequest.js";
 import { readGuardPlanningOwner } from "../quota/guardAdmissionController.js";
 import { GUARD_NATIVE_LIVE_EPOCH } from "../quota/quotaGuardCoverage.js";
 import { isProtectedChatRoute } from "@/sse/services/connectionEligibility.js";
@@ -110,7 +110,9 @@ function connectionAvailability(db, row, data, model, at, includeGuard = false, 
       if (peer.succeeded !== fresh.succeeded) return { ...unknownAvailability("conflicting"), observedAt: fresh.observedAt };
     }
     if (!fresh || fresh.dispatchAt < cutoff || fresh.observedAt <= cutoff) {
-      return { status: "stale", source: "direct_response", observedAt };
+      const [latest, sameTime] = fresh ? current : observations;
+      return { status: "stale", source: "direct_response", observedAt,
+        lastSucceeded: latest.succeeded === 1 && !(sameTime?.observedAt === latest.observedAt && sameTime.succeeded !== 1) };
     }
     return { status: fresh.succeeded ? "available" : "unavailable", source: "direct_response",
       observedAt: fresh.observedAt, validUntil: fresh.observedAt + AVAILABILITY_MAX_AGE };
@@ -126,7 +128,7 @@ function cooldown(data, model) {
   return times.every(value => Number.isSafeInteger(value) && value >= 0) ? Math.max(...times) : undefined;
 }
 
-function protectedSelectionCurrent(db, { key, keyId, connectionId, model, at, allowColdStart, budgetBindings, budgetRevision }) {
+function protectedSelectionCurrent(db, { key, keyId, connectionId, model, at, allowColdStart, budgetBindings, budgetRevision, allowStaleResume }) {
   const record = readApiKeyByKey(db, key);
   if (!record?.isActive || record.id !== keyId || !record.access?.restricted || record.access.allow.length !== 1 ||
       !allowsDirectOpenAiModel(record, "openai/" + model) ||
@@ -142,8 +144,17 @@ function protectedSelectionCurrent(db, { key, keyId, connectionId, model, at, al
   } else if (row.mode !== "quota_guard" || db.get("SELECT 1 FROM kv WHERE scope IN (?,?) AND key=?",
     [BUDGET_BINDINGS_SCOPE, BUDGET_EXECUTION_BINDINGS_SCOPE, connectionId + "/" + model])) return false;
   const lockedUntil = cooldown(data, model);
-  return (lockedUntil === null || lockedUntil <= at) &&
-    assessSmartRouterAvailability(connectionAvailability(db, row, data, model, at, !budgetBindings, budgetRevision ?? null), allowColdStart, at).reason === null;
+  const observation = connectionAvailability(db, row, data, model, at, !budgetBindings, budgetRevision ?? null);
+  const resume = allowStaleResume === true && !budgetBindings && observation.status === "stale";
+  return (lockedUntil === null || lockedUntil <= at) && !(resume && unresolvedSubmission(db, connectionId)) &&
+    assessSmartRouterAvailability(observation, allowColdStart, at, resume).reason === null;
+}
+
+// An unresolved submission of the same financial scope forbids resuming.
+function unresolvedSubmission(db, connectionId) {
+  return Boolean(db.get(`SELECT 1 FROM quotaEnforcementDecisions d
+    JOIN quotaConnectionBindings b ON b.organizationId=d.organizationId
+    WHERE b.connectionId=? AND d.state NOT IN ('released','denied','measured','reserved') LIMIT 1`, [connectionId]));
 }
 
 function readGuard(db, controller, row, model, body, at) {
@@ -185,13 +196,13 @@ function readBudget(db, bindings, row, model, body, at, live = false) {
 }
 
 export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetProofKey, budgetExecutionProofKey,
-  guardController, includeEconomics = false } = {}) {
+  guardController, includeEconomics = false, textProfile } = {}) {
   const bindings = budgetProofKey == null ? null : createBudgetSimulationBindings(db, { proofKey: budgetProofKey, now });
 
   const liveBindings = budgetExecutionProofKey == null ? null : createBudgetExecutionBindings(db, { proofKey: budgetExecutionProofKey, now });
 
   // Routing is a server-owned policy, never inference JSON.
-  async function read(request, { strategy, priorityOrder = [], allowedModes, allowMonetarySpend, zeroAdditionalChargesRequired, allowColdStart = false } = {}, expectedKeyId) {
+  async function read(request, { strategy, priorityOrder = [], allowedModes, allowMonetarySpend, zeroAdditionalChargesRequired, allowColdStart = false, allowStaleResume = false } = {}, expectedKeyId) {
     if (!STRATEGIES.includes(strategy) || typeof allowMonetarySpend !== "boolean" ||
         typeof zeroAdditionalChargesRequired !== "boolean" || typeof allowColdStart !== "boolean" || !Array.isArray(allowedModes) ||
         ![...allowedModes].every(mode => MODES.includes(mode)) || !Array.isArray(priorityOrder) ||
@@ -200,13 +211,13 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
     if (!request || !isProtectedChatRoute(request) || !hasProtectedOpenAiAuth(request)) return unavailable("direct_local_key_required");
     if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "")) return unavailable("unsupported_direct_request");
     const body = await readBody(request).catch(() => null);
-    if (typeof body?.model !== "string" || !MODEL.test(body.model) || !validTextRequest(body, body.model)) {
+    if (typeof body?.model !== "string" || !MODEL.test(body.model) || !validTextRequest(body, body.model, textRequestOptions(textProfile))) {
       return unavailable("unsupported_direct_request");
     }
     const canonical = body.model;
     const model = canonical.slice("openai/".length);
-    const final = prepareOpenAiDirectBody(executor, model, body, {});
-    if (!validTextRequest(final, model)) return unavailable("unsupported_direct_request");
+    const final = prepareOpenAiDirectBody(executor, model, body, {}, textProfile);
+    if (!validTextRequest(final, model, textRequestOptions(textProfile))) return unavailable("unsupported_direct_request");
     const serialized = JSON.stringify(final);
     // This key identifies one evaluation of the exact final body. It contains no
     // content or digest of the request and is never returned by the planner.
@@ -274,6 +285,9 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
               facts.issue = "quota_credential_conflict";
             }
           }
+          if (allowStaleResume && item.availability.status === "stale" && unresolvedSubmission(db, row.id)) {
+            item.availability = { ...item.availability, lastSucceeded: false };
+          }
           if (facts.evidence) {
             item.financial = { connectionId: row.id, model: canonical, mode, comparisonKey, status: "unknown",
               observedAt: at, validUntil: at + 1, ...facts.evidence };
@@ -284,6 +298,7 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
               key, keyId: record.id, connectionId: row.id, model, at: now(),
               allowColdStart: assessSmartRouterAvailability(item.availability, allowColdStart, at).coldStart === "allowed",
               budgetBindings: facts.epochId ? null : liveBindings, budgetRevision: facts.bindingRevision,
+              allowStaleResume: Boolean(facts.epochId) && allowStaleResume,
             });
             if (facts.epochId) guardSelections.set(row.id, { epochId: facts.epochId, isCurrent });
             else budgetSelections.set(row.id, { isCurrent });
@@ -299,7 +314,8 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
             comparisonKey, estimateGroup: quote.padding, amount: quote.amount, observedAt: at, validUntil: at + 1 };
         }
 
-        const policy = { allowedModes: [...allowedModes], allowMonetarySpend, zeroAdditionalChargesRequired, allowColdStart };
+        const policy = { allowedModes: [...allowedModes], allowMonetarySpend, zeroAdditionalChargesRequired, allowColdStart,
+          ...(allowStaleResume ? { allowStaleResume: true } : {}) };
         const snapshot = { strategy, evaluatedAt: at, priorityOrder: priorityOrder.filter(id => access.connectionIds.includes(id)),
           request: { model: canonical, access, comparisonKey, policy }, candidates };
         const result = { status: "available", reason: modelAllowed ? null : "model_not_authorized", diagnostics, snapshot };

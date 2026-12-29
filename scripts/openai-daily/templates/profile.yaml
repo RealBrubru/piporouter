@@ -1,0 +1,37 @@
+model:
+  provider: custom
+  default: openai/gpt-5.6-luna
+  base_url: http://127.0.0.1:@PORT@/v1
+  api_mode: chat_completions
+  api_key: ${HERMES_MODEL_API_KEY}
+  streaming: false
+  max_tokens: 1024
+  context_length: 65536
+agent:
+  api_max_retries: 1
+  auto_recovery_cycles: 0
+  reasoning_effort: low
+  max_turns: 3
+display:
+  streaming: false
+gateway:
+  standalone: true
+compression:
+  enabled: false
+platform_toolsets:
+  local: []
+  cli: []
+toolsets: []
+tools:
+  tool_search:
+    enabled: "off"
+fallback_providers: []
+auxiliary:
+  background_review:
+    enabled: false
+  title_generation:
+    enabled: false
+memory:
+  memory_enabled: false
+telemetry:
+  enabled: false

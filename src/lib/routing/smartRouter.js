@@ -33,14 +33,17 @@ const validAt = (fact, at) => time(fact?.observedAt) && time(fact?.validUntil) &
 const matches = (fact, candidate) => fact?.connectionId === candidate.connectionId && fact.model === candidate.model;
 
 /** The same availability gate is used at planning and at the protected barrier. */
-export function assessSmartRouterAvailability(observation, allowColdStart, at) {
+export function assessSmartRouterAvailability(observation, allowColdStart, at, allowStaleResume = false) {
   let availability = member(AVAILABILITY, observation?.status);
   if (availability === "available" && !validAt(observation, at)) availability = "stale";
   const noObservation = availability === "unknown" && observation?.reason === "no_observation" &&
     observation.source === "unknown" && observation.observedAt == null && observation.validUntil == null;
   const coldStart = noObservation ? (allowColdStart === true ? "allowed" : "disabled") : "not_applicable";
+  // Resuming admits one more submission after a success that expired. The
+  // evidence stays stale and never counts as current availability.
+  const resume = availability === "stale" && allowStaleResume === true && observation?.lastSucceeded === true;
   const reason = {
-    available: null, unavailable: "connection_unavailable", stale: "availability_stale",
+    available: null, unavailable: "connection_unavailable", stale: resume ? null : "availability_stale",
     unknown: noObservation ? (coldStart === "allowed" ? null : "availability_unknown")
       : (Object.hasOwn(UNKNOWN_AVAILABILITY_REASONS, observation?.reason)
         ? UNKNOWN_AVAILABILITY_REASONS[observation.reason] : "availability_unknown"),
@@ -112,7 +115,7 @@ function assess(candidate, request, at, strategy) {
   if (candidate.active !== true) reasons.push("connection_inactive");
   const observation = candidate.availability;
   const { availability, reason: availabilityReason, coldStart } =
-    assessSmartRouterAvailability(observation, request.policy.allowColdStart, at);
+    assessSmartRouterAvailability(observation, request.policy.allowColdStart, at, request.policy.allowStaleResume);
   if (availabilityReason) reasons.push(availabilityReason);
   if (candidate.cooldownUntil !== null) {
     if (!time(candidate.cooldownUntil)) reasons.push("cooldown_unknown");
@@ -166,6 +169,7 @@ export function planSmartRoute({ strategy, evaluatedAt, request, candidates, pri
       (request.comparisonKey != null && (typeof request.comparisonKey !== "string" || !request.comparisonKey)) ||
       typeof policy.allowMonetarySpend !== "boolean" || typeof policy.zeroAdditionalChargesRequired !== "boolean" ||
       (policy.allowColdStart !== undefined && typeof policy.allowColdStart !== "boolean") ||
+      (policy.allowStaleResume !== undefined && typeof policy.allowStaleResume !== "boolean") ||
       !Array.isArray(priorityOrder) || !Array.from(priorityOrder).every(id) || new Set(priorityOrder).size !== priorityOrder.length ||
       !Array.isArray(candidates) || !Array.from(candidates).every(candidate => id(candidate?.connectionId)) ||
       new Set(candidates.map(candidate => candidate.connectionId)).size !== candidates.length) {

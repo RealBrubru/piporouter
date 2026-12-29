@@ -1,4 +1,4 @@
-"""Run the dedicated Hermes profile with its exact OpenRouter reasoning wire contract."""
+"""Run the dedicated Hermes profile against its isolated PipoRouter route."""
 import fcntl
 import json
 import os
@@ -24,7 +24,9 @@ if endpoint != production:
 settings = json.loads(settings_path.read_text())
 output_limit = settings["maxCompletionTokens"]
 continuation_limit = settings.get("maxTextContinuations", 0)
-model = "openrouter/nvidia/nemotron-3.5-lightning:free"
+model = settings.get("model", "openrouter/nvidia/nemotron-3.5-lightning:free")
+# The OpenAI daily profile is text only; its reasoning effort is set by the gateway.
+text_only = model.startswith("openai/")
 if type(output_limit) is not int or not 1 <= output_limit <= 1024:
     raise SystemExit("Invalid dogfood output limit.")
 if type(continuation_limit) is not int or not 0 <= continuation_limit <= 3:
@@ -65,6 +67,20 @@ refusal_guidance = {
         "service journal. See Recovery in the dogfood runbook before running ./manage recover."),
     "dogfood_provisioning_required": "PipoRouter is not provisioned yet. Run ./manage stop, provision and start.",
     "local_key_policy_unavailable": "The dedicated local key does not have the required route and model permissions.",
+    "protected_utc_admission_unavailable": (
+        "Today's UTC window is not open: it opens at 00:00 UTC after a start. Nothing was sent. Run ./manage status."),
+    "openai_daily_provisioning_required": "PipoRouter is not provisioned yet. Run ./manage stop, provision and start.",
+    "openai_daily_admission_closed": (
+        "Admission is closed and nothing was sent. Run ./manage status and see the OpenAI daily use runbook."),
+    "no_eligible_candidate": (
+        "PipoRouter refused this turn before sending it: local cap, request size, an earlier failure or unresolved "
+        "submission, or the closed window. Run ./manage status; if the cap has room, try /new for a shorter history."),
+    "quota_guard_denied": "The estimated local token cap cannot cover this turn. Nothing was sent. See ./manage status.",
+    "quota_guard_unavailable": (
+        "The submission may have reached OpenAI and its usage is unknown. It stays recorded as unresolved, is not "
+        "retried and will close later windows. Run ./manage status and read the OpenAI daily use runbook."),
+    "guard_admission_invalidated": "The sealed admission is no longer valid. Nothing was sent. Run ./manage status.",
+    "guard_pilot_body_too_large": "The conversation is larger than the approved request size. Use /new.",
 }
 
 def gateway_auth_guidance(agent, classified, *, status_code, provider, base_url, model, api_error=None):
@@ -72,7 +88,7 @@ def gateway_auth_guidance(agent, classified, *, status_code, provider, base_url,
     if isinstance(body, dict):
         error = body.get("error", body)
         code = error.get("code") if isinstance(error, dict) else None
-        if str(base_url).rstrip("/") == endpoint and status_code in (400, 403, 429, 502, 503) and isinstance(code, str) and code in refusal_guidance:
+        if str(base_url).rstrip("/") == endpoint and status_code in (400, 403, 413, 429, 502, 503) and isinstance(code, str) and code in refusal_guidance:
             print(refusal_guidance[code])
             return
     original_auth_guidance(agent, classified, status_code=status_code, provider=provider, base_url=base_url,
@@ -109,6 +125,11 @@ def limit_output(agent, messages, tools=None):
     for name in ("max_tokens", "max_completion_tokens"):
         if kwargs.get(name, 0) > output_limit:
             kwargs[name] = output_limit
+    if text_only:
+        # The gateway contract accepts system, user and assistant text and owns the reasoning effort.
+        kwargs.pop("reasoning_effort", None)
+        kwargs["messages"] = [{**message, "role": "system"} if message.get("role") == "developer" else message
+                              for message in kwargs["messages"]]
     return kwargs
 
 turn_truncation._continue_text = continue_text
@@ -125,16 +146,18 @@ schema = {
     "parameters":{"type":"object","properties":{"a":{"type":"integer"},"b":{"type":"integer"}},
                   "required":["a","b"],"additionalProperties":False},
 }
-registry.register("local_sum","piporouter_local",schema,local_sum)
-create_custom_toolset("piporouter_local","Deterministic tools for the isolated PipoRouter profile",["local_sum"])
+if not text_only:
+    registry.register("local_sum","piporouter_local",schema,local_sum)
+tool_names = [] if text_only else ["local_sum"]
+create_custom_toolset("piporouter_local","Deterministic tools for the isolated PipoRouter profile",tool_names)
 key_file=Path(os.environ.get("DOGFOOD_TEST_KEY_FILE") or root/"runtime/client.key")
 agent=AIAgent(model=model,provider="custom",api_mode="chat_completions",
-    base_url=endpoint,api_key=key_file.read_text().strip(),max_iterations=3,max_tokens=output_limit,run_budget_seconds=45,
-    reasoning_config={"enabled":True,"effort":"low"},enabled_toolsets=["piporouter_local"],disabled_toolsets=[],
+    base_url=endpoint,api_key=key_file.read_text().strip(),max_iterations=3,max_tokens=output_limit,run_budget_seconds=120 if text_only else 45,
+    reasoning_config={"enabled":False} if text_only else {"enabled":True,"effort":"low"},enabled_toolsets=["piporouter_local"],disabled_toolsets=[],
     platform="cli",skip_context_files=True,skip_memory=True,skip_background_review=True,quiet_mode=True,
     fallback_model=None,save_trajectories=False)
 agent._dump_api_request_debug=lambda *_args, **_kwargs: None
-if ([tool["function"]["name"] for tool in agent.tools]!=["local_sum"] or not agent._disable_streaming or
+if ([tool["function"]["name"] for tool in agent.tools or []]!=tool_names or not agent._disable_streaming or
     agent._api_max_retries!=1 or agent._auto_recovery_cycles!=0):
     raise SystemExit("The isolated Hermes safety settings did not load.")
 original_summary = agent._summarize_api_error
@@ -149,7 +172,7 @@ def summarize_error(error):
 
 agent._summarize_api_error = summarize_error
 if sys.argv[1:] == ["--check"]:
-    print("Hermes profile ready: JSON, no retry, local_sum only.")
+    print("Hermes profile ready: JSON, no retry, " + ("text only." if text_only else "local_sum only."))
     raise SystemExit(0)
 
 def private_file(path, flags):

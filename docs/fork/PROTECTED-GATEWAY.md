@@ -11,6 +11,8 @@ An opt-in local key can use the ordinary gateway's `POST /v1/chat/completions` e
 
 The gateway takes the existing exclusive owner lock and uses one protected runtime. Quota Guard and mixed mode require staging before the next UTC day. Requests stay closed before that window opens and after it expires. A clean stop and restart before the sealed window may restage only if the prior epoch closed cleanly without a barrier and never entered the window. A process restart after the window opened requires a fresh future UTC admission. There is no automatic rollover. Budget-only mode revalidates its own calendar, capacity, credential, policy and tariff on each reserve and barrier.
 
+The [OpenAI daily use](OPENAI-DAILY-USE.md) profile adds text history, resume after idle and a systemd timer that restarts its own gateway before midnight. The admission rules above are unchanged.
+
 ## Shutdown, recovery and accounting
 
 Use `SIGTERM` or `SIGINT` with a service stop allowance of at least 60 seconds. The process closes protected ingress, drains in-flight work, closes its coverage epoch and releases its lock. Never run a pilot CLI listener against the same store. A crash leaves a lock and can leave an open epoch. Startup refuses to resume it.

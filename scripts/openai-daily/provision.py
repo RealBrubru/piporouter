@@ -1,0 +1,63 @@
+"""Collect the owner's private inputs; write the provisioning document only to the pipe."""
+import json
+from pathlib import Path
+import re
+import stat
+import sys
+import urllib.request
+
+root = Path(__file__).resolve().parent
+settings = json.loads((root / "runtime/settings.json").read_text())
+local_key = (root / "runtime/client.key").read_text().strip()
+model = settings["model"].removeprefix("openai/")
+identifier = re.compile(r"[A-Za-z0-9_-]{1,120}")
+
+
+def ask(terminal, question):
+    print(question, end="", file=sys.stderr, flush=True)
+    return terminal.readline().strip()
+
+
+with open("/dev/tty", "r") as terminal:
+    for question in (
+        "Does the data sharing page show this organization as eligible for complimentary daily tokens, "
+        "and does this project share inputs and outputs with OpenAI? (type YES): ",
+        f"Local cap {settings['localCap']} of {settings['nominalTokens']} nominal daily tokens. The cap is an estimate; "
+        "OpenAI can still charge this account. Accept the residual risk and unknown external use? (type YES): ",
+    ):
+        if ask(terminal, question) != "YES":
+            sys.exit("Provisioning cancelled.")
+    organization = ask(terminal, "OpenAI organization ID: ")
+    project = ask(terminal, "OpenAI project ID: ")
+    path = Path(ask(terminal, "Path to the saved service account creation response: ")).expanduser()
+
+if not identifier.fullmatch(organization) or not identifier.fullmatch(project):
+    sys.exit("Invalid organization or project ID.")
+if not path.is_file() or stat.S_IMODE(path.stat().st_mode) & 0o077:
+    sys.exit("The response file must exist and be readable only by you (chmod 600).")
+issued = json.loads(path.read_text())
+key = issued.get("api_key") or {}
+if issued.get("object") != "organization.project.service_account" or not key.get("value") or not key.get("id"):
+    sys.exit("The file is not a service account creation response with its key.")
+
+# Metadata only, no inference. A refused first submission would close this instance.
+request = urllib.request.Request(f"https://api.openai.com/v1/models/{model}",
+                                 headers={"Authorization": "Bearer " + key["value"]})
+try:
+    with urllib.request.urlopen(request, timeout=20) as response:
+        if json.load(response).get("id") != model:
+            raise ValueError
+except (OSError, ValueError):
+    sys.exit(f"This key cannot read {model}. Check the project's model permissions. Nothing was stored.")
+
+json.dump({
+    "model": model, "localApiKey": local_key, "strategy": "priority_order", "allowColdStart": True,
+    "conversation": True, "resumeAfterIdle": True, "reasoningEffort": settings["reasoningEffort"],
+    "inputPaddingPercent": settings["inputPaddingPercent"], "maxBodyBytes": settings["bodyBytes"],
+    "maxCompletionTokens": settings["maxCompletionTokens"],
+    "connections": [{
+        "openAiOrganizationId": organization, "projectId": project, "issuance": {"object": issued["object"], "api_key": key},
+        "nominalTokens": settings["nominalTokens"], "localCap": settings["localCap"],
+        "safetyMargin": settings["safetyMargin"], "acceptResidualRisk": True, "acceptUnknownExternalUse": True,
+    }],
+}, sys.stdout)
