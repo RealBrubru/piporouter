@@ -10,7 +10,7 @@ export default {
     website: "https://munito.ai",
     notice: {
       apiKeyUrl: "https://console.munito.ai/keys",
-      text: "Requests can be charged when the organization has credits. Free allowances depend on the organization's usage tier.",
+      text: "Requests can be charged when the organization has credits. Free allowances depend on the organization's usage tier. PipoRouter applies no spending protection to this provider.",
     },
   },
   category: "apikey",

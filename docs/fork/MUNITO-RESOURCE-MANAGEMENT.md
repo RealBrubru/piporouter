@@ -5,11 +5,13 @@ read-only economic evidence. **Protected execution is not implemented.**
 Smart Router reports `dispatch: not_authorized` for this evidence, and no
 Budget, Eligibility Policy or ranking uses it.
 
-**Adding the key makes Munito usable through the conventional gateway.**
-That path has no budget protection. A request can be charged whenever the
-organization has credits, and automatic top-up can buy more. Do not add the
-connection to combos, and do not issue local keys that can reach it, before
-you accept that exposure.
+**Adding the key makes Munito usable through the conventional gateway, and
+that path gives no financial protection.** No Budget Manager, Quota Guard,
+spending limit or free-tier check runs before a request is sent. A request is
+charged whenever the organization has credits, and automatic top-up can buy
+more. The economic evidence described here does not block or reroute anything.
+Do not add the connection to combos, and do not issue local keys that can
+reach it, before you accept that exposure.
 
 ## Published terms
 

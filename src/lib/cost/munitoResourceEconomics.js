@@ -28,12 +28,21 @@ function allowance(model, tier, at) {
     applies: tier.value === "free" ? "yes" : tier.value === "paid" ? "no" : "unknown" };
 }
 
+// Regional suffixes and announced aliases may be reported under their own ID.
+// Count them against the serving model: overcounting only lowers the estimate.
+function reportedTokens(model, usage, at) {
+  return usage.models.reduce((total, row) => {
+    const base = row.id.split("@")[0];
+    return base === model.id || munitoModel(base, at)?.servedBy === model.id ? total + row.totalTokens : total;
+  }, 0);
+}
+
 function capacity(model, tier, usage, nominal, at) {
   const unknown = reason => ({ state: "unknown", remainingTokens: null, reason });
   if (tier.value !== "free" || tier.source !== "admin_api") return unknown("free_tier_not_observed");
   if (nominal.dailyTokens === null) return unknown(nominal.reason);
   if (!usage || usage.dayStart !== at - at % DAY) return unknown("no_usage_for_current_utc_day");
-  const used = usage.models.find(row => row.id === model.id)?.totalTokens ?? 0;
+  const used = reportedTokens(model, usage, at);
   // Derived from reported usage. Concurrent and later requests are not included.
   return { state: "estimate", remainingTokens: Math.max(0, nominal.dailyTokens - used), usedTokens: used,
     through: usage.through, guaranteed: false };

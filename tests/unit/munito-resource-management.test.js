@@ -138,6 +138,20 @@ describe("Munito resource economics", () => {
   });
 });
 
+describe("Munito reported usage", () => {
+  it("counts regional variants and aliased IDs against the serving model", () => {
+    const at = Date.UTC(2026, 11, 29, 12, 30);
+    const usage = { dayStart: at - at % 86_400_000, through: at, models: [
+      { id: flash, totalTokens: 100 }, { id: flash + "@eu", totalTokens: 20 },
+      { id: "zai-org/glm-5.3-flash@eu-provider", totalTokens: 3 }, { id: "google/gemma-4-12b", totalTokens: 7_000 },
+    ] };
+    const evidence = { models: [flash], account: { organization: { id: "org_fixture", usageTier: "free" }, spend: [], usage } };
+    const result = readMunitoResourceEconomics({ region: "global" }, evidence, at, at);
+    expect(result.models.find(model => model.id === flash).knownCapacity)
+      .toMatchObject({ usedTokens: 123, remainingTokens: 999_877 });
+  });
+});
+
 describe("Munito shared Collector and administrator API", () => {
   let dir, db, secrets, previousEnv;
   beforeEach(async () => {
