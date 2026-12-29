@@ -5,6 +5,9 @@ const review = (model, source, bands) => ({
 });
 
 const prices = {
+  "claude-haiku-4-5-20251001": review("claude-haiku-4-5-20251001", "haiku-4-5", [
+    { maxPromptTokens: null, input: "1", output: "5", cacheRead: "0.10", cacheWrite5m: "1.25", cacheWrite1h: "2" },
+  ]),
   "claude-sonnet-5-6": review("claude-sonnet-5-6", "sonnet-5-6", [
     { maxPromptTokens: null, input: "2", output: "10", cacheRead: "0.10", cacheWrite5m: "2.50", cacheWrite1h: "4" },
   ]),

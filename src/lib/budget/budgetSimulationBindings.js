@@ -1,4 +1,5 @@
-import { isAnthropicOrganization, isAnthropicWorkspace, isAnthropicCatalogKey } from "../anthropic/analyticsClient.js";
+import { ANTHROPIC_COUNTED_MODEL } from "../anthropic/countedPilot.js";
+import { isAnthropicOrganization, isAnthropicWorkspace, isAnthropicDeveloperCredential } from "../anthropic/analyticsClient.js";
 import { isGeminiModel } from "../modelCatalog/geminiCatalog.js";
 import { exactOpenRouterModel, exactOpenRouterEndpoint } from "../modelCatalog/openRouterCatalog.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
@@ -58,7 +59,7 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
     if (!live && db.get("SELECT 1 FROM kv WHERE scope=? AND substr(key,1,instr(key,'/')-1)=? LIMIT 1",
       [BUDGET_EXECUTION_BINDINGS_SCOPE, connectionId])) return null;
     const apiKey = data?.apiKey;
-    if (typeof apiKey !== "string" || !apiKey || apiKey.trim() !== apiKey || (anthropic && !isAnthropicCatalogKey(apiKey))) return null;
+    if (typeof apiKey !== "string" || !apiKey || apiKey.trim() !== apiKey || (anthropic && !isAnthropicDeveloperCredential(apiKey))) return null;
     return apiKey;
   }
 
@@ -100,7 +101,7 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
           route.thinkingLevels.every(level => ["minimal", "low", "medium", "high"].includes(level)))), "gemini_route_unapproved");
     } else if (anthropic) {
       fields(route, ["organizationId", "workspaceId", "revision"]);
-      requireValue(model === "claude-sonnet-5-6" && isAnthropicOrganization(route.organizationId) &&
+      requireValue(["claude-sonnet-5-6", ANTHROPIC_COUNTED_MODEL].includes(model) && isAnthropicOrganization(route.organizationId) &&
         isAnthropicWorkspace(route.workspaceId) && typeof route.revision === "string" && LABEL.test(route.revision),
       "anthropic_route_unapproved");
     } else textId(model, LABEL);

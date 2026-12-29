@@ -2,10 +2,10 @@
 
 Step 239 implements the JSON execution contract using the official Claude
 Messages wire format with a disposable SQLite store and a loopback upstream.
-The gateway accepts an explicitly restricted PipoRouter key for one
+The original loopback gateway accepts an explicitly restricted PipoRouter key for one
 `anthropic/claude-sonnet-5-6` candidate and produces one Messages API
-request. A gateway without a literal loopback origin refuses startup for this
-provider. Step 238 remains read-only. No operational billing scope is imported
+request. The original Sonnet route refuses startup without a literal loopback origin.
+Step 238 remains read-only. No operational billing scope is imported
 into this experiment.
 
 ## Admission, transport and accounting
@@ -56,12 +56,16 @@ into this experiment.
 
 ## Future live acceptance procedure
 
+The fixed Haiku pilot in [Step 239.1](ANTHROPIC-HAIKU-PILOT.md) implements a
+separate manual path. The Sonnet loopback experiment retains the ceiling
+reservation described above. The following general gates apply to either model.
+
 1. Create a fresh isolated owner and dedicated Console workspace. Provision
    a developer API key and a restricted PipoRouter API key through private
    files and the existing isolated gateway mechanisms. Keep the Collector's
    admin key separate. Do not reuse a key from a conventional connection.
-2. Implement and review the native read-only verifier before opening the live
-   gate. Verify the actual developer key against official organization and
+2. Validate the native read-only verifier against the dedicated account
+   before opening the live gate. Verify the actual developer key against official organization and
    model APIs and independently establish the exact workspace from applicable
    provider evidence. Confirm the supported standard service tier, global
    pricing, model input and output limits and approved current tariff. Refuse

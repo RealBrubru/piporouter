@@ -149,9 +149,11 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
   function readLedger(scopeId, calendar, tariff) {
     const ledger = { scopeId, period: calendar.period, currency: "USD", tariff,
       monthly: { spent: 0n, pending: 0n }, daily: { day: calendar.day, spent: 0n, pending: 0n } };
-    let unresolved = false;
+    let unresolved = Boolean(db.get(`SELECT 1 FROM budgetCommitments b JOIN inferenceAttemptEvents e
+      ON e.attemptId=b.attemptId AND e.kind='usage'
+      WHERE b.scopeId=? AND b.state='provider_rejected' LIMIT 1`, [scopeId]));
     const rows = db.all(`SELECT b.*, a.dispatchAt FROM budgetCommitments b JOIN inferenceAttempts a ON a.id=b.attemptId
-      WHERE b.scopeId=? AND b.period=? AND b.state <> 'released'`, [scopeId, calendar.period]);
+      WHERE b.scopeId=? AND b.period=? AND b.state NOT IN ('released', 'provider_rejected')`, [scopeId, calendar.period]);
     for (const row of rows) {
       const settled = row.state === "measured";
       const key = settled ? "spent" : "pending";

@@ -291,7 +291,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
           track: streamOwner.track });
       }
       const json = !redirect && /^application\/json\b/i.test(response.headers.get("content-type") ?? "")
-        ? await (providerAdapter ? response.clone().text().then(value => providerAdapter.parse(value, proof, attemptId, response.headers)) : response.clone().json()).catch(() => null)
+        ? await (providerAdapter ? response.clone().text().then(value => providerAdapter.parse(value, proof, attemptId, response.headers, response.status)) : response.clone().json()).catch(() => null)
         : null;
       // Persist the response receipt and usage before interpreting tool or text output.
       const receipt = providerAdapter && !redirect

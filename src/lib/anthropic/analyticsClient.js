@@ -15,7 +15,10 @@ export const isAnthropicOrganization = value => typeof value === "string" &&
   /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
 export const isAnthropicWorkspace = value => typeof value === "string" && /^wrkspc_[a-zA-Z0-9]{1,80}$/.test(value);
 export const isAnthropicAdminKey = value => typeof value === "string" && /^sk-ant-admin[A-Za-z0-9_-]{16,512}$/.test(value);
-export const isAnthropicCatalogKey = value => typeof value === "string" && /^sk-ant-api[A-Za-z0-9_-]{16,512}$/.test(value);
+// The provider authenticates opaque developer keys. This gate only checks
+// header/file safety and keeps recognizable Admin API keys out of this path.
+export const isAnthropicDeveloperCredential = value => typeof value === "string" &&
+  value.length > 0 && value.length <= 4095 && !/[^!-~]/.test(value) && !/^sk-ant-admin/i.test(value);
 
 const partial = () => lifecycleIssue("partial_response");
 function list(value) {
@@ -173,7 +176,7 @@ export function createAnthropicAnalyticsClient({ fetcher = fetch, now = Date.now
 
   return async ({ organizationId, workspaceIds, adminKey, catalogKey, signal }) => {
     if (!isAnthropicOrganization(organizationId) || !Array.isArray(workspaceIds) || !workspaceIds.every(isAnthropicWorkspace) ||
-        !isAnthropicAdminKey(adminKey) || (catalogKey != null && !isAnthropicCatalogKey(catalogKey))) throw lifecycleIssue("configuration");
+        !isAnthropicAdminKey(adminKey) || (catalogKey != null && !isAnthropicDeveloperCredential(catalogKey))) throw lifecycleIssue("configuration");
     const at = now();
     const end = Math.floor(at / DAY) * DAY - DAY;
     const start = Math.max(Date.UTC(2026, 0, 1), end - 7 * DAY);

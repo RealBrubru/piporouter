@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createAnthropicAnalyticsClient, isAnthropicAdminKey, isAnthropicCatalogKey,
+import { createAnthropicAnalyticsClient, isAnthropicAdminKey, isAnthropicDeveloperCredential,
   isAnthropicOrganization, isAnthropicWorkspace } from "./analyticsClient.js";
 import { createResourceLifecycle, lifecycleIssue } from "../quota/resourceLifecycle.js";
 import { createQuotaSecretResolver } from "../quota/secrets.js";
@@ -81,7 +81,7 @@ function declarationId(value) {
 
 export function createAnthropicLifecycle(db, { proofKey, now = Date.now,
   resolveAdmin = secretResolver(process.env, "ANTHROPIC_ADMIN", isAnthropicAdminKey),
-  resolveCatalog = secretResolver(process.env, "ANTHROPIC_CATALOG", isAnthropicCatalogKey),
+  resolveCatalog = secretResolver(process.env, "ANTHROPIC_CATALOG", isAnthropicDeveloperCredential),
   client = createAnthropicAnalyticsClient({ now }) } = {}) {
   const lifecycle = createResourceLifecycle(db, {
     provider: "anthropic", namespace: "anthropicAnalytics", proofKey, now,

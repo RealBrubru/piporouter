@@ -3,7 +3,7 @@
 // pre-change safety backup in migrate.js: when the stored version is lower,
 // one lightweight DB backup is taken before applying schema changes. Forgetting
 // to bump only skips that backup — it does NOT break the additive auto-sync.
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 export const PRAGMA_SQL = `
 PRAGMA journal_mode = WAL;
@@ -415,7 +415,7 @@ export const TABLES = {
       reserved: "TEXT NOT NULL",
       createdAt: "INTEGER NOT NULL",
       updatedAt: "INTEGER NOT NULL CHECK (updatedAt >= createdAt)",
-      state: "TEXT NOT NULL CHECK (state IN ('reserved', 'dispatch_possible', 'measured', 'released'))",
+      state: "TEXT NOT NULL CHECK (state IN ('reserved', 'dispatch_possible', 'measured', 'released', 'provider_rejected'))",
       barrierEventId: "TEXT",
       measured: "TEXT",
       usageEventId: "TEXT",
@@ -428,10 +428,10 @@ export const TABLES = {
       "FOREIGN KEY (attemptId, barrierEventId) REFERENCES inferenceAttemptEvents(attemptId, eventId)",
       "FOREIGN KEY (attemptId, usageEventId) REFERENCES inferenceAttemptEvents(attemptId, eventId)",
       "CHECK (substr(day, 1, 7) = period)",
-      "CHECK ((state IN ('dispatch_possible', 'measured')) = (barrierEventId IS NOT NULL))",
+      "CHECK ((state IN ('dispatch_possible', 'measured', 'provider_rejected')) = (barrierEventId IS NOT NULL))",
       "CHECK ((state = 'measured' AND measured IS NOT NULL AND usageEventId IS NOT NULL AND attributionEvidenceId IS NOT NULL) OR (state <> 'measured' AND measured IS NULL AND usageEventId IS NULL AND attributionEvidenceId IS NULL))",
     ],
-    indexes: ["CREATE INDEX IF NOT EXISTS idx_budget_commitments_period ON budgetCommitments(scopeId, period, day) WHERE state <> 'released'"],
+    indexes: ["CREATE INDEX IF NOT EXISTS idx_budget_commitments_period ON budgetCommitments(scopeId, period, day) WHERE state NOT IN ('released', 'provider_rejected')"],
   },
 };
 
