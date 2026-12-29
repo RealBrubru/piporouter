@@ -17,6 +17,8 @@ const state = process.env.DOGFOOD_STATE ?? "/state";
 const manifestName = join(state, "settings.json");
 const openAiFiles = { root: join(state, "openai"), inventoryFile: join(state, "conventional-inventory.json"),
   admissionFile: join(state, "openai-admission.json") };
+const creditFiles = { root: join(state, "openai-credits"), inventoryFile: openAiFiles.inventoryFile,
+  admissionFile: join(state, "openai-credits-admission.json") };
 const file = join(root, "db/data.sqlite");
 const expectedKeyId = "budget-pilot-local";
 const reply = (status, code) => Response.json({ error: { code } }, { status });
@@ -24,13 +26,15 @@ const reply = (status, code) => Response.json({ error: { code } }, { status });
 async function main() {
   const { createGuardPilotListener } = await import("../src/lib/quota/guardPilotListener.js");
   const settings = JSON.parse(readFileSync(manifestName, "utf8"));
-  const { openai, ...openRouterSettings } = settings;
+  const { openai, openaiCredits, ...openRouterSettings } = settings;
   const command = process.argv[2] ?? "serve";
   if (command === "status") {
-    const { readOpenAiStatus } = await import("./hermes-dogfood-openai.mjs");
+    const { readOpenAiCreditsStatus, readOpenAiStatus } = await import("./hermes-dogfood-openai.mjs");
     // An unreadable OpenAI store must not hide the OpenRouter diagnostics.
     const openAiStatus = openai ? { openai: await readOpenAiStatus({ ...openAiFiles, settings: openai })
       .catch(() => ({ model: openai.model, admission: "closed: status unavailable" })) } : {};
+    if (openaiCredits) openAiStatus.openaiCredits = await readOpenAiCreditsStatus({ ...creditFiles, settings: openaiCredits })
+      .catch(() => ({ model: openaiCredits.model, admission: "closed: status unavailable" }));
     if (!existsSync(file)) {
       console.log(JSON.stringify({ state:"provisioning_required", model, endpoint, ...openRouterSettings, ...openAiStatus }));
       return;
@@ -157,6 +161,14 @@ async function main() {
     openAiLane = provisioned ? await createOpenAiLane({ ...openAiFiles, settings: openai }) : null;
     lanes.openai = openAiLane ?? { maxBodyBytes: openai.bodyBytes, handle: () => reply(503,"openai_daily_provisioning_required") };
   }
+  let creditsLane;
+  if (openaiCredits) {
+    const provisioned = existsSync(join(creditFiles.root, "db/data.sqlite"));
+    const { createOpenAiCreditsLane } = await import("./hermes-dogfood-openai.mjs");
+    creditsLane = provisioned ? await createOpenAiCreditsLane({ ...creditFiles, settings: openaiCredits }) : null;
+    lanes["openai-credits"] = creditsLane ?? { maxBodyBytes: openaiCredits.bodyBytes, forwardAs: "openai",
+      handle: () => reply(503,"openai_credits_provisioning_required") };
+  }
   const operational = createOperationalGateway(lanes, "openrouter");
   const listener = createGuardPilotListener({
     handle: request => stopping ? reply(503,"dogfood_stopped") : operational.handle(request),
@@ -170,12 +182,14 @@ async function main() {
   }
   console.log("PipoRouter dogfood listening on IPv4 loopback.");
   void openAiLane?.start();
+  void creditsLane?.start();
   for (const signal of ["SIGTERM","SIGINT"]) process.once(signal, async () => {
     if (stopping) return;
     stopping = true;
     listener.close();
     // Each lane drains its accepted work. A failure in one never skips the other.
-    const lane = Promise.resolve(openAiLane?.close()).then(() => true, () => false);
+    const lane = Promise.allSettled([openAiLane?.close(), creditsLane?.close()])
+      .then(results => results.every(result => result.status === "fulfilled"));
     try {
       await scheduler?.stop();
       await gateway?.close();

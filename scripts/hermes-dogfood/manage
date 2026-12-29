@@ -65,9 +65,29 @@ case ${1:-status} in
     unset input
     echo "OpenAI lane provisioned. Start the service, then run ./manage status."
     ;;
+  provision-openai-credits)
+    # Second OpenAI organization, paid from its API credits. The other stores are not changed.
+    exec 9>"$root/owner.lock"; flock -n 9 || { echo "Stop the dedicated service first." >&2; exit 1; }
+    assert_stopped
+    test ! -e runtime/openai-credits || { echo "A credits store already exists. It is never overwritten." >&2; exit 1; }
+    input=$(python3 -B provision_credits.py)
+    printf '%s' "$input" | docker run -i "${containers[@]}" --network none "$image" \
+      --no-warnings /code/scripts/budget-manager-pilot.mjs init /state/openai-credits
+    unset input
+    echo "OpenAI credits lane provisioned. Start the service, then run ./manage status."
+    ;;
+  renew-openai-credits)
+    # Approves a new credit grant. The ledger and earlier approvals are kept.
+    exec 9>"$root/owner.lock"; flock -n 9 || { echo "Stop the dedicated service first." >&2; exit 1; }
+    assert_stopped
+    test -f runtime/openai-credits/db/data.sqlite || { echo "Run ./manage provision-openai-credits first." >&2; exit 1; }
+    input=$(python3 -B provision_credits.py --renew)
+    printf '%s' "$input" | docker run -i "${containers[@]}" --network none "$image" \
+      --no-warnings /code/scripts/openai-credits-authorization.mjs /state/openai-credits
+    ;;
   recover)
     store=protected
-    case ${2:-} in '') ;; openai) store=openai ;; *) exit 2 ;; esac
+    case ${2:-} in '') ;; openai|openai-credits) store=$2 ;; *) exit 2 ;; esac
     exec 9>"$root/owner.lock"; flock -n 9
     assert_stopped
     test -f "runtime/$store/db/data.sqlite"
@@ -127,7 +147,7 @@ PY_USD
     mv -T -- "$pending" runtime/settings.json
     ;;
   *)
-    echo "Usage: manage {status|operations|start|stop|restart|provision|provision-openai|recover [openai]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
+    echo "Usage: manage {status|operations|start|stop|restart|provision|provision-openai|provision-openai-credits|renew-openai-credits|recover [openai|openai-credits]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
     exit 2
     ;;
 esac

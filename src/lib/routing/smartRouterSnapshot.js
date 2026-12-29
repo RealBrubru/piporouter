@@ -145,7 +145,7 @@ function protectedSelectionCurrent(db, { key, keyId, connectionId, model, at, al
     [BUDGET_BINDINGS_SCOPE, BUDGET_EXECUTION_BINDINGS_SCOPE, connectionId + "/" + model])) return false;
   const lockedUntil = cooldown(data, model);
   const observation = connectionAvailability(db, row, data, model, at, !budgetBindings, budgetRevision ?? null);
-  const resume = allowStaleResume === true && !budgetBindings && observation.status === "stale";
+  const resume = allowStaleResume === true && observation.status === "stale";
   return (lockedUntil === null || lockedUntil <= at) &&
     assessSmartRouterAvailability(observation, allowColdStart, at, resume).reason === null;
 }
@@ -288,7 +288,7 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
               key, keyId: record.id, connectionId: row.id, model, at: now(),
               allowColdStart: assessSmartRouterAvailability(item.availability, allowColdStart, at).coldStart === "allowed",
               budgetBindings: facts.epochId ? null : liveBindings, budgetRevision: facts.bindingRevision,
-              allowStaleResume: Boolean(facts.epochId) && allowStaleResume,
+              allowStaleResume,
             });
             if (facts.epochId) guardSelections.set(row.id, { epochId: facts.epochId, isCurrent });
             else budgetSelections.set(row.id, { isCurrent });

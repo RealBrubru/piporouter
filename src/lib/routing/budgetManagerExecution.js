@@ -14,7 +14,7 @@ import { createSmartRouterSnapshotAdapter } from "./smartRouterSnapshot.js";
 const refuse = (status, code) => Response.json({ error: { code } }, { status });
 
 /** Native Budget engine inside an already claimed isolated owner. */
-export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId, now, timeoutMs, loopbackOrigin, providerAdapter, streamOwner }) {
+export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId, now, timeoutMs, loopbackOrigin, providerAdapter, streamOwner, textProfile }) {
   const registry = createAttemptRegistryRepository(db, { now });
   const epochId = randomUUID();
   const live = loopbackOrigin === undefined;
@@ -28,7 +28,7 @@ export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, i
     throw new Error("Dedicated budget database cannot mix live and loopback owners");
   }
   const handlers = new Map(connectionIds.map(connectionId => [connectionId,
-    createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs, loopbackOrigin, now, providerAdapter, streamOwner })]));
+    createOpenAiNativeBudgetPilot({ db, connectionId, model, proofKey, instanceId, epochId, timeoutMs, loopbackOrigin, now, providerAdapter, streamOwner, textProfile })]));
   registry.openEpoch({ id: epochId, instanceId,
     instrumentationVersion: live ? liveVersion : loopbackVersion,
     openedAt: now(), route: "chat_completions", transport: "http", operation: "chat", barrierCertified: true });
@@ -47,8 +47,9 @@ export function openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, i
 
 /** Isolated USD Budget Manager. Both quota routing and alternate sends are outside this listener. */
 export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, connectionIds, model, now = Date.now,
-  timeoutMs, loopbackOrigin, isGatewayCurrent = () => true, providerAdapter }) {
+  timeoutMs, loopbackOrigin, isGatewayCurrent = () => true, providerAdapter, textProfile, resumeAfterIdle = false }) {
   const ids = new Set(connectionIds);
+  if (resumeAfterIdle && (ids.size !== 1 || providerAdapter)) throw new TypeError("Resuming after idle requires one isolated connection");
   if (!expectedKeyId || !ids.size || ids.size > 8 || ids.size !== connectionIds.length ||
       connectionIds.some(id => !validId(id))) throw new TypeError("Invalid Budget Manager execution inventory");
   assertQuotaEnforcementStorage(db);
@@ -74,8 +75,8 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
   let closing;
   let engine, adapter;
   try {
-    adapter = providerAdapter ?? createSmartRouterSnapshotAdapter(db, { now, budgetExecutionProofKey: proofKey });
-    engine = openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId: randomUUID(), now, timeoutMs, loopbackOrigin, providerAdapter, streamOwner });
+    adapter = providerAdapter ?? createSmartRouterSnapshotAdapter(db, { now, budgetExecutionProofKey: proofKey, textProfile });
+    engine = openBudgetExecutionEpoch({ db, connectionIds, model, proofKey, instanceId: randomUUID(), now, timeoutMs, loopbackOrigin, providerAdapter, streamOwner, textProfile });
   } catch (error) {
     release();
     throw error;
@@ -97,7 +98,7 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     const preferences = readSmartRouterPreferences(db);
     const { strategy, priorityOrder, allowMonetarySpend, zeroAdditionalChargesRequired, allowColdStart } = preferences;
     const result = await adapter.read(request.clone(), { strategy, priorityOrder, allowMonetarySpend,
-      zeroAdditionalChargesRequired, allowColdStart,
+      zeroAdditionalChargesRequired, allowColdStart, ...(resumeAfterIdle ? { allowStaleResume: true } : {}),
       allowedModes: preferences.allowedModes.includes("budget_manager") ? ["budget_manager"] : [] }, expectedKeyId);
     if (!result.snapshot) return refusePlanning(["daily_submission_limit_reached", "gemini_verification_rate_limited",
       "gemini_quota_exhausted"].includes(result.reason) ? 429 : 403, result.reason);

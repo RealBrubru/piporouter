@@ -237,6 +237,59 @@ still be missing. See
 After an abrupt exit run `./manage recover` and `./manage recover openai` with the
 service stopped. OpenAI then opens at the next UTC day.
 
+## API credits of a second OpenAI organization
+
+A third route, `./chat --openai-credits`, spends the API credits of another OpenAI
+organization that you own. It uses the same port, local key and client, with its own
+store (`runtime/openai-credits`), ledger, approval and conversation. You choose it
+explicitly. Nothing moves to it, or from it, automatically. **It is verified in
+loopback only. No real request has been made.**
+
+| Fact | Where it comes from |
+| --- | --- |
+| Credit balance, kind, expiry and renewal | Your declaration, copied from Billing, Credit grants |
+| Current provider balance and actual charge | Always reported as `unknown` |
+| Project key and project | Checked once with the organization's Admin key |
+| Separate from the personal organization | That Admin key must be refused by the personal project |
+| Organization ID | Your declaration |
+| Cost of each turn | Calculated from measured tokens at the approved prices |
+
+**This route can cost money.** Its limits are local estimates and do not see other use
+of the organization. When a grant ends, OpenAI can use purchased credits or Auto
+Recharge. Turn Auto Recharge off if you want requests to fail instead.
+[Credits linked to a ChatGPT subscription](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
+expire at the end of the subscription's billing cycle, not of the calendar month.
+
+### Provision
+
+You need an existing project API key and an Admin key of the same organization that
+can read project API keys (`api.management.read`). The personal lane should already
+be provisioned, otherwise the separation between organizations is not checked. The
+key must not be in any conventional store listed in `openai.conventionalStores`.
+
+1. Review `openaiCredits` in `runtime/settings.json`. The defaults are USD 0.10 a day,
+   USD 1.00 a month and the standard GPT-5.6 Luna prices, with every input token at the
+   cache write price. The project must not default to a more expensive service tier.
+   Limits, prices and model are fixed once provisioned.
+2. With the service stopped, run `./manage provision-openai-credits`. Both keys are
+   typed without being shown, and the Admin key is not stored.
+3. `./manage start`, then `./manage status`. `openaiCredits.admission` must be `open`.
+
+### A new grant
+
+The approval covers one grant. It ends when the declared expiry date starts in UTC, or
+after 31 days, and its limit never exceeds the declared balance. After OpenAI shows
+the new grant, stop the service and run `./manage renew-openai-credits`. The ledger and
+earlier approvals are kept, and the daily and monthly limits still apply.
+
+### When it closes
+
+One submission with an unknown outcome closes this lane, and only this lane. That
+includes any HTTP error, such as `credit_balance_exhausted`. This version has no way
+to settle it, and a new grant cannot be approved over it. The lane also refuses new
+turns in the last two minutes of the UTC day. After an abrupt exit, run
+`./manage recover openai-credits` with the service stopped.
+
 ## Administrative view
 
 The optional installer provisions the gateway and CLI. Use

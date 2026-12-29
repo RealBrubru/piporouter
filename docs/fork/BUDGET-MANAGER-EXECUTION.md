@@ -16,6 +16,32 @@ Smart Router uses fresh availability evidence or the existing Cold Start opt-in 
 - Complete attributable usage is priced at the reserved tariff revision. A reviewed OpenAI snapshot of the authorized model can settle at that revision. If calculated cost exceeds the reservation, the ledger records the full calculated amount. An unresolved prior month blocks new commitments for the scope. Calculated cost is distinct from reported billing.
 - The local cap controls accounting based on approved rates and estimates. Provider billing, external consumption and estimator error can differ from that cap. Use dedicated credentials exclusively in the isolated path.
 
+## API credits of one organization
+
+An OpenAI store can add `credits` at initialization. It then requires one connection, a
+declared conventional inventory and the Protected Gateway, and accepts bounded
+conversation text at a server-owned reasoning effort. Stores without `credits` behave
+as before.
+
+- The credential must match exactly one active key of the declared project by the masked
+  value in the [official key list](https://developers.openai.com/api/reference/resources/organization/subresources/projects/subresources/api_keys/methods/list).
+  This is weaker than a service-account issuance document and is recorded under its own
+  method name. The gateway refuses to open if the stored credential changes.
+- One authorization covers one grant. It records the owner's declared kind, balance,
+  expiry and renewal, a limit no greater than that balance, and an end no later than the
+  declared expiry or 31 days. A declared monthly renewal never extends it. Replacing it
+  keeps the previous record and the binding, and is refused while a submission is open.
+- Exposure since the authorization is the calculated cost plus the full reservation of
+  anything unsettled. The authorization, its limit, unresolved submissions and the
+  conventional inventory are checked before planning and again in the dispatch
+  transaction. The daily and monthly budgets apply independently.
+- After idle time the lane may resume on the last successful observation. It sends no
+  hidden probe, and the evidence stays marked as stale.
+- All input is priced at the cache write rate, because usage does not report cache
+  writes. The calculated cost is a local valuation. It is not a provider charge or a
+  credit balance.
+- No dispatch starts in the last two minutes of the UTC day or of the authorization.
+
 ## Future personal pilot
 
 Use a fresh private directory and a reviewed runtime. Reuse the isolated setup with no published ports or general network access. Verify TLS through the dedicated relay restricted to api.openai.com:443. Keep the relay off during initialization. Use a fresh database for live work and obtain distinct owner authorization before submitting an inference.

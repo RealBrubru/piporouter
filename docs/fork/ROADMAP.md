@@ -90,7 +90,8 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | Step 242 — Munito AI Protected Execution | Evaluate a verified single-submit text adapter and homologate in loopback | Requires approved tariffs, verified limits, scoped authorization, bounded dispatch and attributable usage. |
 | Step 243 — Ollama & Self-hosted Resource Management | Identify model, host, capacity and operating cost evidence for local resources | Distinguish absence of a provider charge from hardware, energy and hosting costs. Evaluate availability and admission independently. |
 | OpenAI Daily Use v1 | Persistent text-only Hermes route for one personal OpenAI model under Quota Guard, with resume after idle and daily window renewal | Implemented and verified in loopback with Hermes; no real inference. Every dispatch requires all earlier submissions settled, a current conventional credential inventory and verified project key metadata at provisioning. Awaiting final review. Estimative control with residual charge risk. [Runbook and limits](OPENAI-DAILY-USE.md) · [Backlog](#openai-daily-use-backlog). |
-| Unified gateway v1 — OpenAI and OpenRouter | Serve both protected providers from the Hermes instance's single port, key and client, with separate ledgers and explicit choice of provider | Implemented and verified in loopback with Hermes and simulated providers; no real inference. Includes admission inside the current UTC day. The operational instance was updated on 2026-12-29. OpenAI awaits provisioning, and neither provider has served a real request through the unified version. [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway). |
+| Unified gateway v1 — OpenAI and OpenRouter | Serve both protected providers from the Hermes instance's single port, key and client, with separate ledgers and explicit choice of provider | Implemented and verified in loopback with Hermes and simulated providers. Includes admission inside the current UTC day. Homologated by the owner on 2026-12-29 with one real request per provider. The OpenAI incentive tier and charge are still [pending](#current-functional-priorities). [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway). |
+| Second OpenAI organization — API credits | Spend another organization's API credits from the same gateway, with an independent store, budget and approval per credit grant | Issue #35. Implemented and verified in loopback; no real inference and not provisioned. Balance, expiry and renewal are owner declarations; provider balance and charge stay unknown. [Runbook](HERMES-DOGFOODING.md#api-credits-of-a-second-openai-organization) · [Contract](BUDGET-MANAGER-EXECUTION.md#api-credits-of-one-organization). |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
 | Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
 | 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
@@ -113,23 +114,32 @@ rollover. The prepared `piporouter-openai` instance stays inactive and will not 
 provisioned. The OpenRouter Hermes instance is the target.
 
 1. **One operational gateway for OpenAI and OpenRouter.** Running in the operational
-   Hermes instance since 2026-12-29, serving OpenRouter. Health, restricted egress and
-   an unchanged ledger were verified without inference. The OpenAI lane is installed
-   and waits for the owner's provisioning. The client chooses the provider. Each provider keeps its own ledger, controls and
+   Hermes instance since 2026-12-29 and functionally homologated that day with one real
+   request per provider. OpenAI: 714 measured tokens and no unresolved submission.
+   OpenRouter: 2,495 input and 87 output tokens, with USD 0 reported by the provider.
+   The client chooses the provider. Each provider keeps its own ledger, controls and
    financial scope, and nothing falls over from one to the other.
    [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway) ·
    [Same-day admission](PROTECTED-GATEWAY.md#admission-inside-the-current-utc-day)
-2. **First authorized real use of the OpenAI lane** in that instance, confirming the
-   returned model, incentive tier and reported costs.
-3. **Credits of the second authorized organization**, as an independent financial
-   scope.
+2. **Incentive tier and charge of the OpenAI lane: pending.** The request was sent at
+   about 14:22 UTC. The Quota Collector's report of 14:30 UTC on 2026-12-29 did not yet
+   include it, and there was no cost bucket for that day. The complimentary usage and
+   USD 0 reported for other models belong to another key and project and prove nothing
+   about GPT-5.6 Luna. Check a later report, without a new request.
+3. **Credits of the second authorized organization** (issue #35), as an independent
+   financial scope. Implemented and verified in loopback. It waits for review, for the
+   owner's existing key and Admin key of that organization, and for one authorized
+   real request.
 
 ### Unified gateway backlog
 
 - Automatic selection between providers. Unified and Multi-Provider Routing require
   one shared store and a common logical model. OpenAI also shares conversations with
   the provider, so moving a conversation there needs explicit consent.
-- Show the OpenAI lane on the Dashboard.
+- Show both OpenAI lanes on the Dashboard.
+- Read the credit balance and the reported charge of the second organization, if OpenAI
+  exposes them to an administrative key, and settle a definitive
+  `credit_balance_exhausted` refusal without leaving the lane closed.
 - Tools and streaming in the OpenAI lane.
 - Reconcile late provider usage and preserve the distinction between report freshness
   and provider completeness. An attributable same-day snapshot expires after 30 minutes.
