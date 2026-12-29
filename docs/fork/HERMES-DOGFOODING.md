@@ -155,6 +155,13 @@ incomplete tool call is never automatically resubmitted.
 
 ## Administrative view
 
+The optional installer provisions the gateway and CLI. Use
+`./manage status` and `./manage operations` on a new deployment.
+The read-only browser dashboard is a separate manual deployment. It
+requires its own authentication secrets, read-only store mount and
+restricted relay. Existing dashboard installations can continue to use
+the following procedure.
+
 Run a separate Dashboard process without provider egress or protected execution.
 Set `PIPOROUTER_PROTECTED_READ_DIR` to the dedicated OpenRouter protected store
 mounted read-only. Give this process its own Dashboard state, local administrative

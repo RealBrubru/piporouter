@@ -34,11 +34,11 @@ AI resources are spread across providers, subscriptions, credits, and quotas. It
 
 ## Quick start on Linux AMD64 or ARM64
 
-Docker Compose is the default. The optional [Native Linux 0.1.0-preview.5 installer](NATIVE-LINUX.md) runs directly under systemd.
+Docker Compose is the default. The optional [Native Linux 0.1.0-preview.6 installer](NATIVE-LINUX.md) runs directly under systemd.
 
 Install Git, Docker Engine with local socket access, Buildx, Compose v2, a POSIX shell, curl and standard Linux utilities including `ss`.
 
-> The default Quick Install selects Docker Compose `0.1.0-preview.5`. The Docker build and install passed on native Linux AMD64 and ARM64 runners.
+> The default Quick Install selects Docker Compose `0.1.0-preview.6`. The Docker build and install passed on native Linux AMD64 and ARM64 runners.
 
 ### Quick Install
 
@@ -46,7 +46,7 @@ Install Git, Docker Engine with local socket access, Buildx, Compose v2, a POSIX
 curl -fsSL https://piporouter.com/install.sh | sh
 ```
 
-**Native Linux · 0.1.0-preview.5**
+**Native Linux · 0.1.0-preview.6**
 
 ```sh
 curl -fsSL https://piporouter.com/install.sh | sh -s -- --native
@@ -56,21 +56,21 @@ Quick Install runs the dispatcher received from the project domain. The dispatch
 
 ### Verified Install
 
-Use the [verified download and manual installation instructions](DOCKER.md#verified-install). To install from a checkout containing the reviewed preview.5 installer, run:
+Use the [verified download and manual installation instructions](DOCKER.md#verified-install). To install from a checkout containing the reviewed preview.6 installer, run:
 
 ```sh
-echo 'b2f94693233031d5e1f05e81cb3f86234c94924bd44846851b36ff103b11752f  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
+echo 'bbdef01f16a70deefea2acdfcdd011b47319b5277ea3fc0cf9cc32b9ed2ecb71  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
 ```
 
 Open `http://127.0.0.1:20128`. Read `INITIAL_PASSWORD` privately in `~/.local/share/piporouter-preview/runtime.env`. The installer generates separate login and session secrets. SQLite persists in the project volume. Request content logging starts disabled. Use the installation's `manage` script with `ps`, `stop`, `start` or `restart`. See the [Docker guide](DOCKER.md) for verified download, custom port, backup, manual updates and rollback.
 
 ## Integrated preview
 
-Docker and Native Linux install the same reviewed application. Preview.5 adds OpenRouter resource discovery and model lifecycle tracking, protected SSE text streaming and JSON tool calling, response receipts and reconciliation, and local submission and output limits. Hermes has been validated on an isolated real route. Its dedicated read-only Budgets view shows protected operations and evidence. Protected execution remains experimental and disabled by default. Operational provisioning uses the CLI. SSE tool calling is pending. Route availability and final provider billing can vary. See the [release notes](docs/fork/RELEASE-PREVIEW-5.md), [gateway contract](docs/fork/PROTECTED-GATEWAY.md) and [Hermes guide](docs/fork/HERMES-DOGFOODING.md).
+Docker and Native Linux install the same application. Preview 6 adds an optional reproducible Hermes setup through the Protected Gateway, with a dedicated profile, persistent conversation history, JSON tool calling, and a required daily submission limit. The main installation does not depend on Hermes. Protected execution remains experimental and disabled by default. See the [release notes](docs/fork/RELEASE-PREVIEW-6.md) and [Hermes guide](docs/fork/HERMES-DOGFOODING.md).
 
 ## Security and contributions
 
-The preview version is **0.1.0-preview.5**. Administrative views require login. The Attempt Registry records operational metadata and has partial coverage. Provider records may arrive late. Automatic updates and the inherited Cloudflare Tunnel are disabled. See the [roadmap](docs/fork/ROADMAP.md).
+The preview version is **0.1.0-preview.6**. Administrative views require login. The Attempt Registry records operational metadata and has partial coverage. Provider records may arrive late. Automatic updates and the inherited Cloudflare Tunnel are disabled. See the [roadmap](docs/fork/ROADMAP.md).
 
 Report ordinary issues with a commit SHA, platform and synthetic reproduction. For a security issue, use GitHub's private **Report a vulnerability** when available, or ask the maintainer for a private contact without disclosing details. Keep secrets, private data and operational logs out of issues and contributions. See the [contributor guide](docs/fork/README.md).
 
