@@ -8,12 +8,13 @@ export const REASONING_EFFORTS = ["none", "low"];
 
 /** Request options an administrator enabled in the stored text profile. */
 export function textRequestOptions(profile) {
-  return { allowAssistantHistory: profile?.conversation === true, reasoningEffort: profile?.reasoningEffort };
+  return { allowAssistantHistory: profile?.conversation === true, reasoningEffort: profile?.reasoningEffort, serviceTier: profile?.serviceTier };
 }
 
-export function validTextRequest(body, model, { allowAssistantHistory = false, reasoningEffort } = {}) {
+export function validTextRequest(body, model, { allowAssistantHistory = false, reasoningEffort, serviceTier } = {}) {
   return body && typeof body === "object" && Object.keys(body).every(key => BODY_FIELDS.includes(key) ||
-      (key === "reasoning_effort" && reasoningEffort !== undefined && body[key] === reasoningEffort)) &&
+      (key === "reasoning_effort" && reasoningEffort !== undefined && body[key] === reasoningEffort) ||
+      (key === "service_tier" && serviceTier === "default" && body[key] === serviceTier)) &&
     body.model === model && (body.stream === undefined || body.stream === false) &&
     (body.n === undefined || body.n === 1) &&
     Number.isSafeInteger(body.max_completion_tokens) && body.max_completion_tokens > 0 &&
@@ -51,5 +52,6 @@ export function prepareOpenAiDirectBody(executor, model, body, credentials, prof
   // Reasoning spends the same output allowance, so its effort is server-owned.
   const effort = profile?.reasoningEffort;
   return executor.transformRequest(model, { ...body, model, stream: false, n: 1,
-    ...(effort === undefined ? {} : { reasoning_effort: effort }) }, false, credentials);
+    ...(effort === undefined ? {} : { reasoning_effort: effort }),
+    ...(profile?.serviceTier === "default" ? { service_tier: "default" } : {}) }, false, credentials);
 }

@@ -70,7 +70,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   const credits = config.credits;
   if (credits && (!budgetMode || provider !== "openai" || config.connectionIds.length !== 1)) throw new Error("credit_resource_unsupported");
   if (credits) {
-    assertCreditIdentity(db, config.connectionIds[0], now());
+    if (config.profile?.serviceTier !== "default" || assertCreditIdentity(db, config.connectionIds[0], now()).model !== config.model) throw new Error("credit_identity_unverified");
     budgetUnsettledScope = credits.scopeId;
   } else if (required) assertDailyIdentity(db, config, now());
   const creditsRefused = () => credits ? creditRefusal(db, { connectionId: config.connectionIds[0], scopeId: credits.scopeId, at: now() }) : null;

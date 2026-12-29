@@ -90,7 +90,7 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | Step 242 — Munito AI Protected Execution | Evaluate a verified single-submit text adapter and homologate in loopback | Requires approved tariffs, verified limits, scoped authorization, bounded dispatch and attributable usage. |
 | Step 243 — Ollama & Self-hosted Resource Management | Identify model, host, capacity and operating cost evidence for local resources | Distinguish absence of a provider charge from hardware, energy and hosting costs. Evaluate availability and admission independently. |
 | OpenAI Daily Use v1 | Persistent text-only Hermes route for one personal OpenAI model under Quota Guard, with resume after idle and daily window renewal | Implemented and verified in loopback with Hermes; no real inference. Every dispatch requires all earlier submissions settled, a current conventional credential inventory and verified project key metadata at provisioning. Awaiting final review. Estimative control with residual charge risk. [Runbook and limits](OPENAI-DAILY-USE.md) · [Backlog](#openai-daily-use-backlog). |
-| Unified gateway v1 — OpenAI and OpenRouter | Serve both protected providers from the Hermes instance's single port, key and client, with separate ledgers and explicit choice of provider | Implemented and verified in loopback with Hermes and simulated providers. Includes admission inside the current UTC day. Homologated by the owner on 2026-12-29 with one real request per provider. The OpenAI incentive tier and charge are still [pending](#current-functional-priorities). [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway). |
+| Unified gateway v1 — OpenAI and OpenRouter | Serve both protected providers from the Hermes instance's single port, key and client, with separate ledgers and explicit choice of provider | Implemented and verified in loopback with Hermes and simulated providers. Includes admission inside the current UTC day. Homologated by the owner on 2026-12-29 with one real request per provider. The OpenAI incentive tier is confirmed. The [reported charge](#current-functional-priorities) is still unknown. [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway). |
 | Second OpenAI organization — API credits | Spend another organization's API credits from the same gateway, with an independent store, budget and approval per credit grant | Issue #35. Implemented and verified in loopback; no real inference and not provisioned. Balance, expiry and renewal are owner declarations; provider balance and charge stay unknown. [Runbook](HERMES-DOGFOODING.md#api-credits-of-a-second-openai-organization) · [Contract](BUDGET-MANAGER-EXECUTION.md#api-credits-of-one-organization). |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
 | Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
@@ -121,11 +121,10 @@ provisioned. The OpenRouter Hermes instance is the target.
    financial scope, and nothing falls over from one to the other.
    [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway) ·
    [Same-day admission](PROTECTED-GATEWAY.md#admission-inside-the-current-utc-day)
-2. **Incentive tier and charge of the OpenAI lane: pending.** The request was sent at
-   about 14:22 UTC. The Quota Collector's report of 14:30 UTC on 2026-12-29 did not yet
-   include it, and there was no cost bucket for that day. The complimentary usage and
-   USD 0 reported for other models belong to another key and project and prove nothing
-   about GPT-5.6 Luna. Check a later report, without a new request.
+2. **OpenAI incentive tier confirmed.** The 2026-12-29 15:37 UTC Collector
+   snapshot included one request, 702 input and 12 output tokens, scoped to the
+   verified project, key and model. OpenAI reported `incentivized-tier`. The
+   Costs bucket was absent, so the reported charge remains unknown.
 3. **Credits of the second authorized organization** (issue #35), as an independent
    financial scope. Implemented and verified in loopback. It waits for review, for the
    owner's existing key and Admin key of that organization, and for one authorized

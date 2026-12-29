@@ -93,11 +93,13 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
 }
 
 /** API credits of a second organization, under the Budget Manager and one approval per credit grant. */
-export async function createOpenAiCreditsLane({ root, inventoryFile, admissionFile, settings }) {
+export async function createOpenAiCreditsLane({ root, personalRoot, inventoryFile, admissionFile, settings }) {
   const { createRetryingLane } = await import("../src/lib/routing/operationalGateway.js");
   const { protectedGatewayFile } = await import("../src/lib/routing/protectedGatewayStore.js");
   const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
   const { createProtectedGateway } = await import("../src/lib/routing/protectedGateway.js");
+  const { assertCreditIdentity } = await import("../src/lib/budget/openAiCredits.js");
+  const { DatabaseSync } = await import("node:sqlite");
   const lane = createRetryingLane({
     closedCode: CREDITS_CLOSED,
     onChange: recordAdmission(admissionFile, "OpenAI credits"),
@@ -110,6 +112,19 @@ export async function createOpenAiCreditsLane({ root, inventoryFile, admissionFi
             listener.profile.maxCompletionTokens !== settings.maxCompletionTokens ||
             policy.dailyLimit !== settings.dailyNanoUsd || policy.monthlyLimit !== settings.monthlyNanoUsd) {
           throw new Error("settings_do_not_match_provisioning");
+        }
+        const identity = assertCreditIdentity(db, listener.connectionIds[0], Date.now());
+        const personal = new DatabaseSync(join(personalRoot, "db/data.sqlite"), { readOnly: true });
+        try {
+          const binding = personal.prepare(`SELECT o.externalId, b.projectId, b.apiKeyId FROM quotaConnectionBindings b
+            JOIN quotaOrganizations o ON o.id=b.organizationId WHERE b.validFrom<=? AND (b.validTo IS NULL OR b.validTo>?)`)
+            .all(Date.now(), Date.now());
+          if (binding.length !== 1 || binding[0].externalId === identity.organizationId ||
+              binding[0].projectId === identity.projectId || binding[0].apiKeyId === identity.apiKeyId) {
+            throw new Error("credit_organization_conflict");
+          }
+        } finally {
+          personal.close();
         }
         const gateway = await createProtectedGateway({ db, conventionalCredentialInventory: () => readJson(inventoryFile),
           mode: "budget_manager", expectedKeyId: "budget-pilot-local", budgetProofKey: readFileSync(join(root, "proof-key")),

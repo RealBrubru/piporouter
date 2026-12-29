@@ -31,12 +31,14 @@ let peer, calls, bodies, respond, directory, db, gateway, clock, fingerprints;
 
 const ok = res => {
   res.writeHead(200, { "content-type": "application/json" });
-  res.end(JSON.stringify({ model, choices: [{ finish_reason: "stop", message: { role: "assistant", content: "fine" } }],
+  res.end(JSON.stringify({ model, service_tier: "default", choices: [{ finish_reason: "stop", message: { role: "assistant", content: "fine" } }],
     usage: { prompt_tokens: 1000, completion_tokens: 100 } }));
 };
 const COST = 1000n * 250n + 100n * 1200n; // USD 0.25 and USD 1.20 per million tokens
 const approval = (extra = {}) => ({ kind: "promotional", observedBalanceNanoUsd: "5000000000", limitNanoUsd: "1000000000",
-  declaredRenewal: "monthly", declaredExpiresAt: START + 10 * DAY, acceptedAt: START, validUntil: START + 10 * DAY,
+  grantRef: "fixture_grant", grantStartsAt: today, policyRevision: "credits-1", tariffRevision: "credits-1",
+  approvedRates: { input: "0.25", output: "1.20" }, approvedDailyNanoUsd: settings.dailyNanoUsd,
+  approvedMonthlyNanoUsd: settings.monthlyNanoUsd, declaredRenewal: "monthly", declaredExpiresAt: START + 10 * DAY, acceptedAt: START, validUntil: START + 10 * DAY,
   source: "owner_declaration", riskAccepted: true, ...extra });
 
 beforeAll(async () => {
@@ -59,8 +61,8 @@ function provision(authorization = approval()) {
     connections: [{ providerApiKey: "fixture-second-credential", acceptLiveSpend: true, acceptanceVersion: "estimated-spend-live-v1",
       profile: { conversation: true, reasoningEffort: "low", inputPaddingPercent: 150, maxBodyBytes: 65536, maxCompletionTokens: 1024 } }],
     credits: { authorization, credentialInventory: { storeDigests: [store] },
-      identity: { method: "openai-project-key-redacted-match-v1", organizationId: "org_second", projectId: "proj_second",
-        apiKeyId: "key_second", checkedAt: START } } };
+      identity: { method: "openai-project-service-account-issuance-v1", organizationId: "org_second", projectId: "proj_second",
+        apiKeyId: "key_second", serviceAccountId: "svc_second", model, credentialExpiresAt: null, checkedAt: START } } };
   execFileSync(process.execPath, ["--import", `data:text/javascript,Date.now=()=>${START}`,
     resolve("..", "scripts/budget-manager-pilot.mjs"), "init", root()], { input: JSON.stringify(input), stdio: ["pipe", "ignore", "pipe"] });
 }
@@ -103,7 +105,7 @@ describe("credits of a second organization", () => {
     clock += DAY;
     expect((await ask()).status).toBe(200);
     expect(calls).toBe(3);
-    expect(bodies[1]).toMatchObject({ model, reasoning_effort: "low", stream: false, max_completion_tokens: 1024 });
+    expect(bodies[1]).toMatchObject({ model, service_tier: "default", reasoning_effort: "low", stream: false, max_completion_tokens: 1024 });
     expect(commitments().map(({ state, measured }) => ({ state, measured }))).toEqual(
       Array(3).fill({ state: "measured", measured: String(COST) }));
   });
@@ -136,11 +138,52 @@ describe("credits of a second organization", () => {
     clock = START + 10 * DAY + MINUTE;
     expect(await ask()).toEqual({ status: 403, code: "credit_authorization_expired" });
     expect(() => renew()).toThrow("invalid_credit_authorization"); // still the old expiry
-    renew({ declaredExpiresAt: null, validUntil: clock + 20 * DAY });
+    expect(() => renew({ grantRef: "other", declaredExpiresAt: null, validUntil: clock + 20 * DAY })).toThrow("credit_grant_overlap");
+    renew({ grantRef: "next_grant", grantStartsAt: START + 10 * DAY, declaredExpiresAt: null, validUntil: clock + 20 * DAY });
     expect((await ask()).status).toBe(200);
     expect(calls).toBe(2);
     expect(commitments()).toHaveLength(2);
     expect(db.get("SELECT COUNT(*) AS n FROM kv WHERE scope='openAiCreditAuthorizationHistory'").n).toBe(1);
+  });
+
+  it("keeps cumulative exposure when the same grant is reapproved", async () => {
+    provision(approval({ limitNanoUsd: "1500000" }));
+    await open();
+    expect((await ask()).status).toBe(200);
+    clock += MINUTE;
+    expect(() => renew({ grantRef: "new_label", grantStartsAt: today })).toThrow("credit_grant_overlap");
+    expect(() => renew({ grantStartsAt: START })).toThrow("credit_grant_changed");
+    expect(() => renew({ approvedRates: { input: "0.01", output: "0.01" } })).toThrow("invalid_credit_authorization");
+    renew({ limitNanoUsd: "1500000" });
+    expect((await ask()).status).toBeGreaterThanOrEqual(400);
+    expect(calls).toBe(1);
+  });
+
+  it("blocks an expired credential and a price revision before dispatch", async () => {
+    provision();
+    await open();
+    const scope = db.get("SELECT id FROM providerConnections").id;
+    db.run("UPDATE kv SET value=json_set(value,'$.credentialExpiresAt',?) WHERE scope='openAiCreditResources' AND key=?", [clock, scope]);
+    expect(await ask()).toEqual({ status: 403, code: "credit_identity_unverified" });
+    db.run("UPDATE kv SET value=json_set(value,'$.credentialExpiresAt',NULL) WHERE scope='openAiCreditResources' AND key=?", [scope]);
+    db.run("UPDATE budgetTariffs SET tariff=json_set(tariff,'$.revision','outside') WHERE scopeId=?", [scopeId]);
+    expect(await ask()).toEqual({ status: 403, code: "credit_terms_changed" });
+    expect(calls).toBe(0);
+  });
+
+  it("keeps a commitment unresolved if the provider used another service tier", async () => {
+    provision();
+    await open();
+    respond = res => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ model, service_tier: "priority", choices: [{ finish_reason: "stop" }],
+        usage: { prompt_tokens: 100, completion_tokens: 10 } }));
+    };
+    await ask();
+    expect(bodies[0].service_tier).toBe("default");
+    expect(commitments()).toMatchObject([{ state: "dispatch_possible" }]);
+    expect((await ask()).code).toBe("unresolved_submission");
+    expect(calls).toBe(1);
   });
 
   it("counts the full reservation against the grant before sending", async () => {
@@ -226,38 +269,28 @@ def outcome(run):
     except Exception as error: return type(error).__name__
 ${code}`], { cwd: resolve("..", "scripts/openai-daily"), encoding: "utf8" }));
 
-  it("matches the existing key to exactly one active key of the project", () => {
+  it("requires original service-account issuance and organization-scoped active metadata", () => {
     expect(python(`
-key = lambda **extra: {"object": "organization.project.api_key", "id": "key_1", "redacted_value": "sk-proj-********wxyz", "status": "active", "owner_project_access": "active", "expires_at": None, **extra}
-def pages(*lists):
-    left = list(lists)
-    def read(path, bearer):
-        assert bearer == "admin" and path.startswith("/organization/projects/proj/api_keys?")
-        data = left.pop(0)
-        return {"object": "list", "data": data, "has_more": bool(left), "last_id": "last"}
-    return read
-match = lambda *lists: outcome(lambda: p.match_project_key("sk-proj-secretwxyz", "proj", "admin", pages(*lists), now=100))
-print(json.dumps([match([key(id="other", redacted_value="sk-proj-***aaaa")], [key()]), match([key(redacted_value="sk-pro...wxyz")]),
-  match([key()], [key(id="key_2")]), match([]), match([key(redacted_value="wxyz")]), match([key(expires_at=99)]), match([key(status="inactive")])]))`))
-      .toEqual(["key_1", "key_1", "ValueError", "ValueError", "ValueError", "ValueError", "ValueError"]);
-  });
-
-  it("requires the second organization's Admin key to be refused by the personal project", () => {
-    expect(python(`
-def read(code):
-    def inner(path, bearer):
-        assert path == "/organization/projects/personal"
-        if code: raise urllib.error.HTTPError(path, code, "", {}, io.BytesIO())
-        return {}
-    return inner
-print(json.dumps([outcome(lambda: p.assert_other_organization({"project": "personal"}, "admin", read(code))) for code in (404, 403, 0, 401, 500)]))`))
-      .toEqual([null, null, "ValueError", "HTTPError", "HTTPError"]);
+common = p.provisioning()
+issued = {"object": "organization.project.service_account", "id": "svc_fixture",
+          "api_key": {"object": "organization.project.service_account.api_key", "id": "key_1", "created_at": 11, "value": "synthetic-original-secret"}}
+meta = {"object": "organization.project.api_key", "id": "key_1", "status": "active", "owner_project_access": "active",
+        "created_at": 11, "owner": {"type": "service_account", "service_account": {"id": "svc_fixture"}}, "expires_at": None}
+def verify(source, extra=None, org="org_fixture"):
+    def read(path, bearer, *, expected_organization):
+        assert path == "/organization/projects/proj/api_keys/key_1" and bearer == "admin"
+        if org != expected_organization: raise ValueError("unexpected organization")
+        return {**meta, **(extra or {})}
+    return outcome(lambda: p.verify_issued_key(source, "org_fixture", "proj", "admin", read, common.verify_project_key)["id"])
+print(json.dumps([verify(issued), verify({"redacted_value": "syn...ret"}), verify(issued, {"status": "inactive"}),
+  verify(issued, {"created_at": 10}), verify(issued, {"owner": {"type":"user"}}), verify(issued, org=None)]))`))
+      .toEqual(["key_1", "ValueError", "ValueError", "ValueError", "ValueError", "ValueError"]);
   });
 
   it("ends an approval at the declared expiry, or after 31 days when unknown", () => {
     expect(python(`
 day = 86400000
-make = lambda *args: outcome(lambda: p.authorization(*args, "1000000000", now=10 * day))
+make = lambda kind, balance, expiry, renewal: outcome(lambda: p.authorization("grant", kind, balance, "1970-01-01", expiry, renewal, "1000000000", now=10 * day))
 fields = lambda value: [value["limitNanoUsd"], value["declaredExpiresAt"], value["validUntil"] // day]
 print(json.dumps([fields(make("promotional", "0,5", "1970-01-21", "monthly")), fields(make("purchased", "20", "unknown", "none")),
   make("promotional", "5", "1970-01-11", "monthly"), make("promotional", "unknown", "unknown", "monthly"), make("free", "5", "unknown", "monthly")]))`))

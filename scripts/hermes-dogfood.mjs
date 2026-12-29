@@ -165,7 +165,7 @@ async function main() {
   if (openaiCredits) {
     const provisioned = existsSync(join(creditFiles.root, "db/data.sqlite"));
     const { createOpenAiCreditsLane } = await import("./hermes-dogfood-openai.mjs");
-    creditsLane = provisioned ? await createOpenAiCreditsLane({ ...creditFiles, settings: openaiCredits }) : null;
+    creditsLane = provisioned ? await createOpenAiCreditsLane({ ...creditFiles, personalRoot: openAiFiles.root, settings: openaiCredits }) : null;
     lanes["openai-credits"] = creditsLane ?? { maxBodyBytes: openaiCredits.bodyBytes, forwardAs: "openai",
       handle: () => reply(503,"openai_credits_provisioning_required") };
   }

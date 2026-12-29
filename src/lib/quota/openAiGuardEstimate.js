@@ -7,6 +7,7 @@ export const OPENAI_GUARD_ESTIMATE_METHOD = "openai-json-utf8-v1";
 export function isOpenAiGuardProfile(profile, { maxOutputTokens = profile?.conversation === true ? 1024 : 256 } = {}) {
   return (profile?.conversation === undefined || typeof profile.conversation === "boolean") &&
     (profile?.reasoningEffort === undefined || REASONING_EFFORTS.includes(profile.reasoningEffort)) &&
+    (profile?.serviceTier === undefined || profile.serviceTier === "default") &&
     typeof profile?.model === "string" && /^[a-z0-9][a-z0-9_.:-]{0,100}$/i.test(profile.model) &&
     Number.isSafeInteger(profile.inputPaddingPercent) && profile.inputPaddingPercent >= 100 && profile.inputPaddingPercent <= 1000 &&
     Number.isSafeInteger(profile.maxBodyBytes) && profile.maxBodyBytes >= 256 && profile.maxBodyBytes <= 65536 &&
@@ -27,7 +28,7 @@ export function estimateOpenAiGuardSubmission(serializedBody, profile, at = Date
   }
   if (!validTextRequest(body, profile.model, textRequestOptions(profile)) || body.n !== 1 || body.stream !== false ||
       body.max_completion_tokens > profile.maxCompletionTokens ||
-      body.reasoning_effort !== profile.reasoningEffort) return null;
+      body.reasoning_effort !== profile.reasoningEffort || body.service_tier !== profile.serviceTier) return null;
 
   // Use the entire wire JSON (including escaping and roles) at one estimated
   // token per byte. Provider framing and its actual tokenizer remain unknown.

@@ -97,7 +97,8 @@ async function main() {
           route = { revision: "gemini-pilot-v1", projectNumber: number, projectRevision: evidence.revision };
           repo.configureDailySubmissionLimit(policy.scopeId, 1);
         }
-        bindings.enable({ connectionId: id, scopeId: policy.scopeId, model, profile: item.profile, enabled: true,
+        bindings.enable({ connectionId: id, scopeId: policy.scopeId, model,
+          profile: credits ? { ...item.profile, serviceTier: "default" } : item.profile, enabled: true,
           riskAccepted: true, acceptanceVersion: BUDGET_EXECUTION_RISK_VERSION, ...(openrouter || gemini ? { route } : {}) });
         maxBodyBytes = Math.max(maxBodyBytes, item.profile.maxBodyBytes);
         if (credits) {
@@ -112,7 +113,7 @@ async function main() {
         priorityOrder: ids, allowedModes: ["budget_manager"], allowMonetarySpend: true })) throw new Error("Routing consent unavailable");
       db.run("INSERT INTO kv(scope,key,value) VALUES (?,?,?)",
         [profileScope, profileKey, JSON.stringify({ model, connectionIds: ids, maxBodyBytes, ...(provider !== "openai" ? { provider } : {}),
-          ...(credits ? { credits: { scopeId: policy.scopeId }, profile: { ...connections[0].profile, model }, resumeAfterIdle: true,
+          ...(credits ? { credits: { scopeId: policy.scopeId }, profile: { ...connections[0].profile, model, serviceTier: "default" }, resumeAfterIdle: true,
             credentialInventory: { storeDigests: credits.credentialInventory.storeDigests } } : {}) })]);
       console.log("Initialized private Budget Manager pilot. Connection IDs in priority order: " + ids.join(", "));
     } finally { db.close(); }

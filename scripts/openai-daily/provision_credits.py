@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import sys
 import time
-import urllib.error
 import warnings
 
 import inventory
@@ -17,7 +17,6 @@ DAY = 86_400_000
 MAX_APPROVAL = 31 * DAY
 SCOPE = "openai-credits"
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,120}")
-REDACTED = re.compile(r"([A-Za-z0-9_-]{3,})(?:\*+|\.{3,}|…)([A-Za-z0-9_-]{3,})")
 
 
 def provisioning():
@@ -31,34 +30,19 @@ def provisioning():
     return module
 
 
-def match_project_key(credential, project, admin_key, read, now=None):
-    """Find the one active key of the project whose masked value fits this credential."""
-    now = int(time.time()) if now is None else now
-    found, after, base = [], "", f"/organization/projects/{project}/api_keys?status=active&limit=100"
-    for _ in range(50):
-        page = read(base + after, admin_key)
-        if page.get("object") != "list" or not isinstance(page.get("data"), list):
-            raise ValueError("unexpected key list")
-        for item in page["data"]:
-            masked = REDACTED.fullmatch(str(item.get("redacted_value")))
-            if masked and credential.startswith(masked[1]) and credential.endswith(masked[2]) and len(credential) > len(masked[1] + masked[2]):
-                found.append(item)
-        if page.get("has_more") is False:
-            break
-        if page.get("has_more") is not True or not IDENTIFIER.fullmatch(str(page.get("last_id"))):
-            raise ValueError("unexpected page")
-        after = "&after=" + page["last_id"]
-    else:
-        raise ValueError("too many keys")
-    if len(found) != 1:
-        raise ValueError("no unique key")
-    [key] = found
-    expires = key.get("expires_at")
-    if (key.get("object") != "organization.project.api_key" or key.get("status") != "active"
-            or key.get("owner_project_access") != "active" or not IDENTIFIER.fullmatch(str(key.get("id")))
-            or (expires is not None and (type(expires) is not int or expires <= now))):
-        raise ValueError("inactive key")
-    return key["id"]
+def verify_issued_key(issued, organization, project, admin_key, read, verify_project_key):
+    """Use the unredacted issuance and independently check the active key and provider organization."""
+    if not isinstance(issued, dict) or issued.get("object") != "organization.project.service_account":
+        raise ValueError("original issuance required")
+    key = issued.get("api_key")
+    ids = (issued.get("id"), key.get("id")) if isinstance(key, dict) else ()
+    if (len(ids) != 2 or not all(isinstance(value, str) and IDENTIFIER.fullmatch(value) for value in ids)
+            or key.get("object") != "organization.project.service_account.api_key"
+            or type(key.get("created_at")) is not int or not isinstance(key.get("value"), str)
+            or not key["value"] or re.search(r"\s", key["value"])):
+        raise ValueError("unusable issuance")
+    return verify_project_key(issued, project, admin_key,
+        read=lambda path, bearer: read(path, bearer, expected_organization=organization))
 
 
 def personal_scope(store):
@@ -76,17 +60,6 @@ def personal_scope(store):
     return dict(zip(("organization", "project", "credential"), rows[0]))
 
 
-def assert_other_organization(personal, admin_key, read):
-    """The second organization's Admin key must not reach the personal project."""
-    try:
-        read(f"/organization/projects/{personal['project']}", admin_key)
-    except urllib.error.HTTPError as error:
-        if error.code in (403, 404):
-            return
-        raise
-    raise ValueError("same organization")
-
-
 def nano_usd(text):
     if not re.fullmatch(r"[0-9]{1,9}(?:[.,][0-9]{1,9})?", text):
         raise ValueError("amount")
@@ -96,40 +69,55 @@ def nano_usd(text):
     return amount
 
 
-def authorization(kind, balance, expiry, renewal, monthly_limit, now=None):
-    """One approval for one grant. Unknown expiry never becomes an open-ended approval."""
+def utc_date(value):
+    return int(datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()) * 1000
+
+
+def authorization(reference, kind, balance, start, expiry, renewal, monthly_limit, now=None):
+    """The funding window and reference survive a change of approval."""
     now = int(time.time() * 1000) if now is None else now
-    if kind not in ("promotional", "purchased", "unknown") or renewal not in ("monthly", "none", "unknown"):
-        raise ValueError("kind")
-    declared = None
-    if expiry != "unknown":
-        # The hour is not known, so the approval ends when the expiry date starts in UTC.
-        declared = int(datetime.strptime(expiry, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()) * 1000
+    if (not IDENTIFIER.fullmatch(reference) or kind not in ("promotional", "purchased", "unknown")
+            or renewal not in ("monthly", "none", "unknown")):
+        raise ValueError("grant")
+    starts = utc_date(start)
+    declared = None if expiry == "unknown" else utc_date(expiry)
     until = min(now + MAX_APPROVAL, declared if declared is not None else now + MAX_APPROVAL)
-    if until <= now:
-        raise ValueError("expired")
+    if starts > now or until <= now:
+        raise ValueError("grant not active")
     observed = nano_usd(balance)
-    return {"kind": kind, "observedBalanceNanoUsd": str(observed), "limitNanoUsd": str(min(observed, int(monthly_limit))),
-            "declaredRenewal": renewal, "declaredExpiresAt": declared, "acceptedAt": now, "validUntil": until,
-            "source": "owner_declaration", "riskAccepted": True}
+    return {"grantRef": reference, "grantStartsAt": starts, "kind": kind, "observedBalanceNanoUsd": str(observed),
+            "limitNanoUsd": str(min(observed, int(monthly_limit))), "declaredRenewal": renewal, "declaredExpiresAt": declared,
+            "acceptedAt": now, "validUntil": until, "source": "owner_declaration", "riskAccepted": True}
 
 
-def ask_authorization(ask, terminal, settings):
-    print("Copy these from the second organization: Billing, Credit grants. PipoRouter cannot verify them.", file=sys.stderr)
+def confirm_tariff(ask, terminal, settings, model):
+    rates = settings["usdPerMillionTokens"]
+    if ask(terminal, f"Do the current standard prices of {model} match USD {rates['input']} input (cache write included) and "
+                            f"USD {rates['output']} output per million tokens, or less? (type YES): ") != "YES":
+        sys.exit("The tariff was not accepted. Nothing was stored.")
+
+
+def ask_authorization(ask, terminal, settings, model):
+    confirm_tariff(ask, terminal, settings, model)
+    print("Use the same reference and dates for the same grant. A new grant needs a distinct, non-overlapping window.", file=sys.stderr)
     try:
         granted = authorization(
+            ask(terminal, "Stable grant reference from Billing (letters, numbers, dash or underscore): "),
             ask(terminal, "Kind of credit (promotional, purchased or unknown): "),
             ask(terminal, "Balance shown now, in USD: "),
+            ask(terminal, "Grant start date shown, as YYYY-MM-DD: "),
             ask(terminal, "Expiry date shown, as YYYY-MM-DD, or unknown: "),
             ask(terminal, "Renewal shown (monthly, none or unknown): "), settings["monthlyNanoUsd"])
     except (ValueError, ArithmeticError):
         sys.exit("Invalid or expired credit information. Nothing was stored.")
     limit = Decimal(granted["limitNanoUsd"]).scaleb(-9).normalize()
     until = datetime.fromtimestamp(granted["validUntil"] / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    if ask(terminal, f"Approve up to USD {limit:f} until {until}? Costs are local estimates. Other use of this organization is not seen, "
-                     "and OpenAI can charge purchased credits or Auto Recharge when the grant ends. (type YES): ") != "YES":
+    if ask(terminal, f"Approve a cumulative local cap of USD {limit:f} until {until}? External use is not seen, "
+                     "and OpenAI may charge after the credits run out. (type YES): ") != "YES":
         sys.exit("Cancelled. Nothing was stored.")
-    return {**granted, "acceptedAt": int(time.time() * 1000)}
+    return {**granted, "acceptedAt": int(time.time() * 1000), "policyRevision": "credits-1", "tariffRevision": "credits-1",
+            "approvedRates": settings["usdPerMillionTokens"], "approvedDailyNanoUsd": settings["dailyNanoUsd"],
+            "approvedMonthlyNanoUsd": settings["monthlyNanoUsd"]}
 
 
 def main():
@@ -138,12 +126,12 @@ def main():
     all_settings = json.loads((root / "runtime/settings.json").read_text())
     settings = all_settings["openaiCredits"]
     common = provisioning()
+    model = settings["model"].removeprefix("openai-credits/")
     if renewing:
         with open("/dev/tty", "r") as terminal:
-            json.dump(ask_authorization(common.ask, terminal, settings), sys.stdout)
+            json.dump(ask_authorization(common.ask, terminal, settings, model), sys.stdout)
         return
 
-    model = settings["model"].removeprefix("openai-credits/")
     if not common.MODEL.fullmatch(model):
         sys.exit("Invalid model.")
     try:
@@ -156,45 +144,36 @@ def main():
         project = common.ask(terminal, "ID of the project that owns the existing key: ")
         if not IDENTIFIER.fullmatch(organization) or not IDENTIFIER.fullmatch(project):
             sys.exit("Invalid organization or project ID.")
-        if personal and (organization == personal["organization"] or project == personal["project"]):
-            sys.exit("This is the personal organization or project. The credits need their own scope. Nothing was stored.")
-        if common.ask(terminal, f"Do the current standard prices of {model} match USD {rates['input']} input (cache write included) and "
-                                f"USD {rates['output']} output per million tokens, or less? (type YES): ") != "YES":
-            sys.exit("Update usdPerMillionTokens in runtime/settings.json first. Nothing was stored.")
-        granted = ask_authorization(common.ask, terminal, settings)
+        if not personal or organization == personal["organization"] or project == personal["project"]:
+            sys.exit("The existing personal lane and a distinct organization and project are required.")
+        path = Path(common.ask(terminal, "Private file with the original service-account issuance: ")).expanduser()
+        granted = ask_authorization(common.ask, terminal, settings, model)
 
     try:
+        if not path.is_file() or stat.S_IMODE(path.stat().st_mode) & 0o077:
+            raise ValueError("private file required")
+        issued = json.loads(path.read_text())
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
-            credential = getpass.getpass("Existing project API key (stored only in this private instance): ")
-            admin_key = getpass.getpass("Admin API key of the same organization (read-only verification, not stored): ")
-    except getpass.GetPassWarning:
-        sys.exit("The keys cannot be typed without being shown. Nothing was stored.")
-    if not credential or not admin_key or any(re.search(r"\s", value) for value in (credential, admin_key)) or credential == admin_key:
-        sys.exit("One project API key and one Admin API key are required. Nothing was stored.")
-    if personal and credential == personal["credential"]:
-        sys.exit("This is the personal lane's key. Nothing was stored.")
+            admin_key = getpass.getpass("Admin API key of the second organization (read-only, not stored): ")
+        if not admin_key or re.search(r"\s", admin_key):
+            raise ValueError("admin key required")
+        try:
+            key = verify_issued_key(issued, organization, project, admin_key, common.read_object, common.verify_project_key)
+        finally:
+            del admin_key
+        credential = key["value"]
+        common.read_object("/models", personal["credential"], expected_organization=personal["organization"])
+        if credential == personal["credential"] or common.read_object(
+                f"/models/{model}", credential, expected_organization=organization).get("id") != model:
+            raise ValueError("model or credential scope unverified")
+    except (OSError, ValueError, AttributeError, TypeError, getpass.GetPassWarning):
+        sys.exit("OpenAI did not verify the original issuance, active project key and model in the second organization. Nothing was stored.")
     observed = inventory.collect(all_settings["openai"])
     if not observed["complete"]:
         sys.exit("No complete conventional inventory: " + observed["problem"] + " Nothing was stored.")
     if inventory.fingerprint(credential) in observed["fingerprints"]:
         sys.exit("This key is also registered in a conventional store. Remove it there first. Nothing was stored.")
-    try:
-        key_id = match_project_key(credential, project, admin_key, common.read_object)
-        if personal:
-            assert_other_organization(personal, admin_key, common.read_object)
-    except (OSError, ValueError, AttributeError):
-        sys.exit("OpenAI did not confirm an active key of this project in a separate organization. Nothing was stored.")
-    finally:
-        del admin_key
-    try:
-        if common.read_object(f"/models/{model}", credential).get("id") != model:
-            raise ValueError
-    except (OSError, ValueError):
-        sys.exit("The key could not read the approved model. Nothing was stored.")
-    if not personal:
-        print("No personal OpenAI lane exists here, so separation from it was not checked.", file=sys.stderr)
-
     json.dump({
         "model": model, "localApiKey": (root / "runtime/client.key").read_text().strip(), "provider": "openai",
         "strategy": "priority_order", "allowColdStart": True,
@@ -210,8 +189,10 @@ def main():
                                      "inputPaddingPercent": settings["inputPaddingPercent"], "maxBodyBytes": settings["bodyBytes"],
                                      "maxCompletionTokens": settings["maxCompletionTokens"]}}],
         "credits": {"authorization": granted, "credentialInventory": {"storeDigests": observed["storeDigests"]},
-                    "identity": {"method": "openai-project-key-redacted-match-v1", "organizationId": organization, "projectId": project,
-                                 "apiKeyId": key_id, "checkedAt": int(time.time() * 1000)}},
+                    "identity": {"method": "openai-project-service-account-issuance-v1", "organizationId": organization, "projectId": project,
+                                 "apiKeyId": key["id"], "serviceAccountId": issued["id"], "model": model,
+                                 "credentialExpiresAt": None if key["expires_at"] is None else key["expires_at"] * 1000,
+                                 "checkedAt": int(time.time() * 1000)}},
     }, sys.stdout)
 
 

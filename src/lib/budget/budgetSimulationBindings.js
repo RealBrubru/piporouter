@@ -106,7 +106,7 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
       "anthropic_route_unapproved");
     } else textId(model, LABEL);
     fields(profile, ["inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens",
-      ...(live && !explicitRoute ? ["conversation", "reasoningEffort"] : [])]);
+      ...(live && !explicitRoute ? ["conversation", "reasoningEffort", "serviceTier"] : [])]);
     const estimateProfile = { ...profile, model };
     requireValue(isOpenAiGuardProfile(openrouter ? { ...estimateProfile, model: "text-model" } : estimateProfile,
       openrouter || (gemini && route.conversation === true) ? { maxOutputTokens: 1024 } : undefined), "invalid_budget_estimator");

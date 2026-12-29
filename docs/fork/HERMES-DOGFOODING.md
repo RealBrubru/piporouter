@@ -249,38 +249,45 @@ loopback only. No real request has been made.**
 | --- | --- |
 | Credit balance, kind, expiry and renewal | Your declaration, copied from Billing, Credit grants |
 | Current provider balance and actual charge | Always reported as `unknown` |
-| Project key and project | Checked once with the organization's Admin key |
-| Separate from the personal organization | That Admin key must be refused by the personal project |
-| Organization ID | Your declaration |
+| Project key, project and service account | The original private issuance response must match the active key metadata of that project |
+| Organization ID | The documented `openai-organization` response header must match on the project key metadata query and on a Models GET using the issued key |
+| Separate from the personal organization | The personal Models GET must confirm its own organization. The organization IDs, projects and keys must be distinct |
 | Cost of each turn | Calculated from measured tokens at the approved prices |
 
 **This route can cost money.** Its limits are local estimates and do not see other use
 of the organization. When a grant ends, OpenAI can use purchased credits or Auto
-Recharge. Turn Auto Recharge off if you want requests to fail instead.
+Recharge. Review the existing billing and recharge settings. Disabling recharge
+does not create an instantaneous or guaranteed spending cutoff.
 [Credits linked to a ChatGPT subscription](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
 expire at the end of the subscription's billing cycle, not of the calendar month.
 
 ### Provision
 
-You need an existing project API key and an Admin key of the same organization that
-can read project API keys (`api.management.read`). The personal lane should already
-be provisioned, otherwise the separation between organizations is not checked. The
-key must not be in any conventional store listed in `openai.conventionalStores`.
+Reuse the original private, mode-0600 service-account issuance response and an
+Admin key of the same organization that can read project API keys
+(`api.management.read`). A masked listing or pasted key alone cannot open the
+lane. The personal lane must already be provisioned. The dedicated key must not
+appear in any conventional store listed in `openai.conventionalStores`.
 
 1. Review `openaiCredits` in `runtime/settings.json`. The defaults are USD 0.10 a day,
    USD 1.00 a month and the standard GPT-5.6 Luna prices, with every input token at the
-   cache write price. The project must not default to a more expensive service tier.
+   cache write price. This lane explicitly requests the standard service tier.
    Limits, prices and model are fixed once provisioned.
-2. With the service stopped, run `./manage provision-openai-credits`. Both keys are
-   typed without being shown, and the Admin key is not stored.
+2. With the service stopped, run `./manage provision-openai-credits`. Supply the
+   private issuance file path. The Admin key is entered without echo and is
+   never stored.
 3. `./manage start`, then `./manage status`. `openaiCredits.admission` must be `open`.
 
 ### A new grant
 
-The approval covers one grant. It ends when the declared expiry date starts in UTC, or
-after 31 days, and its limit never exceeds the declared balance. After OpenAI shows
-the new grant, stop the service and run `./manage renew-openai-credits`. The ledger and
-earlier approvals are kept, and the daily and monthly limits still apply.
+An approval covers one stable grant reference and its original dates. It expires
+at the start of the declared UTC expiry date or within 31 days. Reapproval keeps
+the cumulative usage for the same grant. A different reference can start a
+separate grant only after a known previous expiry and with a non-overlapping
+window. An unknown expiry cannot prove a separate grant. Verify the grant in
+Billing, stop the service and run `./manage renew-openai-credits` to reapprove the
+same grant or approve a verified successor. The daily and monthly limits still
+apply. Review the current tariff at each approval.
 
 ### When it closes
 

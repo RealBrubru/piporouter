@@ -251,6 +251,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
           ((!providerAdapter && (budgetNative || (mode === "quota_guard" && reviewedGuardResponses))) &&
             resolveReviewedModel("openai", json?.model)?.model === model);
         const complete = completeResponse && response.ok && returnedModelMatches &&
+          (textProfile?.serviceTier === undefined || json.service_tier === textProfile.serviceTier) &&
           (!providerAdapter || (providerAdapter.completeUsage ? providerAdapter.completeUsage(json) :
             receipt?.scope ? receipt.measuredUsageComplete : receipt?.attributable === true)) &&
           Array.isArray(json.choices) && json.choices.length === 1 && Boolean(json.choices[0]?.finish_reason) &&

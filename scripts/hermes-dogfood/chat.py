@@ -101,6 +101,8 @@ refusal_guidance = {
     "credit_authorization_expired": (
         "The approval for this credit grant ended, so nothing was sent. If OpenAI granted new credits, stop the service "
         "and run ./manage renew-openai-credits."),
+    "credit_identity_unverified": "The project key's verified binding is unavailable or expired. Nothing was sent.",
+    "credit_terms_changed": "The approved tariff or budget limits changed. Nothing was sent.",
     "credit_grant_limit_reached": "The local limit for this credit grant is used up. Nothing was sent.",
     "credit_day_closing": "The UTC day is about to end. Nothing was sent. Try again in two minutes.",
     "guard_pilot_body_too_large": "The conversation is larger than the approved request size. Use /new.",
