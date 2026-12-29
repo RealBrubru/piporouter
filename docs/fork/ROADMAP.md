@@ -17,6 +17,17 @@ Ordem aprovada para o início do fork. O proprietário pode revisar as prioridad
 
 O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inicial-com-openai-api). A etapa 7 amplia o Daily Token Budget. A investigação de fontes da OpenAI pode começar em paralelo à especificação de elegibilidade. A proteção preventiva depende da conciliação das fontes e da aplicação da elegibilidade em todos os caminhos de roteamento. [Decisões de orçamento e elegibilidade](DECISIONS.md#smart-budget--quota-management)
 
+## Próximas prioridades
+
+Definidas em 2026-12-29. O objetivo é o uso cotidiano dos recursos já disponíveis, antes de ampliar a infraestrutura. Estes itens são prioridades e ainda não estão implementados nem homologados.
+
+1. **OpenAI pessoal.** Utilização cotidiana da franquia diária incentivada, com o alcance real dos controles declarado. O Quota Guard é estimativo e não garante ausência de cobrança.
+2. **OpenAI, segunda organização autorizada.** Utilização dos créditos mensais, com escopos financeiros independentes: credenciais, políticas, limites e ledgers próprios.
+3. **Smart Router operacional** com múltiplos recursos.
+4. **Simplificação da configuração** pelo Dashboard.
+
+As pendências de Anthropic, Gemini, Copilot, Munito (incluindo o Passo 242), Ollama e os demais itens do backlog permanecem registrados abaixo.
+
 ## Incrementos do Quota Manager
 
 | Etapa | Entrega | Situação |
@@ -86,7 +97,7 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | Anthropic Protected Execution | Step 239 adds a loopback-only Claude Messages adapter with Budget Manager authorization, exact cache rates, single-send accounting and Attempt Registry | [Contract and live acceptance](ANTHROPIC-PROTECTED-EXECUTION.md). Native Console workspace verification and live acceptance remain pending. Claude Agent SDK subscription and API-key execution, SSE and tools require separate coverage. |
 | Provider Token Count Evidence | Step 239.1 adds a counted Claude Haiku pilot with request-bound estimates, conservative reserves and manual approval | [Pilot contract](ANTHROPIC-HAIKU-PILOT.md). A real preflight verified the developer key and scope. The first live Messages submission was rejected on a documented Haiku geography incompatibility. The audit-backed release leaves reported charge unknown and preserves the submission count. The separately authorized follow-up reached HTTP 200 and the expected Haiku snapshot. Exact text acceptance and attributable usage remain unverified, so its reserve stays outstanding. Optional-response compatibility and native dispatch safeguards are covered in loopback. Evaluate equivalent official counting endpoints for other providers. |
 | Step 240 — Anthropic Multi-Provider Routing | Add eligible Claude Messages resources to protected multi-provider planning and dispatch | Requires live acceptance and evidence-based reconciliation for Anthropic. Reuse existing controls, preserve isolated budgets, and forbid fallback after possible dispatch. |
-| Step 241 — Munito AI Resource Management | Discover model identity, tariffs, Free Tier and effective limits with read-only evidence | Review the [Munito rate-limit contract](https://docs.munito.ai/rate-limits#free-tier-limits). Keep declared, observed and unknown capacity distinct. |
+| Step 241 — Munito AI Resource Management | Provider registration, reviewed terms and read-only tier, usage and catalog evidence | Implemented and tested with fixtures; homologation with a real account is pending. The conventional gateway gives Munito no financial protection. [Contract and procedure](MUNITO-RESOURCE-MANAGEMENT.md) · [Known limitations](#step-241-known-limitations). |
 | Step 242 — Munito AI Protected Execution | Evaluate a verified single-submit text adapter and homologate in loopback | Requires approved tariffs, verified limits, scoped authorization, bounded dispatch and attributable usage. |
 | Step 243 — Ollama & Self-hosted Resource Management | Identify model, host, capacity and operating cost evidence for local resources | Distinguish absence of a provider charge from hardware, energy and hosting costs. Evaluate availability and admission independently. |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
@@ -102,6 +113,17 @@ Remaining multi-provider pilot work:
 - Design independent admission and recovery by verified financial scope.
 - Complete OpenRouter trial B live homologation under an explicitly authorized policy.
 - Renew the Gemini verifier automatically through a verified workload identity.
+
+### Step 241 known limitations
+
+- **No financial protection.** A registered Munito connection is reachable through the conventional gateway. No spending limit, Budget Manager, Quota Guard or free-tier check precedes dispatch. Protected execution is Step 242.
+- No real account has been homologated. The `usage_tier` values are undocumented, and only `free` and `tier 1` to `tier 4` are recognized.
+- The administrative key format and the counting of cached input in daily usage are unverified. Matching usage by regional suffix and alias is an assumption that can only lower the remaining estimate.
+- The API does not prove that the inference key and the administrative key belong to the same organization.
+- The economic evidence has no Dashboard panel. The procedure uses browser console calls.
+- Displayed cost uses the Global `standard` price, including for usage that was free.
+- Decision, embedding and OCR models are not integrated.
+- Announced aliases change the served model: `zai-org/glm-5.3-flash` since 2026-12-29 and the 1017, Inkling and Gemma IDs from 2027-01-05.
 
 Os três primeiros incrementos preservam o roteamento atual. A etapa 7.1.1 encerra o aceite da coleta passiva. A renovação UTC foi homologada retrospectivamente. Defasagem, classificação incompleta de modelos e observação direta dos estados transitórios da virada seguem abertas. [Homologação real e limitações](QUOTA-COLLECTOR.md#homologação-real-na-imagem-arm64) · [Experimento administrativo anterior](RUNBOOK.md#experimento-com-a-openai-admin-usage-api)
 

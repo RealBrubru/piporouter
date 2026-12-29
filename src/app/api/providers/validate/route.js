@@ -407,6 +407,7 @@ export async function POST(request) {
         case "cerebras":
         case "cohere":
         case "nebius":
+        case "munito":
         case "siliconflow":
         case "hyperbolic":
         case "ollama":

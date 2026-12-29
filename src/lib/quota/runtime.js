@@ -9,6 +9,7 @@ import { createOpenRouterLifecycle, OPENROUTER_LIFECYCLE_JOB } from "../openrout
 import { createCopilotLifecycle, COPILOT_BILLING_JOB } from "../copilot/resourceLifecycle.js";
 import { ANTHROPIC_ANALYTICS_JOB, createAnthropicLifecycle } from "../anthropic/resourceLifecycle.js";
 import { createGeminiLifecycle, GEMINI_LIFECYCLE_JOB } from "../gemini/resourceLifecycle.js";
+import { createMunitoLifecycle, MUNITO_LIFECYCLE_JOB } from "../munito/resourceLifecycle.js";
 
 const state = globalThis[Symbol.for("9router.quotaScheduler")] ??= { starting: null, stop: null, scheduler: null, lifecycle: null };
 
@@ -27,8 +28,10 @@ export const copilotBillingEnabled = (env = process.env) => env.COPILOT_BILLING_
 export const anthropicAnalyticsEnabled = (env = process.env) =>
   env.ANTHROPIC_ANALYTICS_ENABLED === "true" && runtimePhase(env);
 
+export const munitoDiscoveryEnabled = (env = process.env) => env.MUNITO_DISCOVERY_ENABLED === "true" && runtimePhase(env);
+
 export function startQuotaCollector() {
-  if (!quotaSchedulerEnabled() && !openRouterDiscoveryEnabled() && !geminiDiscoveryEnabled() && !copilotBillingEnabled() && !anthropicAnalyticsEnabled()) return;
+  if (!quotaSchedulerEnabled() && !openRouterDiscoveryEnabled() && !geminiDiscoveryEnabled() && !copilotBillingEnabled() && !anthropicAnalyticsEnabled() && !munitoDiscoveryEnabled()) return;
   if (state.starting) return state.starting;
   state.starting = (async () => {
     const concurrency = Number(process.env.QUOTA_COLLECTOR_CONCURRENCY ?? 2);
@@ -43,6 +46,7 @@ export function startQuotaCollector() {
       [COPILOT_BILLING_JOB]: { enabled: copilotBillingEnabled, open: createCopilotLifecycle },
       [ANTHROPIC_ANALYTICS_JOB]: { enabled: anthropicAnalyticsEnabled, open: createAnthropicLifecycle },
       [GEMINI_LIFECYCLE_JOB]: { enabled: geminiDiscoveryEnabled, open: createGeminiLifecycle },
+      [MUNITO_LIFECYCLE_JOB]: { enabled: munitoDiscoveryEnabled, open: createMunitoLifecycle },
     };
     const getLifecycle = key => lifecycle[key].open(db, { proofKey: budgetSimulationVerificationKey() });
     const scheduler = createQuotaScheduler({
@@ -94,6 +98,8 @@ export const refreshGeminiLifecycle = id => refreshLifecycle(GEMINI_LIFECYCLE_JO
 export const refreshCopilotBilling = id => refreshLifecycle(COPILOT_BILLING_JOB, copilotBillingEnabled, id);
 
 export const refreshAnthropicAnalytics = id => refreshLifecycle(ANTHROPIC_ANALYTICS_JOB, anthropicAnalyticsEnabled, id);
+
+export const refreshMunitoLifecycle = id => refreshLifecycle(MUNITO_LIFECYCLE_JOB, munitoDiscoveryEnabled, id);
 
 export async function stopQuotaCollector() {
   await state.starting;
