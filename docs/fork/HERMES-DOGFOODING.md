@@ -8,6 +8,58 @@ trading, scheduled tasks, other provider credentials and external tools are
 outside this setup. The only tool enabled by the local launcher is deterministic
 integer addition.
 
+## Daily use on an enrolled instance
+
+From the dedicated deployment directory, run `./manage status` to check
+the approved model, connection endpoint, local limits and evidence
+freshness. Run `./chat` to open the persistent `piporouter` profile.
+`/quit` keeps the current conversation, including completed tool turns,
+and the next `./chat` resumes it. `/new` clears the saved conversation.
+Use `./chat --new` to discard it before opening the prompt. The launcher
+holds an exclusive local lock and saves the conversation in a private
+host file. Use non-sensitive inputs for this external route.
+
+Try drafting a short meeting agenda from fictional notes and ask Hermes
+to revise one item using the prior context. Quit, reopen the chat and
+ask it to turn the same agenda into a checklist. For a tool use case,
+provide two fictional expenses and ask Hermes to total them with
+`local_sum` and explain the resulting budget. The tool runs locally.
+Each model call, including calls after a tool result, uses one submission
+slot and is admitted and accounted independently. Open Budgets afterward
+to inspect submission count, availability, tokens and the reported charge.
+
+The enrolled route is `nvidia/nemotron-3.5-lightning:free` via
+`nvidia/nvfp4`, with one dedicated OpenRouter credential. There is a
+single approved route in this deployment. Discovery may update the
+evidence, but changing a model, endpoint, or credential requires
+separate approval and provisioning. There is no automatic switch to
+a paid or newly discovered route.
+
+For limit changes, stop the gateway first. Use
+`./manage capacity 1024 20 --approve` for output tokens and submissions
+per UTC day, or `./manage budgets 0.001 0.01 --approve` for daily and
+monthly USD. The commands reuse existing policy and ledger controls.
+Start the gateway after checking both commands succeeded. For ordinary
+use the enrolled limits are already set.
+
+If the terminal reports stale evidence, a rate limit, a price change,
+or exhausted capacity, inspect `./manage status` and Budgets before
+sending another turn. For an oversized conversation, start a new chat
+with `/new` and supply a short summary yourself. The launcher does not
+automatically compact history or retry a truncated tool turn.
+
+## Versioned launchers
+
+The host launchers live in `scripts/hermes-dogfood/` and are installed
+in the private deployment root. The gateway and maintenance entry points
+are the `scripts/hermes-dogfood*.mjs` files in the matching application
+source snapshot. Keep the deployed application source and its Docker
+image pinned together. The host launchers read the private
+`runtime/runner-image` and `runtime/hermes-python` files for the local
+image ID and isolated Hermes interpreter. Keep these files, the profile,
+conversation history, SQLite, settings, passwords, and keys outside Git.
+Use `./chat --check` to verify the client without sending a request.
+
 ## Enrollment and operation
 
 Use a dedicated OpenRouter credential authorized for permanent use. The owner

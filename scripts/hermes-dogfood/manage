@@ -1,0 +1,112 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+root=$PWD
+name=piporouter-hermes-dogfood
+if ! IFS= read -r image < "$root/runtime/runner-image" || [[ ! $image =~ ^sha256:[a-f0-9]{64}$ ]]; then
+  echo "Set runtime/runner-image to the approved local image ID." >&2
+  exit 1
+fi
+unit=piporouter-hermes-dogfood.service
+containers=(--rm --pull never --user "$(id -u):$(id -g)" --cap-drop ALL
+  --security-opt no-new-privileges:true --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777
+  --mount "type=bind,src=$root/source,dst=/code,readonly"
+  --mount "type=bind,src=$root/runtime,dst=/state" --entrypoint node)
+assert_stopped() {
+  if systemctl --user is-active --quiet "$unit" || docker container inspect "$name" >/dev/null 2>&1; then
+    echo "Stop the dedicated service before offline maintenance." >&2
+    exit 1
+  fi
+}
+case ${1:-status} in
+  serve)
+    exec flock -n "$root/owner.lock" docker run "${containers[@]}" --network host --stop-timeout 75 \
+      --name "$name" -e DOGFOOD_PORT=24146 --health-interval 15s --health-start-period 5s --health-timeout 4s \
+      --health-cmd 'node --no-warnings /code/scripts/hermes-dogfood-health.mjs' \
+      "$image" --no-warnings /code/scripts/hermes-dogfood.mjs serve
+    ;;
+  stop-container)
+    if docker container inspect "$name" >/dev/null 2>&1; then docker stop --time 75 "$name" >/dev/null; fi
+    ;;
+  start|stop|restart)
+    exec systemctl --user "$1" "$unit"
+    ;;
+  operations)
+    exec docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/hermes-dogfood-operations.mjs
+    ;;
+  status)
+    systemctl --user is-active "$unit" || true
+    exec docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/hermes-dogfood.mjs status
+    ;;
+  provision)
+    exec 9>"$root/owner.lock"; flock -n 9
+    assert_stopped
+    test ! -e runtime/protected
+    python3 provision.py | docker run -i "${containers[@]}" --network host "$image" \
+      --no-warnings /code/scripts/hermes-dogfood-provision.mjs
+    ;;
+  recover)
+    exec 9>"$root/owner.lock"; flock -n 9
+    assert_stopped
+    test -f runtime/protected/db/data.sqlite
+    install -d -m 700 backups
+    backup=$(mktemp -d "$root/backups/recovery.XXXXXXXX")
+    cp -a runtime/protected "$backup/"
+    marker=runtime/protected/db/.quota-guard-owner
+    if [[ -e $marker ]]; then mv "$marker" "$backup/replaced-owner"; fi
+    docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/protected-gateway-recovery.mjs /state/protected --confirmed-owner-stopped
+    ;;
+  budgets)
+    test "$#" = 4 && test "$4" = --approve
+    values=$(python3 - "$2" "$3" <<'PY_USD'
+import re
+import sys
+from decimal import Decimal
+
+amounts = [value.replace(",", ".") for value in sys.argv[1:]]
+if any(not re.fullmatch(r"[0-9]{1,18}(?:\.[0-9]{1,9})?", value) for value in amounts):
+    sys.exit("Enter daily and monthly limits in USD, with up to nine decimal places.")
+print(*(int(Decimal(value).scaleb(9)) for value in amounts))
+PY_USD
+)
+    read -r daily monthly <<< "$values"
+    exec "$root/manage" limits "$daily" "$monthly" --approve
+    ;;
+  limits)
+    test "$#" = 4 && test "$4" = --approve
+    exec 9>"$root/owner.lock"; flock -n 9
+    assert_stopped
+    if [[ ! -d runtime/protected ]]; then
+      echo "Provision the permanent credential first." >&2
+      exit 1
+    fi
+    docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/hermes-dogfood-limits.mjs "$2" "$3"
+    ;;
+  capacity)
+    test "$#" = 4 && test "$4" = --approve
+    [[ $2 =~ ^[1-9][0-9]{0,3}$ && $3 =~ ^[1-9][0-9]{0,5}$ ]] || exit 2
+    (( $2 <= 1024 && $3 <= 100000 )) || exit 2
+    exec 9>"$root/owner.lock"; flock -n 9
+    assert_stopped
+    exec 8>"$root/runtime/settings.lock"; flock -n 8
+    pending=$(mktemp "$root/runtime/.settings.XXXXXXXX")
+    trap 'rm -f -- "$pending"' EXIT
+    jq --argjson output "$2" --argjson daily "$3"       '.maxCompletionTokens=$output | .dailySubmissionLimit=$daily' runtime/settings.json > "$pending"
+    docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/hermes-dogfood-capacity.mjs "$2" "$3"
+    mv -T -- "$pending" runtime/settings.json
+    ;;
+  continuations)
+    test "$#" = 2
+    [[ $2 =~ ^[0-3]$ ]] || exit 2
+    exec 8>"$root/runtime/settings.lock"; flock -n 8
+    pending=$(mktemp "$root/runtime/.settings.XXXXXXXX")
+    trap 'rm -f -- "$pending"' EXIT
+    jq --argjson limit "$2" '.maxTextContinuations=$limit' runtime/settings.json > "$pending"
+    mv -T -- "$pending" runtime/settings.json
+    ;;
+  *)
+    echo "Usage: manage {status|operations|start|stop|restart|provision|recover|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
+    exit 2
+    ;;
+esac

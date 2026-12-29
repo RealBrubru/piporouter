@@ -1,0 +1,166 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { registerHooks } from "node:module";
+
+registerHooks({ resolve(specifier, context, next) {
+  const alias = specifier.startsWith("@/") ? "../src/" + specifier.slice(2)
+    : specifier.startsWith("open-sse/") ? "../" + specifier : null;
+  return next(alias ? new URL(alias.endsWith(".js") ? alias : alias + ".js", import.meta.url).href : specifier, context);
+} });
+
+const model = "nvidia/nemotron-3.5-lightning:free";
+const endpoint = "nvidia/nvfp4";
+const port = Number(process.env.DOGFOOD_PORT ?? "24146");
+const root = process.env.DOGFOOD_DATA ?? "/state/protected";
+const manifestName = "/state/settings.json";
+const file = join(root, "db/data.sqlite");
+const expectedKeyId = "budget-pilot-local";
+const reply = (status, code) => Response.json({ error: { code } }, { status });
+
+async function main() {
+  const { createGuardPilotListener } = await import("../src/lib/quota/guardPilotListener.js");
+  const settings = JSON.parse(readFileSync(manifestName, "utf8"));
+  const command = process.argv[2] ?? "serve";
+  if (command === "status") {
+    if (!existsSync(file)) {
+      console.log(JSON.stringify({ state:"provisioning_required", model, endpoint, ...settings }));
+      return;
+    }
+    const { DatabaseSync } = await import("node:sqlite");
+    const reader = new DatabaseSync(file, { readOnly:true });
+    const all = (sql, ...params) => reader.prepare(sql).all(...params);
+    try {
+      const policy = all("SELECT configuration FROM budgetPolicies ORDER BY sequence DESC LIMIT 1")[0];
+      const collections = all("SELECT json_extract(value,'$.lastAttempt.code') AS result, json_extract(value,'$.lastSuccess') AS lastSuccess, json_extract(value,'$.nextAt') AS nextAt FROM kv WHERE scope='openRouterLifecycleState'");
+      const evidence = all(`SELECT json_extract(value,'$.payload.model.provenance.validUntil') AS validUntil
+        FROM kv WHERE scope='openRouterResourceEvidence'`);
+      const day = new Date().toISOString().slice(0, 10);
+      const count = all("SELECT value FROM kv WHERE scope='budgetDailySubmissionLimits' AND key='hermes-dogfood'")[0];
+      const submissions = { day, limit: count ? JSON.parse(count.value) : null,
+        used: all("SELECT COUNT(*) AS used FROM budgetCommitments WHERE scopeId='hermes-dogfood' AND day=? AND barrierEventId IS NOT NULL", day)[0].used };
+      const refresh = all("SELECT json_extract(value,'$.payload.state') AS state FROM kv WHERE scope='openRouterResourceRefreshStatus'");
+      const latest = all(`SELECT a.outcome, a.dispatchAt, b.state AS settlement, b.reserved, b.measured,
+        json_extract(ack.details,'$.httpStatus') AS upstreamStatus,
+        json_extract(receipt.details,'$.providerReceipt.reportedCostUsd') AS reportedUsd,
+        json_extract(used.details,'$.inputTokens') AS inputTokens,
+        json_extract(used.details,'$.outputTokens') AS outputTokens
+        FROM budgetCommitments b JOIN inferenceAttempts a ON a.id=b.attemptId
+        LEFT JOIN inferenceAttemptEvents ack ON ack.attemptId=a.id AND ack.kind='acknowledge'
+        LEFT JOIN inferenceAttemptEvents receipt ON receipt.rowid=(SELECT rowid FROM inferenceAttemptEvents WHERE attemptId=a.id
+          AND json_extract(details,'$.providerReceipt.generationId') IS NOT NULL ORDER BY version DESC LIMIT 1)
+        LEFT JOIN inferenceAttemptEvents used ON used.rowid=(SELECT rowid FROM inferenceAttemptEvents WHERE attemptId=a.id AND kind='usage' ORDER BY version DESC LIMIT 1)
+        ORDER BY b.createdAt DESC LIMIT 10`);
+      console.log(JSON.stringify({ model, endpoint, ...settings, policy: policy ? JSON.parse(policy.configuration) : null,
+        ownerMarker:existsSync(join(root,"db/.quota-guard-owner")),
+        openEpochs:all("SELECT COUNT(*) AS count FROM inferenceCoverageEpochs WHERE closedAt IS NULL")[0].count,
+        unsettled:all("SELECT COUNT(*) AS count FROM budgetCommitments WHERE state='dispatch_possible'")[0].count,
+        catalog:collections, executionEvidence:evidence, executionRefresh:refresh, submissions, latest }));
+    } finally { reader.close(); }
+    return;
+  }
+  if (command !== "serve" || !Number.isSafeInteger(port) || port < 1024 || port > 65535) throw new Error("configuration");
+  const { protectedGatewayFile } = await import("../src/lib/routing/protectedGatewayStore.js");
+  const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
+  const { createProtectedGateway } = await import("../src/lib/routing/protectedGateway.js");
+  const { createBudgetExecutionBindings } = await import("../src/lib/budget/budgetSimulationBindings.js");
+  const { createOpenRouterEvidenceStore } = await import("../src/lib/openrouter/budgetProvider.js");
+  const { createOpenRouterResourceClient } = await import("../src/lib/openrouter/client.js");
+  const { createOpenRouterLifecycle, OPENROUTER_LIFECYCLE_JOB } = await import("../src/lib/openrouter/resourceLifecycle.js");
+  const { createQuotaScheduler, delayAfterFailure } = await import("../src/lib/quota/scheduler.js");
+
+  let db, gateway, scheduler, ready = "dogfood_provisioning_required";
+  let stopping = false;
+  if (existsSync(file)) {
+    ready = "dogfood_recovery_or_configuration_required";
+    try {
+      db = await openQuotaPilotWriter(protectedGatewayFile(root), { manageSignals:false });
+      const proofKey = readFileSync(join(root,"proof-key"));
+      const provision = JSON.parse(db.get("SELECT value FROM kv WHERE scope='budgetExecutionPilot' AND key='listener'").value);
+      if (provision.provider !== "openrouter" || provision.model !== model || provision.connectionIds.length !== 1) throw new Error();
+      const [id] = provision.connectionIds;
+      const bindings = createBudgetExecutionBindings(db, { provider:"openrouter", proofKey });
+      const zero = binding => binding.route?.endpoint === endpoint && binding.tariff?.priceKind === "standard" &&
+        Object.values(binding.tariff.rates).every(rate => rate === "0");
+      const current = () => bindings.resolve(id, model, Date.now());
+      const binding = current();
+      const configuredCount = db.get("SELECT value FROM kv WHERE scope='budgetDailySubmissionLimits' AND key='hermes-dogfood'")?.value;
+      if (!zero(binding) || binding.profile.maxCompletionTokens !== settings.maxCompletionTokens ||
+          JSON.parse(configuredCount ?? "null") !== (settings.dailySubmissionLimit ?? null)) throw new Error("unapproved economics or capacity");
+      // This inventory has no conventional handler or credential store.
+      gateway = await createProtectedGateway({ db, conventionalDb:{all:()=>[]}, mode:"budget_manager", expectedKeyId, budgetProofKey:proofKey });
+      const client = createOpenRouterResourceClient();
+      const lifecycle = createOpenRouterLifecycle(db, { proofKey, client });
+      const currentLifecycle = lifecycle.status(id);
+      if (!currentLifecycle?.enabled || currentLifecycle.intervalMinutes !== settings.discoveryMinutes || currentLifecycle.credentialChanged) {
+        if (!lifecycle.configure(id, true, settings.discoveryMinutes)) throw new Error("discovery configuration");
+      }
+      let nextEvidence = 0, failures = 0;
+      const store = createOpenRouterEvidenceStore(db, { proofKey });
+      scheduler = createQuotaScheduler({ enabled:true, concurrency:1, pollMs:1000,
+        repository:{listOrganizations:()=>[]}, adapters:{},
+        onError:()=>console.warn("Dogfood discovery job failed."),
+        additionalJobs(at) {
+          if (!zero(current())) return [];
+          const jobs = [];
+          if (at >= nextEvidence) jobs.push({ key:"openrouter:dogfood-exact-evidence", run:async signal => {
+            try {
+              const row = db.get("SELECT data FROM providerConnections WHERE id=?", [id]);
+              const apiKey = JSON.parse(row.data).apiKey;
+              await store.refresh(id, model, { inspect:async args => {
+                signal.throwIfAborted();
+                const result = await client.inspect(args);
+                signal.throwIfAborted();
+                return result;
+              } }, apiKey);
+              failures = 0;
+              nextEvidence = Date.now() + 40_000;
+            } catch (error) {
+              failures = Math.min(16,failures + 1);
+              nextEvidence = Date.now() + delayAfterFailure(error,failures);
+              if (!signal.aborted) console.warn("Exact OpenRouter evidence refresh unavailable.");
+            }
+          } });
+          if (lifecycle.due(at) === id) jobs.push({ key:OPENROUTER_LIFECYCLE_JOB,
+            run:signal => lifecycle.collect(id, { signal, focusModel:model }) });
+          return jobs;
+        } });
+      ready = null;
+      scheduler.start();
+    } catch {
+      await scheduler?.stop();
+      await gateway?.close();
+      db?.close();
+      scheduler = gateway = db = null;
+      console.warn("Dogfood protected ingress is closed. Check the private store or recover it offline.");
+    }
+  }
+  const listener = createGuardPilotListener({
+    handle(request) {
+      if (stopping) return reply(503,"dogfood_stopped");
+      if (!gateway) return reply(503,ready);
+      return gateway.handle(request);
+    }
+  }, { maxBodyBytes:settings.bodyBytes });
+  await new Promise((resolve,reject) => listener.once("error",reject).listen(port,"127.0.0.1",resolve));
+  console.log("PipoRouter dogfood listening on IPv4 loopback.");
+  for (const signal of ["SIGTERM","SIGINT"]) process.once(signal, async () => {
+    if (stopping) return;
+    stopping = true;
+    listener.close();
+    try {
+      await scheduler?.stop();
+      await gateway?.close();
+    } catch {
+      process.exitCode = 1;
+      console.warn("Dogfood shutdown needs offline inspection.");
+    } finally {
+      db?.close();
+      listener.closeAllConnections();
+    }
+  });
+}
+
+main().catch(() => {
+  console.error("Dogfood startup failed.");
+  process.exitCode = 1;
+});
