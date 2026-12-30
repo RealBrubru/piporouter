@@ -123,12 +123,21 @@ provisioned. The OpenRouter Hermes instance is the target.
    [Same-day admission](PROTECTED-GATEWAY.md#admission-inside-the-current-utc-day)
 2. **OpenAI incentive tier confirmed.** The 2026-12-29 15:37 UTC Collector
    snapshot included one request, 702 input and 12 output tokens, scoped to the
-   verified project, key and model. OpenAI reported `incentivized-tier`. The
-   Costs bucket was absent, so the reported charge remains unknown and is followed in
-   issue #36. Issue #34 is complete.
-3. **Credits of the second authorized organization** (issue #35), as an independent
-   financial scope. Implemented and verified in loopback. It waits for the merge of
-   PR #40, for the original issuance of an existing project key and an Admin key of that
+   verified project, key and model. OpenAI reported `incentivized-tier`. Issue #34
+   is complete. The closing of 2026-12-29, read on 2026-12-30, matches the ledger: 714
+   tokens, one request. OpenAI Costs returned an **explicit zero** (USD 0) for the five
+   `gpt-5.6-luna` lines of that project, covering 702 input and 12 output tokens, and
+   Usage shows no other key for that model in the project. OpenAI sends no completeness
+   marker, so a later adjustment stays possible.
+3. **Daily resource reconciliation and end-of-day summary** (issue #36). Accepted in
+   operation on 2026-12-30: `./manage summary` and the Budgets card run in the existing
+   Hermes instance and its read-only Dashboard, over the existing Collector and ledgers.
+   A closed day and the current day were read, with no new inference. The merge of PR #41
+   is pending.
+   [Usage and meaning](HERMES-DOGFOODING.md#daily-resource-summary)
+4. **Credits of the second authorized organization** (issue #35), as an independent
+   financial scope. Implemented, verified in loopback and merged in PR #40. It waits for
+   the original issuance of an existing project key and an Admin key of that
    organization, and for one authorized real request.
 
 ### Unified gateway backlog
@@ -143,6 +152,23 @@ provisioned. The OpenRouter Hermes instance is the target.
 - Tools and streaming in the OpenAI lane.
 - Reconcile late provider usage and preserve the distinction between report freshness
   and provider completeness. An attributable same-day snapshot expires after 30 minutes.
+
+### Daily summary backlog
+
+- **External usage and the local cap.** A window sealed before midnight counts only this
+  gateway's submissions. After a restart during the day, the same window also counts what
+  other keys of the organization already used, so the lane can lose its capacity until
+  the next UTC day although nothing was sent through it. Decide on one rule for both cases.
+- **Admission status without capacity.** `./manage status` reports `open` when the evidence
+  is valid, even if the local cap has no room and every request is refused before dispatch.
+  Show the exhausted capacity. Right after `./manage start`, the status can also still show
+  the previous `closed: stopped` for a few seconds.
+- Collector coverage of providers other than OpenAI. OpenRouter appears through the
+  gateway ledger and the charge in each response. Gemini, Copilot and Anthropic evidence
+  stays in its own views.
+- Refresh the Dashboard card without running the command on the host.
+- Assign the GPT-6 models to an incentive group in the Collector configuration, once the
+  provider's group list is confirmed. Until then they appear as unclassified.
 
 ### OpenAI daily use backlog
 

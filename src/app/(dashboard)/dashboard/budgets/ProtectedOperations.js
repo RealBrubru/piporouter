@@ -5,6 +5,7 @@ import { getCurrentLocale, onLocaleChange, translate as t } from "@/i18n/runtime
 import { formatUsd } from "@/lib/budget/formatUsd.js";
 import Button from "@/shared/components/Button";
 import Card from "@/shared/components/Card";
+import DailySummary from "./DailySummary";
 
 const states = {
   measured: "Measured and settled", dispatch_possible: "Possible submission",
@@ -101,6 +102,7 @@ export default function ProtectedOperations() {
         ]} />
       </div>}
     </Card>
+    <DailySummary locale={locale} />
     {data && <>
       <Card title={t("Route and evidence")}>
         <Fields fields={[

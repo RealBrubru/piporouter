@@ -15,7 +15,7 @@ import {
 } from "./lib/mimoLoginSession";
 
 const protectedReadPages = new Set(["/", "/login", "/dashboard/budgets", "/api/health",
-  "/api/auth/status", "/api/settings/require-login", "/api/budgets/protected"]);
+  "/api/auth/status", "/api/settings/require-login", "/api/budgets/protected", "/api/budgets/summary"]);
 const protectedOperationsPosts = new Set(["/api/auth/login", "/api/auth/logout", "/api/locale"]);
 
 export default async function proxy(request) {
