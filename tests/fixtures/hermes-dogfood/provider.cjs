@@ -58,6 +58,10 @@ https.createServer({key:fs.readFileSync('/fixture/tls/key.pem'),cert:fs.readFile
       message={role:'assistant',content:null,reasoning:'Synthetic token limit',reasoning_details:reasoning,refusal:null};
     } else if(turn===4) {
       message={role:'assistant',content:'CONTINUED'};
+    } else if(turn===5 || turn===6) { // one automatic conversation, text only
+      assert.equal(body.tools,undefined);
+      assert.equal(body.messages.some(item=>item.role==='assistant'),turn===6);
+      message={role:'assistant',content:'AUTOMATIC',...(turn===5?{reasoning:'Synthetic plan',reasoning_details:reasoning}:{}),refusal:null};
     } else throw Error('unexpected submission');
     const id='gen-dogfood-fixture-'+turn;
     res.setHeader('x-generation-id',id);

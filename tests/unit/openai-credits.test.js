@@ -129,6 +129,17 @@ describe("credits of a second organization", () => {
     expect(() => renew()).toThrow("unresolved_submission"); // a new grant cannot hide it
   });
 
+  it("inspects a turn without a reservation and gives the reason of a refusal", async () => {
+    provision();
+    await open();
+    const message = { model: `openai/${model}`, max_completion_tokens: 1024, messages: [{ role: "user", content: "hello" }] };
+    expect((await gateway.inspect(request(message))).status).toBe(204);
+    expect((await (await gateway.inspect(request({ ...message, max_completion_tokens: 1025 }))).json()).error.code).toBe("no_eligible_candidate");
+    clock = approval().validUntil;
+    expect((await (await gateway.inspect(request(message))).json()).error.code).toBe("credit_authorization_expired");
+    expect([commitments(), calls]).toEqual([[], 0]);
+  });
+
   it("stops at the end of the approved grant and needs a new approval, keeping the history", async () => {
     provision();
     await open();

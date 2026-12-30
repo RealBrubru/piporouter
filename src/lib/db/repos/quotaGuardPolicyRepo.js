@@ -1,6 +1,7 @@
 import { isOpenAiGuardProfile } from "../../quota/openAiGuardEstimate.js";
 import { randomUUID } from "node:crypto";
-import { diagnoseQuotaGuard, evaluateQuotaGuard, QUOTA_GUARD_RISK_VERSION } from "../../quota/quotaGuard.js";
+import { diagnoseQuotaGuard, evaluateQuotaGuard, guardCapAfterMargin, guardRiskVersion, guardUsage } from "../../quota/quotaGuard.js";
+import { readSharedUsage } from "../../quota/quotaGuardCoverage.js";
 import { fields, opaqueId, requireValue, textId, timestamp } from "./attemptRegistryState.js";
 
 const ID = /^[a-z0-9_-]{1,160}$/i;
@@ -18,13 +19,14 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
 
   function setGuardPolicy(input) {
     fields(input, [...RESOURCE, "source", "localCap", "zeroAdditionalChargesRequired", "estimator",
-      "nominalLimit", "safetyMargin", "expectedRevision", "unresolvedBlocksDispatch", ...TOLERANCE]);
+      "nominalLimit", "safetyMargin", "expectedRevision", "unresolvedBlocksDispatch", "sharedAllowance", ...TOLERANCE]);
     const ids = RESOURCE.map(key => textId(input[key], ID));
     const { source, zeroAdditionalChargesRequired } = input;
     requireValue(["reconciled", "local_only"].includes(source) && typeof zeroAdditionalChargesRequired === "boolean");
     const localCap = input.localCap ?? null;
     requireValue(source === "local_only" ? typeof localCap === "string" && /^[1-9][0-9]{0,39}$/.test(localCap) : localCap === null);
-    const { estimator, unresolvedBlocksDispatch } = input;
+    const { estimator, unresolvedBlocksDispatch, sharedAllowance } = input;
+    requireValue(sharedAllowance === undefined || (sharedAllowance === true && source === "local_only"));
     requireValue(unresolvedBlocksDispatch === undefined || unresolvedBlocksDispatch === true);
     if (estimator !== undefined) {
       fields(estimator, ["model", "inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens", "conversation", "reasoningEffort"]);
@@ -34,7 +36,7 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
       requireValue(Number.isSafeInteger(input.nominalLimit) && input.nominalLimit > 0 &&
         Number.isFinite(input.safetyMargin) && input.safetyMargin >= 0 && input.safetyMargin < 1);
     }
-    const settings = JSON.stringify({ source, localCap, zeroAdditionalChargesRequired, unresolvedBlocksDispatch, ...(estimator ? {
+    const settings = JSON.stringify({ source, localCap, zeroAdditionalChargesRequired, unresolvedBlocksDispatch, sharedAllowance, ...(estimator ? {
       estimator: { model: estimator.model, inputPaddingPercent: estimator.inputPaddingPercent,
         maxBodyBytes: estimator.maxBodyBytes, maxCompletionTokens: estimator.maxCompletionTokens,
         conversation: estimator.conversation, reasoningEffort: estimator.reasoningEffort },
@@ -69,13 +71,13 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
     fields(input, [...RESOURCE, "revision", "version", "accepted", "externalUnknownAccepted"]);
     const ids = RESOURCE.map(key => textId(input[key], ID));
     const revision = opaqueId(input.revision);
-    requireValue(input.version === QUOTA_GUARD_RISK_VERSION && input.accepted === true &&
-      typeof input.externalUnknownAccepted === "boolean", "risk_acceptance_required");
+    requireValue(input.accepted === true && typeof input.externalUnknownAccepted === "boolean", "risk_acceptance_required");
     return write(() => {
       const row = read(...ids);
       requireValue(row?.revision === revision && getPolicy(...ids)?.digest === row.basePolicyDigest, "policy_changed");
-      const { source, zeroAdditionalChargesRequired } = JSON.parse(row.settings);
-      requireValue(zeroAdditionalChargesRequired === false &&
+      const settings = JSON.parse(row.settings);
+      const { source, zeroAdditionalChargesRequired } = settings;
+      requireValue(input.version === guardRiskVersion(settings) && zeroAdditionalChargesRequired === false &&
         (source !== "local_only" || input.externalUnknownAccepted), "risk_acceptance_required");
       if (!row.acceptance) db.run("UPDATE quotaGuardPolicies SET acceptance=? WHERE organizationId=? AND groupId=?", [
         JSON.stringify({ accepted: true, source, version: input.version, acceptedAt: timestamp(now()),
@@ -115,13 +117,12 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
       return { reason: source.diagnostics?.local?.coverageReason ?? "guard_coverage_unavailable" };
     }
     const evidenceRevision = opaqueId(source.revision);
-    // The dedicated key's provider total can overlap local measurements.
-    // A higher provider total challenges exclusive coverage and cannot be attributed.
-    const prior = source.priorUsage;
-    const measured = (ledger.observed ?? 0n) + BigInt(prior?.previousTokens ?? "0");
-    if (prior && BigInt(prior.credentialTokens) > measured) return { reason: "dedicated_usage_unattributed" };
-    const used = prior ? BigInt(prior.externalTokens) + measured + ledger.pending : ledger.used;
     const settings = JSON.parse(row.settings);
+    const usage = readUsage(settings, organizationId, window, at, ledger, source.priorUsage);
+    if (usage.reason) return usage;
+    const used = usage.local;
+    // The shared allowance has its own limit and margin. Null under a policy with one combined cap.
+    const organizationRoom = usage.organization === null ? null : ctx.policy.limit - usage.organization;
     if (!diagnostic && settings.estimator && submission.model !== settings.estimator.model) {
       return { reason: "guard_estimate_unavailable" };
     }
@@ -146,15 +147,38 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
     });
     if (diagnostic) {
       const available = result.projection?.availableConservative;
-      return { result, capacity: available == null ? null : String(BigInt(available) > used ? BigInt(available) - used : 0n) };
+      const room = available == null ? null : BigInt(available) - used;
+      const capacity = room !== null && organizationRoom !== null && organizationRoom < room ? organizationRoom : room;
+      return { result, capacity: capacity === null ? null : String(capacity > 0n ? capacity : 0n) };
     }
     if (result.status === "paused") return { reason: result.blockers[0] ?? "guard_inputs_unavailable" };
     if (BigInt(result.projection.excessConservative) > 0n ||
         BigInt(result.projection.availableConservative) < used + additional) return { reason: "quota_exhausted" };
+    if (organizationRoom !== null && organizationRoom < additional) return { reason: "shared_allowance_exhausted" };
     return { policyRevision: row.revision, evidenceRevision, validUntil: Math.min(source.validUntil, window.end) };
   }
 
-  return { read, setGuardPolicy, acceptGuardRisk, revokeGuardRisk, evaluate, hasStrictConnection };
+  function readUsage(settings, organizationId, window, at, ledger, prior) {
+    const live = settings.sharedAllowance === true ? readSharedUsage(db, organizationId, window, at) : null;
+    if (settings.sharedAllowance === true && !live) return { reason: "shared_usage_unavailable" };
+    return guardUsage({ ...settings, prior, live, observed: ledger.observed, pending: ledger.pending });
+  }
+
+  /** Room under each limit for a status. It never admits a submission. */
+  function capacity(ctx, ledger, prior, at) {
+    const [organizationId, groupId, , start] = ctx.scope;
+    const row = read(organizationId, groupId);
+    if (!row?.acceptance || row.basePolicyDigest !== ctx.policy.digest) return { reason: "guard_policy_unavailable" };
+    const settings = JSON.parse(row.settings);
+    if (settings.source !== "local_only") return { reason: "guard_policy_unavailable" };
+    const usage = readUsage(settings, organizationId, { start, end: start + DAY }, at, ledger, prior);
+    if (usage.reason) return usage;
+    const room = (limit, used) => ({ limit: String(limit), used: String(used), available: String(limit > used ? limit - used : 0n) });
+    return { reason: null, local: room(guardCapAfterMargin(BigInt(settings.localCap), decimal(ctx.policy.config.safetyMargin)), usage.local),
+      organization: usage.organization === null ? null : room(ctx.policy.limit, usage.organization) };
+  }
+
+  return { read, capacity, setGuardPolicy, acceptGuardRisk, revokeGuardRisk, evaluate, hasStrictConnection };
 }
 
 function decimal(number) {

@@ -6,9 +6,9 @@ import { claimGuardPilotOwner } from "./guardPilotFiles.js";
 import { isDirectOpenAiConnection } from "./openAiProtectedRequest.js";
 import { readOpenAiGuardBinding } from "./openAiGuardBinding.js";
 import { createOpenAiGuardNativePilot } from "./openAiGuardNativePilot.js";
-import { QUOTA_GUARD_RISK_VERSION } from "./quotaGuard.js";
+import { guardRiskVersion } from "./quotaGuard.js";
 import { GUARD_ADMISSION_KIND, GUARD_NATIVE_EPOCH, GUARD_NATIVE_LIVE_EPOCH, guardAdmissionHasUnresolved, guardCoverageKey,
-  readGuardCoverageInventory, readGuardProtectedCoverage, validPriorUsage } from "./quotaGuardCoverage.js";
+  keepUsageFloor, readGuardCoverageInventory, readGuardProtectedCoverage, validPriorUsage } from "./quotaGuardCoverage.js";
 
 const DAY = 86_400_000;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -61,7 +61,7 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
     const consent = policy?.acceptance && JSON.parse(policy.acceptance);
     const settings = policy && JSON.parse(policy.settings);
     const acceptedScope = consent?.scope;
-    if (consent?.accepted !== true || consent.externalUnknownAccepted !== true || consent.version !== QUOTA_GUARD_RISK_VERSION ||
+    if (consent?.accepted !== true || consent.externalUnknownAccepted !== true || consent.version !== guardRiskVersion(settings) ||
         !Number.isSafeInteger(consent.acceptedAt) || consent.acceptedAt > at || consent.source !== "local_only" ||
         settings?.source !== "local_only" || settings.zeroAdditionalChargesRequired !== false ||
         acceptedScope?.policyRevision !== policy.revision || acceptedScope.organizationId !== scope.organizationId ||
@@ -139,13 +139,7 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
                 (!sameDay && db.get("SELECT 1 FROM inferenceAttempts WHERE epochId=? AND dispatchAt IS NOT NULL", [prior.epochId]))) {
               throw new Error("admission_receipt_already_issued");
             }
-            if (sameDay && prior.priorUsage) {
-              for (const field of ["externalTokens", "credentialTokens", "previousTokens"]) {
-                if (BigInt(prior.priorUsage[field]) > BigInt(receipt.priorUsage[field])) {
-                  receipt.priorUsage = { ...receipt.priorUsage, [field]: prior.priorUsage[field] };
-                }
-              }
-            }
+            if (sameDay && prior.priorUsage) receipt.priorUsage = keepUsageFloor(prior.priorUsage, receipt.priorUsage);
             db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardAdmissionHistory',?,?)", [prior.evidenceId, existing.value]);
             db.run("UPDATE kv SET value=? WHERE scope='quotaGuardAdmission' AND key=?", [JSON.stringify(receipt), key]);
           } else {

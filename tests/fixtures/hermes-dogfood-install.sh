@@ -131,4 +131,22 @@ docker run --rm -d --name "$container" "${args[@]}" "$image" /fixture/provider.c
 start_gateway
 check_ledger
 test "$(wc -l < "$deployment/runtime/submissions.log")" = 4
+pid=$(docker inspect -f '{{.State.Pid}}' "$container") # the container was replaced for recovery
+"$deployment/manage" automatic openrouter >/dev/null
+printf '%s\n' 'Not approved yet.' /quit | run_chat --auto > "$work/auto-refused.log" 2>&1 && exit 1
+grep -Fq 'Automatic selection is not approved.' "$work/auto-refused.log"
+if "$deployment/manage" automatic openai --approve >/dev/null 2>&1; then
+  echo 'An unprovisioned resource was approved.' >&2
+  exit 1
+fi
+"$deployment/manage" automatic openrouter --approve >/dev/null
+"$deployment/manage" status | tail -1 | jq -e '.automatic.next == "openrouter" and .resources[0].available
+  and .resources[1].available == false' >/dev/null
+printf '%s\n' 'Draft an agenda for the planning meeting.' /quit | run_chat --auto > "$work/auto-one.log" 2>&1
+grep -Fq 'Selected: openrouter/nvidia/nemotron-3.5-lightning:free.' "$work/auto-one.log"
+printf '%s\n' 'Continue with the earlier agenda.' /quit | run_chat --auto > "$work/auto-two.log" 2>&1
+grep -Fq 'continuing with openrouter/' "$work/auto-two.log"
+test "$(stat -c %a "$deployment/conversation-auto.json")" = 600
+test "$(wc -l < "$deployment/runtime/submissions.log")" = 6
+printf '%s\n' 'Verified: automatic selection only after approval, with the conversation kept on its resource.'
 printf '%s\n' 'Verified: locked setup, mandatory cap, periodic discovery, persisted history, local tool, and restart with no replay.'

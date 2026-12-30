@@ -1,6 +1,10 @@
 import { classifyQuotaModel, exactDecimal, formatDecimal, reconcileQuota, selectQuotaAttempts } from "./reconciliation.js";
 
 export const QUOTA_GUARD_RISK_VERSION = "quota-guard-risk-v1";
+/** Accepts a local cap for this gateway only, beside the organization's shared allowance. */
+export const QUOTA_GUARD_SHARED_RISK_VERSION = "quota-guard-risk-v2";
+/** Each kind of policy has its own terms. One acceptance never stands in for the other. */
+export const guardRiskVersion = settings => settings?.sharedAllowance === true ? QUOTA_GUARD_SHARED_RISK_VERSION : QUOTA_GUARD_RISK_VERSION;
 const DAY = 86_400_000;
 const MARGIN_SCALE = 18;
 const MARGIN_DENOMINATOR = 10n ** BigInt(MARGIN_SCALE);
@@ -11,10 +15,30 @@ const isTime = value => Number.isSafeInteger(value) && value >= 0;
 const sameWindow = (left, right) => left?.start === right.start && left?.end === right.end;
 const sameScope = (left, right) => !!left && SCOPE_FIELDS.every(field => left[field] === right[field]);
 
+/** Usable part of a whole-token limit. The withheld part rounds up. */
+export function guardCapAfterMargin(limit, safetyMargin) {
+  const margin = exactDecimal(safetyMargin, MARGIN_SCALE, "guard margin");
+  return limit - (limit * margin + MARGIN_DENOMINATOR - 1n) / MARGIN_DENOMINATOR;
+}
+
+/**
+ * Tokens that count against each limit. `prior` is the usage sealed by a same-day
+ * admission and `live` the latest report, both without the dedicated key in
+ * `externalTokens`, so a submission of this gateway is counted once, from its ledger.
+ */
+export function guardUsage({ sharedAllowance, prior, live, observed, pending }) {
+  const highest = field => max(BigInt(prior?.[field] ?? "0"), BigInt(live?.[field] ?? "0"));
+  const measured = (observed ?? 0n) + highest("previousTokens");
+  // A higher provider total for the dedicated key challenges exclusive coverage and cannot be attributed.
+  if (highest("credentialTokens") > measured) return { reason: "dedicated_usage_unattributed" };
+  const own = measured + pending, total = highest("externalTokens") + own;
+  return sharedAllowance === true ? { local: own, organization: total } : { local: total, organization: null };
+}
+
 function validateConsent(config, context, blockers) {
   const { riskAcceptance } = config;
   if (config.zeroAdditionalChargesRequired !== false) blockers.add("zero_charge_requirement");
-  if (riskAcceptance?.accepted !== true || riskAcceptance.version !== QUOTA_GUARD_RISK_VERSION ||
+  if (riskAcceptance?.accepted !== true || riskAcceptance.version !== guardRiskVersion(config) ||
       !sameScope(riskAcceptance.scope, context.scope) || riskAcceptance.source !== config.source ||
       !isTime(riskAcceptance.acceptedAt) || riskAcceptance.acceptedAt > context.evaluation.evaluatedAt) {
     blockers.add("risk_acceptance_required");
@@ -164,8 +188,7 @@ function calculateQuotaGuard({ config, reconciliation, attemptEstimate } = {}, d
         const localCap = quantity(config.localCap);
         if (localCap <= 0n || localCap > quantity(context.limit)) blockers.add("invalid_local_cap");
         else {
-          const margin = exactDecimal(policy.safetyMargin, MARGIN_SCALE, "guard margin");
-          cap = localCap - (localCap * margin + MARGIN_DENOMINATOR - 1n) / MARGIN_DENOMINATOR;
+          cap = guardCapAfterMargin(localCap, policy.safetyMargin);
           diagnostics.localCap = format(localCap);
         }
       } catch {

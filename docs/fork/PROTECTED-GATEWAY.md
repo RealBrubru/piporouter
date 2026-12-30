@@ -39,11 +39,51 @@ or a remaining provider allowance.
 With this option the gateway also seals the next window in the same process before
 midnight.
 
+## Local cap and shared allowance
+
+A `local_only` Guard policy may set `sharedAllowance: true`. It then has two limits, each
+with the configured margin:
+
+- **Local cap:** measured usage and open reservations of this gateway only.
+- **Nominal allowance:** the same amount, once, plus usage reported for the
+  organization's other keys.
+
+The gateway stores the latest attributable report of the day in its own store and checks
+both limits when planning, reserving and at the dispatch barrier. How the window was
+sealed and restarts make no difference. Counts never decrease within a day. A missing,
+unattributable or older than 30 minutes report refuses with `shared_usage_unavailable`.
+All models of the organization count, which is conservative when they belong to different
+allowance groups.
+
+This policy needs its own acceptance, `quota-guard-risk-v2`. A
+`quota-guard-risk-v1` acceptance never covers it, and the reverse also holds. Existing
+policies keep their rule. `scripts/openai-usage-policy.mjs` shows the terms, requires
+`--approve`, works only with the owner stopped and keeps the replaced policy in the
+store. The Dashboard cannot accept this policy.
+
 ## One listener for several protected stores
 
 `operationalGateway.js` serves one Quota Guard and one Budget Manager store on one
-listener. The canonical model selects the store. There is no planning or fallback
-between them, and each opens, closes and recovers independently.
+listener. The canonical model selects the store. There is no fallback between them, and
+each opens, closes and recovers independently. Responses name the lane in
+`x-piporouter-resource` and `x-piporouter-model`.
+
+### Automatic selection
+
+`piporouter/auto` selects among the lanes the owner approved, in the owner's order. Each
+lane runs its own gates and Smart Router planning on the exact request, without reserving,
+recording or sending. The first that would plan it receives it and applies its normal
+admission. A refusal or failure after that is returned as is.
+
+- The approval names its terms' version, the lanes and their models. Any mismatch turns
+  selection off with `automatic_routing_not_approved`.
+- A request with an assistant or tool message is refused with
+  `automatic_conversation_bound`. The client continues under the selected model's name, so
+  text written by one provider is never moved to another automatically.
+- `POST /v1/routing/select` takes the same body and returns the resource, model and
+  skipped lanes with their reasons. It never sends a request to a provider.
+- Lanes are not compared by price or quality: they have different models, currencies and
+  evidence. The order is the policy.
 
 ## Shutdown, recovery and accounting
 

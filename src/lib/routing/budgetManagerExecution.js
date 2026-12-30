@@ -91,17 +91,19 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     return refuse(status, code);
   }
 
-  async function route(request) {
+  /** Plans one submission without reserving or sending anything. */
+  async function prepare(request) {
     if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions") {
-      return refuse(404, "budget_execution_route_unavailable");
+      return { refusal: refuse(404, "budget_execution_route_unavailable") };
     }
-    if (request.signal.aborted) return refuse(499, "budget_execution_cancelled");
+    if (request.signal.aborted) return { refusal: refuse(499, "budget_execution_cancelled") };
+    const decline = (status, code) => ({ planning: [status, code] });
     const preferences = readSmartRouterPreferences(db);
     const { strategy, priorityOrder, allowMonetarySpend, zeroAdditionalChargesRequired, allowColdStart } = preferences;
     const result = await adapter.read(request.clone(), { strategy, priorityOrder, allowMonetarySpend,
       zeroAdditionalChargesRequired, allowColdStart, ...(resumeAfterIdle ? { allowStaleResume: true } : {}),
       allowedModes: preferences.allowedModes.includes("budget_manager") ? ["budget_manager"] : [] }, expectedKeyId);
-    if (!result.snapshot) return refusePlanning(["daily_submission_limit_reached", "gemini_verification_rate_limited",
+    if (!result.snapshot) return decline(["daily_submission_limit_reached", "gemini_verification_rate_limited",
       "gemini_quota_exhausted"].includes(result.reason) ? 429 : 403, result.reason);
     const candidates = result.snapshot.candidates.filter(candidate => ids.has(candidate.connectionId) && candidate.mode === "budget_manager");
     const plan = planSmartRoute({ ...result.snapshot, candidates });
@@ -113,14 +115,28 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
           "openrouter_rate_limited", "openrouter_evidence_missing", "openrouter_evidence_expired", "openrouter_evidence_refresh_failed",
           "openrouter_tariff_changed", "openrouter_tariff_unverified", "openrouter_route_not_approved", "openrouter_parameters_unsupported",
           "daily_submission_limit_reached"].find(allBlockedBy);
-        if (reason) return refusePlanning(reason === "openrouter_rate_limited" || reason === "daily_submission_limit_reached" ? 429 : 403, reason);
+        if (reason) return decline(reason === "openrouter_rate_limited" || reason === "daily_submission_limit_reached" ? 429 : 403, reason);
       }
       const issue = submissionRefusal && result.diagnostics?.find(diagnostic => diagnostic.connectionId === connectionIds[0])?.issue;
-      return refusePlanning(403, CAPACITY_REASONS.has(issue) ? issue : plan.state);
+      return decline(403, CAPACITY_REASONS.has(issue) ? issue : plan.state);
     }
     const id = plan.order[0];
     const selection = result.budgetSelections.get(id);
-    if (!selection || result.snapshot.request.model !== (providerAdapter?.id ?? "openai") + "/" + model) return refuse(403, "budget_manager_selection_required");
+    if (!selection || result.snapshot.request.model !== (providerAdapter?.id ?? "openai") + "/" + model) return { refusal: refuse(403, "budget_manager_selection_required") };
+    return { id, selection, preferences };
+  }
+
+  /** Whether a submission would be planned now. It leaves no history and admission checks everything again. */
+  async function inspect(request) {
+    if (closing) return refuse(503, "budget_execution_closed");
+    const { refusal, planning } = await prepare(request);
+    return refusal ?? (planning ? refuse(...planning) : new Response(null, { status: 204 }));
+  }
+
+  async function route(request) {
+    const { refusal, planning, id, selection, preferences } = await prepare(request);
+    if (refusal) return refusal;
+    if (planning) return refusePlanning(...planning);
     return engine.handle(id, request, body => {
       try {
         // A code explains the refusal. Only true lets the submission proceed.
@@ -155,5 +171,5 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     return closing;
   }
 
-  return { handle, close };
+  return { handle, inspect, close };
 }

@@ -61,6 +61,33 @@ export function validPriorUsage(prior, window, sealedAt) {
     sealedAt < window.end && sealedAt - prior.observedAt <= PRIOR_USAGE_MAX_AGE;
 }
 
+/** Reported usage of one day never decreases, even if a later report omits part of it. */
+export function keepUsageFloor(previous, next) {
+  const floor = { ...next };
+  for (const field of ["externalTokens", "credentialTokens", "previousTokens"]) {
+    if (previous && BigInt(previous[field]) > BigInt(floor[field])) floor[field] = previous[field];
+  }
+  return floor;
+}
+
+const SHARED_USAGE = "quotaGuardSharedUsage";
+const sharedUsageKey = (organizationId, start) => JSON.stringify([organizationId, start]);
+
+/** The latest reported usage of the whole organization today, or null when absent or older than 30 minutes. */
+export function readSharedUsage(db, organizationId, window, at) {
+  const saved = parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?", [SHARED_USAGE, sharedUsageKey(organizationId, window.start)])?.value);
+  return validPriorUsage(saved, window, at) ? saved : null;
+}
+
+/** Written only by the store's owner, from the Collector's report. */
+export function recordSharedUsage(db, organizationId, start, usage) {
+  const key = sharedUsageKey(organizationId, start);
+  const previous = parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?", [SHARED_USAGE, key])?.value);
+  if (previous && previous.observedAt >= usage.observedAt) return;
+  db.run("INSERT INTO kv(scope,key,value) VALUES (?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value",
+    [SHARED_USAGE, key, JSON.stringify(keepUsageFloor(previous, usage))]);
+}
+
 export const guardCoverageKey = ({ organizationId, groupId, unit }, start) =>
   JSON.stringify([organizationId, groupId, unit, start]);
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Used by install and update: files of the two OpenAI lanes inside a Hermes instance. Existing settings are kept.
+# Used by install and update: files of the two OpenAI lanes and the automatic profile inside a Hermes instance. Existing settings are kept.
 set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
@@ -7,10 +7,11 @@ daily=$here/../openai-daily
 root=$1 port=$2
 install -m 600 "$daily/inventory.py" "$daily/relay.py" "$daily/provision_credits.py" "$daily/summary.py" "$root/"
 install -m 600 "$daily/provision.py" "$root/provision-openai.py"
-for lane in openai openai-credits; do
+for lane in openai openai-credits auto; do
   profile=$root/home/profiles/piporouter-$lane
   mkdir -p "$profile/home"
-  sed "s|@PORT@|$port|; s|default: openai/|default: $lane/|" "$daily/templates/profile.yaml" > "$profile/config.yaml"
+  # The launcher names the model of each request. This default is never a real resource in the automatic profile.
+  sed "s|@PORT@|$port|; $([[ $lane == auto ]] && echo 's|default: .*|default: piporouter/auto|' || echo "s|default: openai/|default: $lane/|")" "$daily/templates/profile.yaml" > "$profile/config.yaml"
   printf 'HERMES_MODEL_API_KEY=%s\n' "$(cat "$root/runtime/client.key")" > "$profile/.env"
   echo "This profile opted out of bundled-skill seeding." > "$profile/.no-bundled-skills"
 done

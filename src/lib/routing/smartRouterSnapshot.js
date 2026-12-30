@@ -168,8 +168,9 @@ function readGuard(db, controller, row, model, body, at) {
   const repository = createQuotaEnforcementRepository(db, { now: () => at, mode: "quota_guard", coverageOwnerId: owner.ownerId });
   const view = repository.inspectGuardSubmission({ connectionId: row.id, model, binding, estimate: estimate.estimate, epochId: owner.epochId });
   const issue = view.reason;
-  return { evidence: { ...evidence, status: issue === "quota_exhausted" ? "exhausted" : issue ? "unknown" : "fits",
-    riskAcceptance: !issue || issue === "quota_exhausted" ? "valid" : "unknown",
+  const exhausted = issue === "quota_exhausted" || issue === "shared_allowance_exhausted";
+  return { evidence: { ...evidence, status: exhausted ? "exhausted" : issue ? "unknown" : "fits",
+    riskAcceptance: !issue || exhausted ? "valid" : "unknown",
     validUntil: issue ? window + DAY : Math.min(view.validUntil, identity.validUntil ?? Infinity) },
     issue, epochId: owner.epochId };
 }
