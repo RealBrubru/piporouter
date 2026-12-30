@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { writeReservation } from "../db/repos/reservationTransaction.js";
+import { firstCarriedDay, retainedSql } from "../quota/retainedExposure.js";
 
 // API credits of one OpenAI organization, spent through the Budget Manager.
 // The balance, expiry and renewal are never inferred. The owner either copies them from the
@@ -82,7 +83,8 @@ export function saveCreditAuthorization(db, { connectionId, scopeId, authorizati
         !currentTerms(db, scopeId, identity, authorization)) {
       throw new Error("invalid_credit_authorization");
     }
-    if (db.get("SELECT 1 FROM budgetCommitments WHERE scopeId=? AND state IN ('reserved','dispatch_possible') LIMIT 1", [scopeId])) {
+    if (db.get(`SELECT 1 FROM budgetCommitments WHERE scopeId=? AND state IN ('reserved','dispatch_possible')
+      AND NOT (state='dispatch_possible' AND ${retainedSql("budgetCommitments.attemptId")}) LIMIT 1`, [scopeId])) {
       throw new Error("unresolved_submission");
     }
     const previous = read(db, AUTHORIZATIONS, connectionId);
@@ -131,10 +133,15 @@ function currentTerms(db, scopeId, identity, authorization) {
     [tariff.rates.output, tariff.rates.reasoning].every(rate => rate === rates.output);
 }
 
-/** Exposure for the full grant or local budget, including reservations before the barrier. */
+/**
+ * Exposure for the full grant or local budget, including reservations before the barrier. An approved
+ * exposure from the day before it started can still be charged to it.
+ */
 export function creditExposure(db, scopeId, authorization) {
   return db.all(`SELECT state,reserved,measured FROM budgetCommitments
-    WHERE scopeId=? AND createdAt>=? AND state NOT IN ('released','provider_rejected')`, [scopeId, countedFrom(authorization)])
+    WHERE scopeId=? AND state NOT IN ('released','provider_rejected')
+      AND (createdAt>=? OR (state='dispatch_possible' AND day>=? AND ${retainedSql("budgetCommitments.attemptId")}))`,
+  [scopeId, countedFrom(authorization), firstCarriedDay(countedFrom(authorization))])
     .reduce((total, row) => total + BigInt(row.state === "measured" ? row.measured : row.reserved), 0n);
 }
 

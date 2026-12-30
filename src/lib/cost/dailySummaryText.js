@@ -20,7 +20,7 @@ export function formatDailySummary(summary) {
     for (const row of ledger.rows) {
       const owner = row.attribution === "unknown" ? " · organization not attributed" : row.organization ? " · " + row.organization : "";
       lines.push(`${title}${owner} · ${row.model ?? "unknown model"}`,
-        `    submissions ${row.submissions}, settled ${row.settled}, unresolved ${row.pending.submissions}, released or rejected ${row.releasedOrRejected}`);
+        `    submissions ${row.submissions}, settled ${row.settled}, unresolved ${row.pending.submissions}${row.pending.retained ? ` (${row.pending.retained} approved as retained exposure)` : ""}, released or rejected ${row.releasedOrRejected}`);
       if (row.measured.submissions) {
         lines.push(`    measured tokens: ${sides(row.measured)}${row.measured.submissions > row.settled ? ", including submissions not settled" : ""}`);
       }
@@ -33,6 +33,7 @@ export function formatDailySummary(summary) {
         lines.push(`    still reserved, not usage: ${ledger.control === "quota_guard" ? known(row.pending.estimatedTokens, row.pending.estimatedTokensUnknown) + " estimated tokens" : partial(row.pending.reservedUsd, row.pending.reservedUsdUnknown)}`);
       }
     }
+    if (ledger.retainedBefore) lines.push(`    approved as retained exposure on earlier days, result unknown: ${ledger.retainedBefore}`);
     if (ledger.pendingBefore) lines.push(`    unresolved from earlier days: ${ledger.pendingBefore}`);
   }
   lines.push("", "REPORTED BY THE PROVIDER");

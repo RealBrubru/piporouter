@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readOpenAiBudgetIssuance } from "./openAiGuardBinding.js";
+import { reviewedSql } from "./retainedExposure.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const GUARD_NATIVE_EPOCH = "quota-guard-native-v1";
@@ -171,11 +172,13 @@ export function readGuardProtectedCoverage(db, { scope, window, at, epochId, own
 
 export function guardAdmissionHasUnresolved(db, { scope, window, at, epochId, sameDay = false }) {
   // Previous uncertain submissions survive renewal. A historical event can
-  // exclude an attempt only when its terminal and usage evidence support this.
+  // exclude an attempt only when its terminal and usage evidence support this,
+  // or when the owner approved keeping its reservation as exposure.
   return Boolean(db.get(`SELECT 1 FROM inferenceAttempts a
     LEFT JOIN quotaEnforcementDecisions d ON d.attemptId=a.id
     WHERE a.dispatchAt IS NOT NULL AND (a.organizationId=? OR a.connectionId IN
       (SELECT connectionId FROM quotaConnectionBindings WHERE organizationId=?))
+    AND NOT (d.mode IS 'quota_guard' AND ${reviewedSql("a.id")})
     AND (
       (a.dispatchAt < ? AND (a.outcome IS NOT 'completed' OR NOT EXISTS (
         SELECT 1 FROM inferenceAttemptEvents e WHERE e.attemptId=a.id AND e.kind='finish' AND e.occurredAt < ?

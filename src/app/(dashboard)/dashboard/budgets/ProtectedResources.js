@@ -9,7 +9,7 @@ import Card from "@/shared/components/Card";
 import Input from "@/shared/components/Input";
 import Modal from "@/shared/components/Modal";
 import ChangeDialog from "./ChangeDialog";
-import { cannotReopen, errorText, names, nanoToUsd, reasonText, setup, usdToNano } from "./resourceText";
+import { cannotReopen, errorText, names, nanoToUsd, outcomes, reasonText, setup, usdToNano } from "./resourceText";
 
 const Command = ({ children }) => <code data-i18n-skip="" className="mt-1 block overflow-x-auto rounded-lg bg-surface-3 px-3 py-2 text-xs">{children}</code>;
 
@@ -95,7 +95,7 @@ function LimitsForm({ item, onReview, onClose }) {
   </Modal>;
 }
 
-function Resource({ item, locale, at, storesDeclared, onEdit, onReopen }) {
+function Resource({ item, locale, at, storesDeclared, onEdit, onReopen, onResolve }) {
   const number = value => new Intl.NumberFormat(locale).format(BigInt(value));
   const usd = value => formatUsd(value, locale) ?? t("Unknown"), nano = value => formatUsd(value, locale, { nano: true }) ?? t("Unknown");
   const date = value => new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "short", timeZone: "UTC" }).format(value) + " UTC";
@@ -104,6 +104,7 @@ function Resource({ item, locale, at, storesDeclared, onEdit, onReopen }) {
   const margin = item.allowance && new Intl.NumberFormat(locale, { style: "percent" }).format(item.allowance.safetyMargin);
   const separate = item.policy?.usage === "separate";
   const facts = [["Renews", date(item.renewsAt)], ["Pending submissions", item.pending == null ? t("Unknown") : String(item.pending)]];
+  if (item.retained) facts.push(["Kept as estimated exposure", String(item.retained)]);
   if (item.resource === "openrouter") facts.push(["Price evidence", item.evidenceValidUntil != null && item.evidenceValidUntil <= at ? t("Expired") : age(item.evidenceValidUntil)],
     ["Output tokens in each answer", item.limits ? number(item.limits.maxCompletionTokens) : t("Unknown")]);
   if (item.resource === "openai") facts.push(["Usage report", item.usageReportedAt == null ? t(separate ? "Unknown" : "Not used in this window") : age(item.usageReportedAt)],
@@ -146,6 +147,7 @@ function Resource({ item, locale, at, storesDeclared, onEdit, onReopen }) {
         <dt className="text-xs text-text-muted">{t(label)}</dt><dd className="break-words font-medium tabular-nums">{value}</dd></div>)}</dl>
       <div className="mt-auto flex flex-wrap gap-2">
         {(item.policy || item.limits) && <Button size="sm" variant="secondary" onClick={onEdit}>{t("Change limits")}</Button>}
+        {item.pending > 0 && item.resource !== "openrouter" && <Button size="sm" onClick={onResolve}>{t("Review unknown result")}</Button>}
         {item.reason && !cannotReopen.has(item.reason.code) && <Button size="sm" variant="secondary" onClick={onReopen}>{t("Try again")}</Button>}
       </div>
     </>}
@@ -194,13 +196,21 @@ export default function ProtectedResources({ state: { data, error }, locale, onC
   const [editing, setEditing] = useState(null);
   const [review, setReview] = useState(null);
   const number = value => new Intl.NumberFormat(locale).format(BigInt(value)), nano = value => formatUsd(value, locale, { nano: true });
+  const retained = ({ current, proposed: { unit, retained: total, after } }) => {
+    const amount = value => unit === "tokens" ? `${number(value)} tokens` : nano(value);
+    const date = value => new Intl.DateTimeFormat(locale, { dateStyle: "short", timeStyle: "short", timeZone: "UTC" }).format(value) + " UTC";
+    return [...current.submissions.map(item => [`${date(item.dispatchAt)} · ${t(outcomes[item.outcome])}${item.httpStatus === null ? "" : ` (HTTP ${item.httpStatus})`}`,
+      t("Blocks the resource"), `${t("Reserved")}: ${amount(item.reserved)}`]),
+    ["Kept as estimated exposure", amount("0"), amount(total)],
+    ["Resource", t("Blocked"), after.reason ? `${t("Blocked")}. ${t(reasonText(after.reason, review.resource)[0])}${after.until ? ` ${date(after.until)}` : ""}` : t("Can open by the current limits")]];
+  };
   const rows = ({ current, proposed }) => review.type === "openai_policy" ? [
     ["Local daily cap, in tokens", number(current.localCap), number(proposed.localCap)], ["Usable after the margin", number(current.usableCap), number(proposed.usableCap)],
     ["Usage by other keys of the organization", ...[current, proposed].map(item => t(item.usage === "separate" ? "Counts against the shared allowance" : "Counts against the local cap"))],
   ] : review.type === "openrouter_limits" ? [["Submissions a day", String(current.dailySubmissionLimit ?? "–"), String(proposed.dailySubmissionLimit)],
     ["Output tokens in each answer", String(current.maxCompletionTokens), String(proposed.maxCompletionTokens)],
     ["Daily budget (USD)", nano(current.dailyNanoUsd), nano(proposed.dailyNanoUsd)], ["Monthly budget (USD)", nano(current.monthlyNanoUsd), nano(proposed.monthlyNanoUsd)],
-  ] : review.type === "automatic" ? [["Order", ...[current, proposed].map(item => item.order.map(name => t(names[name] ?? name)).join(", ") || t("Off"))]] : [];
+  ] : review.type === "retain_unresolved" ? retained({ current, proposed }) : review.type === "automatic" ? [["Order", ...[current, proposed].map(item => item.order.map(name => t(names[name] ?? name)).join(", ") || t("Off"))]] : [];
   if (!data) return <Card title={t("Protected resources")} icon="hub">
     {!error ? <p role="status">{t("Loading…")}</p> : error === "control_not_configured"
       ? <p>{t("This Dashboard is read-only. Connect it to the gateway's private socket to see every resource and approve changes here.")}</p>
@@ -209,10 +219,11 @@ export default function ProtectedResources({ state: { data, error }, locale, onC
   </Card>;
   return <>
     <div className={"grid min-w-0 gap-5 " + (data.resources.length > 1 ? "lg:grid-cols-2" : "")}>{data.resources.map(item => <Resource key={item.resource} item={item} locale={locale} at={data.at}
-      storesDeclared={data.conventionalStoresDeclared} onEdit={() => setEditing(item)} onReopen={() => setReview({ type: "reopen", resource: item.resource })} />)}</div>
+      storesDeclared={data.conventionalStoresDeclared} onEdit={() => setEditing(item)} onReopen={() => setReview({ type: "reopen", resource: item.resource })}
+      onResolve={() => setReview({ type: "retain_unresolved", resource: item.resource })} />)}</div>
     <AutomaticOrder key={JSON.stringify([data.automatic.state, data.automatic.configured])} data={data} onReview={setReview} />
     {editing && <LimitsForm item={editing} onClose={() => setEditing(null)} onReview={change => { setEditing(null); setReview(change); }} />}
-    {review && <ChangeDialog title={review.type === "reopen" ? "Try again" : "Review change"} change={review} rows={rows} onClose={() => { setReview(null); onChanged(); }}
+    {review && <ChangeDialog title={review.type === "reopen" ? "Try again" : review.type === "retain_unresolved" ? "Review unknown result" : "Review change"} change={review} rows={rows} onClose={() => { setReview(null); onChanged(); }}
       onApplied={() => { setReview(null); onChanged(); }} />}
   </>;
 }

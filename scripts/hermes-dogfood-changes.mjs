@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { automaticResourceRevision } from "./hermes-dogfood-automatic-policy.mjs";
-import { OPENROUTER_ROUTE, readSettings } from "./hermes-dogfood-status.mjs";
+import { creditFiles, openAiFiles, OPENROUTER_ROUTE, readSettings } from "./hermes-dogfood-status.mjs";
 
 const STORES = { openrouter: "protected", openai: "openai", "openai-credits": "openai-credits" };
 const refuse = code => { throw new Error(code); };
@@ -34,7 +34,7 @@ async function reading(state, resource, read) {
   const db = new DatabaseSync(join(state, STORES[resource], "db/data.sqlite"), { readOnly: true });
   try {
     db.exec("BEGIN");
-    return await read({ get: (sql, values = []) => db.prepare(sql).get(...values), all: (sql, values = []) => db.prepare(sql).all(...values) });
+    return await read({ get: (sql, values = []) => db.prepare(sql).get(...values), all: (sql, values = []) => db.prepare(sql).all(...values) }, db);
   } finally { db.close(); }
 }
 /** Claims the store as its only owner. A running gateway or an unrecovered exit refuses it. */
@@ -206,7 +206,50 @@ const reopen = {
   async apply() {},
 };
 
-const CHANGES = { automatic, openai_policy: openAiPolicy, openrouter_limits: openRouterLimits, reopen };
+/**
+ * Keeps the reservation of submissions without a conclusive result as estimated exposure, so they stop
+ * blocking the resource. Nothing is settled, released or sent again, and every limit still applies.
+ */
+const retainUnresolved = {
+  resource: input => input.resource,
+  async describe(state, input) {
+    only(input, ["resource"]);
+    const { resource } = input;
+    if (!["openai", "openai-credits"].includes(resource)) refuse("invalid_change");
+    const { readUnresolvedSubmissions, retainedRecords } = await import("../src/lib/quota/retainedExposure.js");
+    const { previewRetained } = await import("./hermes-dogfood-openai.mjs");
+    return reading(state, resource, async (db, raw) => {
+      const found = readUnresolvedSubmissions(db);
+      // One submission that cannot be bounded keeps the whole resource blocked.
+      const refusal = found.find(item => item.refusal)?.refusal;
+      if (refusal) refuse(refusal);
+      const settings = readSettings(state), files = resource === "openai"
+        ? { ...openAiFiles(state), settings: settings.openai } : { ...creditFiles(state), settings: settings.openaiCredits };
+      const submissions = found.map(({ dispatchAt, outcome, httpStatus, unit, reserved }) => ({ dispatchAt, outcome, httpStatus, unit, reserved }));
+      return { unchanged: !found.length, current: { submissions },
+        proposed: { resource, unit: resource === "openai" ? "tokens" : "nano_usd", retained: String(found.reduce((sum, item) => sum + BigInt(item.reserved), 0n)),
+          after: found.length ? await previewRetained(raw, resource, retainedRecords(found, Date.now()), files) : null },
+        terms: ["retain_exposure", resource === "openai" ? "retain_openai" : "retain_credits",
+          // No tier in the answer is not a contradiction, but the price is then an assumption.
+          ...(resource === "openai-credits" && found.some(item => item.serviceTier === null) ? ["retain_tier_unknown"] : []), "retain_not_resent"],
+        basis: digest([resource, found]) };
+    });
+  },
+  apply(state, { resource }, plan, fresh) {
+    return owning(state, resource, async db => {
+      const { insertRetained, readUnresolvedSubmissions, retainedRecords } = await import("../src/lib/quota/retainedExposure.js");
+      const { writeReservation } = await import("../src/lib/db/repos/reservationTransaction.js");
+      writeReservation(db, () => {
+        fresh();
+        const found = readUnresolvedSubmissions(db);
+        if (digest([resource, found]) !== plan.basis || found.some(item => item.refusal)) refuse("state_changed");
+        for (const { key, value } of retainedRecords(found, Date.now())) db.run(insertRetained, [key, value]);
+      });
+    });
+  },
+};
+
+const CHANGES = { automatic, openai_policy: openAiPolicy, openrouter_limits: openRouterLimits, reopen, retain_unresolved: retainUnresolved };
 const changeOf = input => input && typeof input === "object" && !Array.isArray(input) && typeof input.type === "string" &&
   Object.hasOwn(CHANGES, input.type) ? CHANGES[input.type] : refuse("invalid_change");
 

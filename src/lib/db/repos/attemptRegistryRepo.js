@@ -264,7 +264,7 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
   }
 
   function acknowledge(input) {
-    fields(input, [...EVENT_FIELDS, "source", "providerAccepted", "httpStatus", "returnedModel", "evidenceId", "providerReceipt", "transportReceipt"]);
+    fields(input, [...EVENT_FIELDS, "source", "providerAccepted", "httpStatus", "returnedModel", "evidenceId", "providerReceipt", "transportReceipt", "serviceTier"]);
     const { source, providerAccepted } = input;
     requireValue(["transport", "provider"].includes(source) && ["unknown", "confirmed"].includes(providerAccepted));
     const evidenceId = input.evidenceId == null ? null : opaqueId(input.evidenceId);
@@ -294,7 +294,9 @@ export function createAttemptRegistryRepository(db, { now = Date.now, verifyInac
       };
     }
     return change(input, "acknowledge", { source, providerAccepted, httpStatus, returnedModel: modelId(input.returnedModel),
-      evidenceId, ...(providerReceipt ? { providerReceipt } : {}), ...(transportReceipt ? { transportReceipt } : {}) });
+      evidenceId, ...(providerReceipt ? { providerReceipt } : {}), ...(transportReceipt ? { transportReceipt } : {}),
+      // Absent in attempts from before it was recorded. Null when the provider did not report it.
+      ...(input.serviceTier !== undefined ? { serviceTier: textId(input.serviceTier, LABEL, true) } : {}) });
   }
 
   function normalizeProviderReceipt(attemptId, receipt) {

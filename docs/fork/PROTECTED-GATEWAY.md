@@ -23,8 +23,8 @@ be sealed after midnight when all of these hold:
   most 30 minutes earlier. Usage that is missing, incomplete, older or from another
   organization is never read as zero: admission waits for the next window.
 - The previous epoch in this ledger, if any, closed cleanly, with every submission of
-  the day measured. After a crash, admission waits for the next UTC day.
-- No submission in the scope is unresolved.
+  the day measured or approved as [retained exposure](#retained-exposure). After a crash, admission waits for the next UTC day.
+- No submission in the scope is unresolved without that approval.
 
 The receipt records the observed split by project and API key. Capacity uses other
 credentials' reported usage, the dedicated key's locally measured total and open
@@ -131,7 +131,7 @@ The Hermes gateway also listens on `runtime/control/admin.sock` (directory 0700,
 | `POST /summary` | Builds and saves the daily summary of one UTC day |
 
 The changes are the automatic order, the OpenAI cap and usage rule, the OpenRouter
-limits, and opening one lane again. They use the same code and acceptances as `./manage`.
+limits, [retained exposure](#retained-exposure), and opening one lane again. They use the same code and acceptances as `./manage`.
 A confirmation is bound to the running process, the change and the reviewed state. It
 expires after five minutes and can be used once. For reopening, the gateway also checks
 that the lane still has the reviewed failure state. The lane refuses new requests and
@@ -160,6 +160,46 @@ node scripts/protected-gateway-recovery.mjs "$protected_dir" --confirmed-owner-s
 The utility claims the existing lock, records owner-exit evidence through Attempt Registry and releases only certified reservations proven not sent. Possible sends remain uncertain and retain exposure. Guard admission and Budget capacity continue applying their existing rules. Provider errors, ambiguous usage, lost responses and revoked consent do not qualify for conventional fallback. Within Unified Resource Routing the existing explicit pre-barrier transition is the only cross-mode fallback. Revocation is recorded with the checked policy or binding and is revalidated at the barrier.
 
 The protected response uses the existing native single-send transport. It has its own coverage and ledger diagnostics, with no merge into conventional Usage & Analytics. Cost measured at a tariff remains separate from reported provider billing.
+
+## Retained exposure
+
+In the two OpenAI lanes, a submission that crossed the dispatch barrier without attributable
+complete usage stays `dispatch_possible` and blocks its scope. The owner can approve keeping its
+reservation as estimated exposure:
+
+| Evidence | Treatment |
+| --- | --- |
+| Certified as not sent | Released by the existing settlement or offline recovery. No approval |
+| HTTP error from the provider | Shown with its status. It does not prove that nothing was charged, so the reservation stays |
+| No answer, or an answer without complete usage | Possible dispatch. The reservation stays |
+
+- **Record.** The approval is one immutable `kv` row (`retainedExposure`) per attempt and
+  version, with the scope, period, evidence and amount. The attempt, its events, the commitment
+  and its state do not change.
+- **Bound.** It is refused unless the attempt is closed, the reservation is known, the returned
+  model matches, partial counts fit the estimate, and the recorded times fit the UTC day that
+  reserved it. One refusal keeps the lane blocked.
+- **Price terms.** The service tier of the answer is recorded with the answer, even when usage is
+  missing. In the credits lane, any known tier other than `default` is contradictory evidence and
+  is refused. An unknown tier is missing evidence: the answer did not report it, there was no
+  answer, or the attempt is older than this record. The owner can accept it, and the preview says
+  that the reservation assumes the standard tier. An answer with every count that still did not
+  settle is refused.
+- **Limits.** The reservation keeps counting under the local cap, the shared allowance, the day,
+  the month and the credit approval.
+- **Periods.** The local timeout does not stop the provider, so usage can be attributed to the day
+  after the dispatch. The reservation counts in its own UTC day and in the next one, and in both
+  months when a month ends between them. A credit approval that starts in the day after also counts
+  it. This is a conservative double count, not a second reservation: the row keeps its original
+  day. A late report about the original day needs no other window. If OpenAI reports more usage for the
+  dedicated key than measured usage plus retained exposure, the lane stays closed.
+- **Later evidence.** Any new event of the attempt changes its version and ends the approval, so
+  the lane blocks again. Complete attributable usage replaces the reservation, and is counted once.
+- **Availability.** A reviewed failure no longer counts as the latest answer of the connection.
+  The approval permits a new submission, never a repeat of the earlier one.
+
+The preview applies the same rules to a temporary copy of the keys table on a read-only
+connection. The change runs after the lane drains and without another owner of its store.
 
 ## Homologation scope
 

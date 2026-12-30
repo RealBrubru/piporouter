@@ -7,6 +7,7 @@ import { isDirectOpenAiConnection } from "./openAiProtectedRequest.js";
 import { readOpenAiGuardBinding } from "./openAiGuardBinding.js";
 import { createOpenAiGuardNativePilot } from "./openAiGuardNativePilot.js";
 import { guardRiskVersion } from "./quotaGuard.js";
+import { retainedSql } from "./retainedExposure.js";
 import { GUARD_ADMISSION_KIND, GUARD_NATIVE_EPOCH, GUARD_NATIVE_LIVE_EPOCH, guardAdmissionHasUnresolved, guardCoverageKey,
   keepUsageFloor, readGuardCoverageInventory, readGuardProtectedCoverage, validPriorUsage } from "./quotaGuardCoverage.js";
 
@@ -80,7 +81,8 @@ export function createGuardAdmissionController({ db, connectionId, connectionIds
     }
     if (guardAdmissionHasUnresolved(db, { scope, window, at, epochId, sameDay }) ||
         db.get(`SELECT 1 FROM quotaEnforcementDecisions WHERE organizationId=?
-          AND state NOT IN ('released','denied','measured') LIMIT 1`, [scope.organizationId])) {
+          AND state NOT IN ('released','denied','measured')
+          AND NOT (state='dispatch_possible' AND ${retainedSql("quotaEnforcementDecisions.attemptId")}) LIMIT 1`, [scope.organizationId])) {
       throw new Error("admission_previous_commitments_unresolved");
     }
     return { id: connectionId, scope };

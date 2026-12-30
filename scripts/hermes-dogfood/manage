@@ -129,6 +129,14 @@ case ${1:-status} in
     if [[ -e $marker ]]; then mv "$marker" "$backup/replaced-owner"; fi
     docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/protected-gateway-recovery.mjs "/state/$store" --confirmed-owner-stopped
     ;;
+  resolve)
+    # Keeps the reservation of a submission with an unknown result as estimated exposure. Without --approve it only shows it.
+    [[ ${2:-} == openai || ${2:-} == openai-credits ]] && [[ $# == 2 || ( $# == 3 && $3 == --approve ) ]] || exit 2
+    exec 9>"$root/owner.lock"
+    # A running gateway owns the ledgers, so it applies the change itself and pauses only that resource.
+    if flock -n 9; then assert_stopped; mode=stopped; else mode=running; fi
+    docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/hermes-dogfood-resolve.mjs "$2" "$mode" "${@:3}"
+    ;;
   openai-usage)
     # How usage by other keys of the organization counts. Without --approve it only shows the terms.
     [[ ${2:-} == separate || ${2:-} == combined ]] && [[ $# == 2 || ( $# == 3 && $3 == --approve ) ]] || exit 2
@@ -202,7 +210,7 @@ PY_USD
     ' "$2"
     ;;
   *)
-    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|provision|provision-openai|provision-openai-credits [DAILY_USD MONTHLY_USD YYYY-MM-DD]|renew-openai-credits [YYYY-MM-DD]|recover [openai|openai-credits]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|agent {on|off} [--approve]|hermes {on|off} [HERMES_HOME]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
+    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|provision|provision-openai|provision-openai-credits [DAILY_USD MONTHLY_USD YYYY-MM-DD]|renew-openai-credits [YYYY-MM-DD]|recover [openai|openai-credits]|resolve {openai|openai-credits} [--approve]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|agent {on|off} [--approve]|hermes {on|off} [HERMES_HOME]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
     exit 2
     ;;
 esac

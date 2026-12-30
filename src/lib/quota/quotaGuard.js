@@ -26,11 +26,12 @@ export function guardCapAfterMargin(limit, safetyMargin) {
  * admission and `live` the latest report, both without the dedicated key in
  * `externalTokens`, so a submission of this gateway is counted once, from its ledger.
  */
-export function guardUsage({ sharedAllowance, prior, live, observed, pending }) {
+export function guardUsage({ sharedAllowance, prior, live, observed, pending, retained = 0n }) {
   const highest = field => max(BigInt(prior?.[field] ?? "0"), BigInt(live?.[field] ?? "0"));
   const measured = observed ?? 0n, previous = highest("previousTokens");
   // A higher provider total for the dedicated key challenges exclusive coverage and cannot be attributed.
-  if (highest("credentialTokens") > measured + previous) return { reason: "dedicated_usage_unattributed" };
+  // Approved exposure without a result can explain it up to its reservation, which `pending` already counts.
+  if (highest("credentialTokens") > measured + previous + retained) return { reason: "dedicated_usage_unattributed" };
   const local = measured + pending, total = highest("externalTokens") + previous + local;
   return sharedAllowance === true ? { local, organization: total } : { local: total, organization: null };
 }

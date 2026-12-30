@@ -93,7 +93,7 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | Unified gateway v1 — OpenAI and OpenRouter | Serve both protected providers from the Hermes instance's single port, key and client, with separate ledgers and explicit choice of provider | Implemented and verified in loopback with Hermes and simulated providers. Includes admission inside the current UTC day. Homologated by the owner on 2026-12-29 with one real request per provider. The OpenAI incentive tier is confirmed. The [reported charge](#current-functional-priorities) is still unknown. [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway). |
 | Second OpenAI organization — API credits | Spend another organization's API credits from the same gateway, with an independent store, budget and approval per credit grant | Issue #35. Implemented and verified in loopback; no real inference and not provisioned. Balance, expiry and renewal are owner declarations; provider balance and charge stay unknown. [Runbook](HERMES-DOGFOODING.md#api-credits-of-a-second-openai-organization) · [Contract](BUDGET-MANAGER-EXECUTION.md#api-credits-of-one-organization). |
 | Operational Smart Router — unified gateway | Choose among approved text resources by the owner's order, and count the organization's shared allowance apart from the local cap | Issue #37, merged in PR #42. Homologated in operation by the owner on 2026-12-30 with one real automatic selection, answered by OpenRouter. An automatic selection answered by OpenAI is not homologated yet. [Runbook](HERMES-DOGFOODING.md#let-the-gateway-choose) · [Contract](PROTECTED-GATEWAY.md#automatic-selection). |
-| Protected resources on the Dashboard | See every protected resource, approve limits and the automatic order, and update the daily summary in Budgets | Issue #38, merged in PR #43. Homologated in operation by the owner on 2026-12-30, in the existing gateway and Dashboard. Setup, recovery and unknown outcomes still need the server. [Runbook](HERMES-DOGFOODING.md#dashboard) · [Contract](PROTECTED-GATEWAY.md#control-socket). |
+| Protected resources on the Dashboard | See every protected resource, approve limits and the automatic order, and update the daily summary in Budgets | Issue #38, merged in PR #43. Homologated in operation by the owner on 2026-12-30, in the existing gateway and Dashboard. Setup and recovery after an abrupt exit still need the server. [Runbook](HERMES-DOGFOODING.md#dashboard) · [Contract](PROTECTED-GATEWAY.md#control-socket). |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
 | Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
 | 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
@@ -164,22 +164,28 @@ provisioned. The OpenRouter Hermes instance is the target.
    a valid report. The status and the selection now count the same checked report as a
    submission.
    [Contract](PROTECTED-GATEWAY.md#local-cap-and-shared-allowance)
-8. **PipoRouter in the owner's existing main Hermes** (issue #50). Implemented and tested
-   with the real Hermes v1.1.2 code against simulated providers: tool loops on the three
-   resources and on automatic selection. It waits for review, one gateway update, the
-   owner's approval and a first real task.
+8. **PipoRouter in the owner's existing main Hermes** (issue #50). Homologated in operation by
+   the owner on 2026-12-30 at `d029f0f`: the first real task with tools, through automatic
+   selection, returned the expected answer with two settled submissions and nothing pending. The
+   three resources stayed available. Merged in PR #51. Issue #50 is complete.
    [Procedure](HERMES-DOGFOODING.md#use-it-from-your-main-hermes)
-9. **Recovery of submissions with an unknown result.** Next priority after this integration.
-   A timeout or a provider error pauses the resource, and no command resolves it today. This
-   is the main limit to daily agent use. It needs an owner decision about the evidence that
-   is accepted.
+9. **Recovery of submissions with an unknown result** (issue #52). Implemented for the two
+   OpenAI resources and tested with simulated providers. The owner approves keeping the full
+   reservation as estimated exposure, in the Dashboard or with `./manage resolve`. It counts in
+   its own UTC day and in the next one, and another price tier is refused. Nothing is
+   settled, released or sent again, and the resource opens only if its limits have room. It
+   waits for review and one gateway update.
+   [Procedure](HERMES-DOGFOODING.md#a-submission-with-an-unknown-result) ·
+   [Contract](PROTECTED-GATEWAY.md#retained-exposure)
 
 ### Protected Dashboard backlog
 
 - Setup and credential rotation without the terminal, once keys can be entered without
   passing through the Dashboard process.
-- Resolve a submission with an unknown outcome, and recover after an abrupt exit, without
-  the server.
+- Recover after an abrupt exit without the server.
+- Open the personal OpenAI resource on the same UTC day after an abrupt exit.
+- Settle a retained exposure with attributable provider evidence, if OpenAI offers any for one
+  request.
 - Change the limits of the second organization. They are fixed once provisioned.
 - A versioned installer for the Dashboard process, which is still set up by hand.
 

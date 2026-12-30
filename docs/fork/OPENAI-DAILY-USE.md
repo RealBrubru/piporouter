@@ -241,7 +241,10 @@ Keep admission closed while a submission is unresolved. Preserve the original
 database, its submission and reservation records, and any independently
 attributable provider evidence. The offline recovery command can release only
 reservations proven to precede submission. Aggregated usage and the next UTC
-window are insufficient to resolve an individual submission.
+window are insufficient to resolve an individual submission. In the unified gateway, the
+owner can approve keeping the reservation as
+[estimated exposure](HERMES-DOGFOODING.md#a-submission-with-an-unknown-result), which settles
+nothing and lets the lane open under the same limits.
 
 A new store, a stale backup, a different project, or a rotated credential
 cannot reopen the same economic scope. The incentive is shared by the

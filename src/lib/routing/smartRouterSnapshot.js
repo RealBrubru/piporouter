@@ -15,6 +15,7 @@ import { AGENT_BODY_BYTES, estimateOpenAiGuardSubmission } from "../quota/openAi
 import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isDirectOpenAiConnection, isOpenAiModelShadowed, prepareOpenAiDirectBody, textRequestOptions, validTextRequest } from "../quota/openAiProtectedRequest.js";
 import { readGuardPlanningOwner } from "../quota/guardAdmissionController.js";
 import { GUARD_NATIVE_LIVE_EPOCH } from "../quota/quotaGuardCoverage.js";
+import { reviewedSql } from "../quota/retainedExposure.js";
 import { isProtectedChatRoute } from "@/sse/services/connectionEligibility.js";
 import { extractClientApiKey } from "@/shared/utils/clientApiKey.js";
 import { assessSmartRouterAvailability } from "./smartRouter.js";
@@ -57,6 +58,8 @@ function connectionAvailability(db, row, data, model, at, includeGuard = false, 
   if (!Number.isSafeInteger(updated) || updated > at) {
     return markedUnavailable ? negativeStatus : unknownAvailability("incompatible");
   }
+  // A failure that the owner reviewed and approved no longer decides: that approval is what
+  // permits one more submission. It is not counted as a success either.
   // Native HTTPS evidence belongs to the verified credential version. Loopback
   // and editable connection metadata cannot establish availability.
   try {
@@ -70,7 +73,7 @@ function connectionAvailability(db, row, data, model, at, includeGuard = false, 
       FROM inferenceAttempts a JOIN inferenceCoverageEpochs e ON e.id=a.epochId
       JOIN inferenceAttemptEvents dispatch ON dispatch.attemptId=a.id AND dispatch.kind='dispatch'
       JOIN inferenceAttemptEvents response ON response.attemptId=a.id AND response.kind='acknowledge'
-      WHERE a.connectionId=? AND a.provider='openai' AND a.dispatchAt>=? AND a.dispatchAt<=?
+      WHERE a.connectionId=? AND a.provider='openai' AND a.dispatchAt>=? AND a.dispatchAt<=? AND NOT ${reviewedSql("a.id")}
         AND (e.instrumentationVersion='openai-direct-v3' OR
           (e.instrumentationVersion=? AND e.barrierCertified=1 AND json_extract(dispatch.details,'$.binding.credentialVersionId')=?) OR
           (e.instrumentationVersion=? AND e.barrierCertified=1 AND EXISTS (
@@ -87,7 +90,7 @@ function connectionAvailability(db, row, data, model, at, includeGuard = false, 
     if (!observation) {
       if (markedUnavailable) return negativeStatus;
       // History outside the trusted query is different from an empty history.
-      const prior = db.get(`SELECT 1 FROM inferenceAttempts a WHERE a.connectionId=? AND
+      const prior = db.get(`SELECT 1 FROM inferenceAttempts a WHERE a.connectionId=? AND NOT ${reviewedSql("a.id")} AND
         (a.dispatchAt IS NOT NULL OR EXISTS (SELECT 1 FROM inferenceAttemptEvents e
           WHERE e.attemptId=a.id AND e.kind IN ('dispatch','acknowledge'))) LIMIT 1`, [row.id]) ||
         db.get("SELECT 1 FROM usageHistory WHERE connectionId=? LIMIT 1", [row.id]) ||

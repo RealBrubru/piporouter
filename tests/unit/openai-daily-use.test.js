@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createQuotaEnforcementRepository } from "@/lib/db/repos/quotaEnforcementRepo.js";
+import { insertRetained, readUnresolvedSubmissions, retainedRecords } from "@/lib/quota/retainedExposure.js";
 import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
 import { protectedGatewayFile } from "@/lib/routing/protectedGatewayStore.js";
 import { recoverProtectedGateway } from "@/lib/routing/protectedGatewayRecovery.js";
@@ -251,6 +253,129 @@ describe("unresolved submissions", () => {
     db.run("UPDATE quotaEnforcementDecisions SET state='dispatch_possible',measured=NULL,usageEventId=NULL,attributionEvidenceId=NULL");
     expect((await ask(followUp)).status).toBe(403);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("retained exposure", () => {
+  const incomplete = res => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ model, choices: [] })); };
+  const review = () => readUnresolvedSubmissions(db);
+  const approve = () => { for (const { key, value } of retainedRecords(review(), clock)) db.run(insertRetained, [key, value]); };
+  const used = () => createQuotaEnforcementRepository(db, { now, mode: "quota_guard" })
+    .inspectGuardCapacity(db.get("SELECT organizationId, groupId FROM quotaGuardPolicies"), clock).local?.used;
+
+  it.each([["a provider error", failed, "provider_error", 500], ["an answer without usage", incomplete, "answered_without_usage", 200]])(
+    "keeps the full reservation after %s, admits again, and counts it in the next day too", async (_label, respondWith, outcome, httpStatus) => {
+      await start();
+      respond = respondWith;
+      await ask(hello);
+      respond = ok;
+      const [found] = review(), before = db.all("SELECT * FROM quotaEnforcementDecisions"), attempts = db.all("SELECT * FROM inferenceAttempts");
+      expect(found).toMatchObject({ outcome, httpStatus, unit: "tokens", refusal: null, windowStart: today + DAY });
+      expect((await ask(hello)).status).toBe(403);
+      approve();
+      approve(); // repeated
+      expect(db.get("SELECT COUNT(*) AS n FROM kv WHERE scope='retainedExposure'").n).toBe(1);
+      expect(review()).toEqual([]);
+      expect([db.all("SELECT * FROM quotaEnforcementDecisions"), db.all("SELECT * FROM inferenceAttempts")]).toEqual([before, attempts]);
+      expect(used()).toBe(found.reserved);
+      expect((await ask(hello)).status).toBe(200);
+      expect(calls).toHaveLength(2);
+      expect(used()).toBe(String(BigInt(found.reserved) + 48n));
+      expect(decisions().map(row => row.state)).toEqual(["dispatch_possible", "measured"]);
+      // OpenAI can finish after the local timeout, so the next window counts the reservation too.
+      const used0 = (credentialTokens, at = clock) => createQuotaEnforcementRepository(db, { now, mode: "quota_guard" }).inspectGuardCapacity({
+        ...db.get("SELECT organizationId, groupId FROM quotaGuardPolicies"), priorUsage: { externalTokens: "0", credentialTokens, previousTokens: "0" } }, at);
+      clock = today + 2 * DAY - 10 * MINUTE;
+      await restart();
+      clock = today + 2 * DAY + MINUTE;
+      expect(used()).toBe(found.reserved);
+      expect(used0(found.reserved)).toMatchObject({ reason: null, local: { used: found.reserved } }); // attributed to this day: counted once
+      expect(used0(String(BigInt(found.reserved) + 1n)).reason).toBe("dedicated_usage_unattributed");
+      expect((await ask(hello)).status).toBe(200);
+      expect(used()).toBe(String(BigInt(found.reserved) + 48n));
+      // Two days later it no longer counts, and its own record is still the same.
+      clock = today + 3 * DAY - 10 * MINUTE;
+      await restart();
+      clock = today + 3 * DAY + MINUTE;
+      expect((await ask(hello)).status).toBe(200);
+      expect(used()).toBe("48");
+      expect(used0("49").reason).toBe("dedicated_usage_unattributed");
+      expect(decisions()[0]).toEqual({ state: "dispatch_possible", windowStart: today + DAY });
+    });
+
+  it("still refuses when the kept reservation leaves no room", async () => {
+    await start({ localCap: 3000 });
+    respond = failed;
+    await ask(hello);
+    respond = ok;
+    approve();
+    expect((await ask(hello)).status).toBe(403);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("keeps the next day closed when the carried reservation leaves no room there", async () => {
+    await start({ localCap: 3000 });
+    respond = failed;
+    await ask(hello);
+    respond = ok;
+    approve();
+    clock = today + 2 * DAY - 10 * MINUTE;
+    await restart();
+    clock = today + 2 * DAY + MINUTE;
+    expect((await ask(hello)).status).toBe(403);
+    clock = today + 3 * DAY - 10 * MINUTE;
+    await restart();
+    clock = today + 3 * DAY + MINUTE;
+    expect((await ask(hello)).status).toBe(200);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("lets only one of two concurrent turns pass, and a new unknown result blocks again", async () => {
+    await start();
+    respond = failed;
+    await ask(hello);
+    approve();
+    const turns = await Promise.all([ask(hello), ask(hello)]);
+    expect(turns.every(turn => turn.status >= 400)).toBe(true);
+    expect(calls).toHaveLength(2);
+    respond = ok;
+    expect((await ask(hello)).status).toBe(403);
+    expect(review()).toHaveLength(1);
+  });
+
+  it("ends with later evidence, and complete usage replaces the reservation once", async () => {
+    await start();
+    respond = failed;
+    await ask(hello);
+    respond = ok;
+    approve();
+    const repository = createQuotaEnforcementRepository(db, { now, mode: "quota_guard" });
+    const { id: attemptId, version } = db.get("SELECT id, version FROM inferenceAttempts");
+    const event = repository.recordUsage({ attemptId, eventId: randomUUID(), expectedVersion: version, occurredAt: clock, knownAt: clock,
+      usage: { quality: "measured", source: "provider", completeness: "complete", inputTokens: "40", outputTokens: "8" } });
+    expect(review()).toHaveLength(1);
+    expect((await ask(hello)).status).toBe(403);
+    expect(repository.settle({ attemptId, attribution: { windowStart: today + DAY, usageEventId: event.eventId, evidenceId: randomUUID() } }).state).toBe("measured");
+    expect(used()).toBe("48");
+    expect((await ask(hello)).status).toBe(200);
+    clock = today + 2 * DAY - 10 * MINUTE;
+    await restart();
+    expect(gateway.admission().start).toBe(today + 2 * DAY);
+  });
+
+  it("does not offer it without a safe bound", async () => {
+    await start();
+    respond = res => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ model: "gpt-5.6", choices: [], usage: { prompt_tokens: 40, completion_tokens: 8 } })); };
+    await ask(hello);
+    expect(review()[0].refusal).toBe("exposure_unbounded"); // another model
+    const set = (sql, ...values) => { db.run("SAVEPOINT x"); db.run(sql, values); const { refusal } = review()[0]; db.run("ROLLBACK TO x"); db.run("RELEASE x"); return refusal; };
+    const model56 = "UPDATE inferenceAttemptEvents SET details=json_set(details,'$.returnedModel',?) WHERE kind='returned_model'";
+    db.run(model56, [model]);
+    expect(review()[0].refusal).toBe(null);
+    expect(set("UPDATE inferenceAttempts SET dispatchAt=?", today + 2 * DAY)).toBe("exposure_period_unclear");
+    expect(set("UPDATE inferenceAttempts SET dispatchAt=?", today + 2 * DAY - 1)).toBe(null); // counted on both sides of midnight
+    expect(set("UPDATE inferenceAttemptEvents SET details=json_set(details,'$.outputTokens','1025') WHERE kind='usage'")).toBe("exposure_unbounded");
+    expect(set("UPDATE inferenceAttempts SET state='response_observed', outcome=NULL")).toBe("submission_in_progress");
   });
 });
 

@@ -11,7 +11,7 @@ const reasons = {
   not_started: ["The gateway did not open this resource yet.", "Wait a minute and refresh."],
   starting: ["Opening.", "Wait a few seconds and refresh."],
   changing: ["An approved change is being applied.", "Wait. A message in progress finishes first."],
-  unresolved_submission: ["A message was sent and its result is unknown.", "It stays reserved and blocks this resource. This version cannot resolve it from here."],
+  unresolved_submission: ["A message was sent and its result is unknown.", "It stays reserved and blocks this resource until you decide."],
   daily_submission_limit_reached: ["Today's submission limit was reached.", "Wait for the renewal or approve a higher limit."],
   openrouter_rate_limited: ["OpenRouter limited our queries.", "It opens again on its own."],
   openrouter_evidence_expired: ["The price evidence expired.", "The gateway renews it on its own. If it stays like this, use Try again."],
@@ -54,6 +54,11 @@ export const terms = {
   openai_can_charge: "The allowance is the value you declared, not a balance confirmed by OpenAI. Reports arrive late, so OpenAI can still charge.",
   openrouter_zero_price: "The exact route and its zero price do not change. A price above zero still blocks every message.",
   ledger_kept: "The ledger, pending reservations and earlier policies are kept.",
+  retain_exposure: "The full reservation stays as estimated exposure, for its own UTC day and the next one, because OpenAI may have finished later. Limits by month and by approval count it too. It is not measured usage or a confirmed charge.",
+  retain_tier_unknown: "The price tier of the answer is unknown. The reservation assumes the standard tier that was requested.",
+  retain_openai: "The real usage is unknown. It can be part of the daily allowance, and OpenAI can still charge.",
+  retain_credits: "The real charge is unknown. OpenAI may have used credits of the second organization.",
+  retain_not_resent: "The message is not sent again. The limits do not change, and the resource opens only if they still have room.",
   reopen: "The resource closes, finishes the message in progress and opens again with the same checks as a restart. No limit changes.",
 };
 
@@ -65,6 +70,10 @@ export const errors = {
   invalid_change: "Check the values.", local_cap_above_allowance: "The local cap cannot exceed the declared allowance.",
   resource_not_provisioned: "This resource is not set up yet.", restart_required: "Restart the gateway on the server before this change.",
   route_not_approved: "The approved route changed. Nothing was modified.", policy_unsupported: "This policy cannot be changed here.",
+  submission_in_progress: "A submission is still open. Wait two minutes and try again.", recovery_required: "The gateway stopped abruptly before. Recover the ledger on the server first.",
+  exposure_period_unclear: "The recorded times do not fit the UTC day of the submission. The resource stays blocked.",
+  service_tier_incompatible: "OpenAI answered with another price tier, so the reservation does not limit the cost. The resource stays blocked.",
+  exposure_unbounded: "What is known about the submission does not fit its reservation. The resource stays blocked, because its exposure has no safe limit.",
   collector_unavailable: "The Collector could not be read. The saved summary was kept.", gateway_unavailable: "The gateway did not answer. Check the current state before trying again.",
 };
 /** Opening again cannot help here. */
@@ -81,6 +90,9 @@ export const setup = {
   "openai-credits": { needs: ["The personal organization already set up.", "A dedicated key of the second organization, with its original creation response.",
     "An Admin key of that organization, used once and not stored.", "The daily and monthly limits in USD and the end date that you approve."], command: "./manage provision-openai-credits DAILY_USD MONTHLY_USD YYYY-MM-DD" },
 };
+
+/** What is known about a submission without a conclusive result. */
+export const outcomes = { no_answer: "No answer arrived", answered_without_usage: "Answered, without complete usage", provider_error: "The provider answered with an error" };
 
 /** Nano-USD as an integer string, or null. Accepts a comma or a dot. */
 export function usdToNano(text) {

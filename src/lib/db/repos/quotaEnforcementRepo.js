@@ -7,6 +7,7 @@ import { createAttemptRegistryRepository } from "./attemptRegistryRepo.js";
 import { fields, opaqueId, requireValue, textId, timestamp } from "./attemptRegistryState.js";
 
 import { writeReservation } from "./reservationTransaction.js";
+import { carriesInto, retainedSql } from "../../quota/retainedExposure.js";
 
 export { assertQuotaEnforcementStorage } from "./reservationTransaction.js";
 
@@ -238,16 +239,30 @@ export function createQuotaEnforcementRepository(db, { now = Date.now, isSubmiss
     if (db.get(`SELECT 1 FROM quotaEnforcementDecisions
       WHERE organizationId = ? AND unit = ? AND windowStart > ? AND state NOT IN ('released', 'denied') LIMIT 1`,
     [organizationId, unit, start])) return { reason: "clock_regressed" };
-    const rows = db.all(`SELECT * FROM quotaEnforcementDecisions d
+    const rows = db.all(`SELECT d.*, ${retainedSql("d.attemptId")} AS retained FROM quotaEnforcementDecisions d
       WHERE organizationId = ? AND unit = ? AND windowStart <= ? AND state NOT IN ('released', 'denied')
         AND (windowStart = ? OR state <> 'measured' OR usageEventId IS NOT (
           SELECT e.eventId FROM inferenceAttemptEvents e WHERE e.attemptId = d.attemptId AND e.kind = 'usage'
           ORDER BY e.version DESC LIMIT 1
         ))`, [organizationId, unit, start, start]);
-    let used = 0n, observed = null, estimated = null, pending = 0n;
+    let used = 0n, observed = null, estimated = null, pending = 0n, retained = 0n;
     const identities = new Set();
     for (const row of rows) {
-      if (row.windowStart !== start) return { reason: "prior_window_unresolved" };
+      if (row.windowStart !== start) {
+        // An approved exposure keeps its own window and can also belong to the next one.
+        if (row.state === "dispatch_possible" && row.retained) {
+          identities.add(row.attemptId);
+          if (row.groupId === groupId && carriesInto(row.windowStart, start)) {
+            const amount = BigInt(commitment(row));
+            estimated = (estimated ?? 0n) + amount;
+            pending += amount;
+            used += amount;
+            retained += amount;
+          }
+          continue;
+        }
+        return { reason: "prior_window_unresolved" };
+      }
       if (row.policyDigest !== ctx.policy.digest) return { reason: "policy_changed" };
       if (row.groupId !== groupId) continue;
       if (row.mode !== mode) return { reason: "modality_conflict" };
@@ -266,6 +281,7 @@ export function createQuotaEnforcementRepository(db, { now = Date.now, isSubmiss
         const commitmentAmount = lower > reserved ? lower : reserved;
         estimated = (estimated ?? 0n) + reserved;
         pending += commitmentAmount;
+        if (row.state === "dispatch_possible" && row.retained) retained += commitmentAmount;
         used += commitmentAmount;
       }
     }
@@ -274,7 +290,7 @@ export function createQuotaEnforcementRepository(db, { now = Date.now, isSubmiss
         identities.add(row.attemptId);
       }
     }
-    return { used, identities, observed, estimated, pending };
+    return { used, identities, observed, estimated, pending, retained };
   }
 
   function inspectGuard({ organizationId, groupId }, at = now()) {
@@ -309,12 +325,13 @@ export function createQuotaEnforcementRepository(db, { now = Date.now, isSubmiss
   }
 
   // A policy may require every earlier submission of the organization to be
-  // settled. The caller's own reservation is still 'reserved' here, and both
+  // settled, or approved as retained exposure. The caller's own reservation is still 'reserved' here, and both
   // callers hold the writer lock, so at most one submission can pass.
   function hasUnsettledSubmission([organizationId, groupId]) {
     return Boolean(db.get(`SELECT 1 FROM quotaGuardPolicies p WHERE p.organizationId=? AND p.groupId=?
       AND json_extract(p.settings,'$.unresolvedBlocksDispatch')=1 AND EXISTS (SELECT 1 FROM quotaEnforcementDecisions d
-        WHERE d.organizationId=p.organizationId AND d.state NOT IN ('released','denied','measured','reserved'))`,
+        WHERE d.organizationId=p.organizationId AND d.state NOT IN ('released','denied','measured','reserved')
+          AND NOT ${retainedSql("d.attemptId")})`,
     [organizationId, groupId]));
   }
 

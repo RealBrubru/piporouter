@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { join } from "node:path";
 import { creditExposure, readCreditAuthorization } from "../budget/openAiCredits.js";
 import { decimalShift } from "../modelCatalog/openRouterCatalog.js";
+import { retainedSql } from "../quota/retainedExposure.js";
 import { privateGatewayFile, protectedGatewayFile } from "../routing/protectedGatewayStore.js";
 
 // Read-only daily closing. It reports the gateway ledgers next to what the provider
@@ -64,7 +65,7 @@ export function readLedgerDay(db, { lane, provider, control }, dayStart, at) {
   // Only the attribution recorded with the attempt counts. Anything else stays unknown.
   const attributed = row => (control === "quota_guard" ? quotaOrganizations.find(item => item.id === row.localOrganization)?.externalId
     : resources.find(item => item.connectionId === row.connectionId)?.organizationId) ?? null;
-  const attempts = db.all(`SELECT a.connectionId, COALESCE(a.organizationId,d.organizationId) AS localOrganization, a.dispatchAt, a.state, a.outcome, COALESCE(b.state,d.state) AS settlement,
+  const attempts = db.all(`SELECT a.connectionId, COALESCE(a.organizationId,d.organizationId) AS localOrganization, a.dispatchAt, a.state, a.outcome, COALESCE(b.state,d.state) AS settlement, ${retainedSql("a.id")} AS retained,
       b.model AS budgetModel, b.reserved, b.measured AS budgetMeasured, d.measured AS quotaMeasured,
       json_extract(d.submission,'$.estimate.tokens') AS estimatedTokens, d.groupId,
       json_extract(p.details,'$.sentModel') AS sentModel, json_extract(m.details,'$.returnedModel') AS returnedModel,
@@ -108,7 +109,8 @@ export function readLedgerDay(db, { lane, provider, control }, dayStart, at) {
       settled: items.filter(row => row.kind === "settled").length,
       measured: tokens(measured), estimated: tokens(estimated),
       // Each lane reserves in one unit: tokens under Quota Guard, dollars under the Budget Manager.
-      pending: { submissions: pending.length, ...(control === "quota_guard"
+      // Approved exposure is still pending: it never becomes measured usage.
+      pending: { submissions: pending.length, retained: pending.filter(row => row.retained).length, ...(control === "quota_guard"
         ? { estimatedTokens: estimate.value, estimatedTokensUnknown: estimate.unknown }
         : { reservedUsd: reserve.value, reservedUsdUnknown: reserve.unknown }) },
       releasedOrRejected: items.filter(row => row.kind === "closed").length,
@@ -116,10 +118,10 @@ export function readLedgerDay(db, { lane, provider, control }, dayStart, at) {
       reportedChargeUsd: reported.value, reportedChargeUnknown: reported.unknown,
     };
   });
-  const open = db.get(`SELECT COUNT(*) AS count FROM inferenceAttempts a LEFT JOIN budgetCommitments b ON b.attemptId=a.id
+  const open = db.get(`SELECT COUNT(*) AS count, COALESCE(SUM(${retainedSql("a.id")}),0) AS retained FROM inferenceAttempts a LEFT JOIN budgetCommitments b ON b.attemptId=a.id
     LEFT JOIN quotaEnforcementDecisions d ON d.attemptId=a.id JOIN inferenceRequests q ON q.id=a.requestId
     WHERE a.provider=? AND COALESCE(a.dispatchAt,q.receivedAt)<? AND COALESCE(b.state,d.state) IN ('reserved','dispatch_possible')`,
-  [provider, dayStart]).count;
+  [provider, dayStart]);
   const gaps = db.get(`SELECT COUNT(*) AS count FROM inferenceCoverageEpochs
     WHERE gapAt<? AND (closedAt>? OR gapAt>=?)`, [end, dayStart, dayStart]).count;
   const bindings = provider !== "openai" ? [] : control === "quota_guard"
@@ -147,7 +149,7 @@ export function readLedgerDay(db, { lane, provider, control }, dayStart, at) {
         approvalCurrent: at < grant.validUntil, providerBalanceUsd: null });
     }
   }
-  return { state: "read", rows, pendingBefore: open, coverageGaps: gaps, allowances, bindings };
+  return { state: "read", rows, pendingBefore: open.count - open.retained, retainedBefore: open.retained, coverageGaps: gaps, allowances, bindings };
 }
 
 const coversDay = (window, dayStart) => Boolean(window) && window.start * 1000 < dayStart + SUMMARY_DAY_MS && window.end * 1000 > dayStart;
@@ -308,8 +310,10 @@ export function buildDailySummary({ dayStart, at, collected, ledgers }) {
   for (const ledger of ledgers) {
     if (ledger.state === "unavailable") notice("ledger_unavailable", ledger.lane);
     if (ledger.pendingBefore) notice("earlier_submissions_unresolved", ledger.lane);
+    if (ledger.retainedBefore) notice("earlier_submissions_retained", ledger.lane);
     if (ledger.coverageGaps) notice("ledger_coverage_gap", ledger.lane);
-    if (ledger.rows?.some(row => row.pending.submissions)) notice("submissions_unresolved", ledger.lane);
+    if (ledger.rows?.some(row => row.pending.submissions > row.pending.retained)) notice("submissions_unresolved", ledger.lane);
+    if (ledger.rows?.some(row => row.pending.retained)) notice("submissions_retained", ledger.lane);
   }
   const comparisons = available.filter(ledger => ledger.provider === "openai").flatMap(ledger =>
     [...new Set([...ledger.bindings, ...ledger.rows].map(item => item.organizationId))].map(id => comparison(

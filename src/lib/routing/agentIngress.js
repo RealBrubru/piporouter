@@ -16,7 +16,7 @@ const REASONING = ["reasoning", "reasoning_content", "reasoning_details"];
 const TOO_LARGE = new Set(["guard_pilot_body_too_large", "openrouter_context_unavailable", "budget_manager_estimate_unavailable"]);
 
 const MESSAGES = {
-  unresolved_submission: "An earlier submission has an unknown result, so this resource is paused. Run ./manage status.",
+  unresolved_submission: "An earlier submission has an unknown result, so this resource is paused. Run ./manage status. For OpenAI, review it with ./manage resolve.",
   automatic_conversation_bound: "Automatic selection starts only in a new conversation. Use /new, or choose a resource by name.",
   automatic_routing_not_approved: "Automatic selection is not approved for this resource, or its approval changed. Run ./manage automatic, then start with /new.",
   no_automatic_resource: "No approved resource can take this message now.",
