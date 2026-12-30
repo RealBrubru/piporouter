@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { adaptAgentRequest, AGENT_PATH, createAgentIngress } from "@/lib/routing/agentIngress.js";
 import { markDispatchPossible } from "@/lib/routing/dispatchScope.js";
-import { createOperationalGateway } from "@/lib/routing/operationalGateway.js";
+import { createOperationalGateway, createRetryingLane } from "@/lib/routing/operationalGateway.js";
 import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
 import { protectedGatewayFile } from "@/lib/routing/protectedGatewayStore.js";
 import { createGuardPilotListener } from "@/lib/quota/guardPilotListener.js";
@@ -43,7 +43,7 @@ const settings = { discoveryMinutes: 15, bodyBytes: 24576, maxCompletionTokens: 
   openaiCredits: { model: MODELS["openai-credits"], maxCompletionTokens: 1024, bodyBytes: 65536, dailyNanoUsd: "1000000000", monthlyNanoUsd: "5000000000" } };
 const tool = name => ({ type: "function", function: { name, description: "Fixture.", parameters: { type: "object", properties: {} } } });
 const call = (id, name = "todo") => ({ id, type: "function", function: { name, arguments: "{}" } });
-let template, state, peer, bodies, respond, dbs, gateways, listener, port, conversations, dedicated;
+let template, state, peer, bodies, respond, dbs, lanes, listener, port, conversations, dedicated;
 
 const init = (script, store, args, input) => execFileSync(process.execPath, [resolve("..", "scripts", script), "init", store, ...args],
   { input: JSON.stringify(input), stdio: ["pipe", "ignore", "pipe"] });
@@ -99,8 +99,8 @@ async function open() {
   const at = Date.now(), inventory = () => ({ observedAt: Date.now(), complete: true, stores: 1, storeDigests: [inventoryStore], fingerprints: [],
     usage: [{ organizationDigest: digest("org_fixture"), windowStart: at - at % 86_400_000, observedAt: Date.now() - 1000, counts: { [digest("other")]: "0", ...(dedicated ? { [digest(JSON.stringify(["proj_fixture", "key_fixture"]))]: dedicated } : {}) } }] });
   writeFileSync(join(state, "conventional-inventory.json"), JSON.stringify(inventory()));
-  const lanes = {}, { agent, ...current } = saved();
-  for (const [name, store] of Object.entries(STORES)) {
+  const { agent, ...current } = saved();
+  const openGateway = async (name, store) => {
     const db = dbs[name] = await openQuotaPilotWriter(protectedGatewayFile(join(state, store)), { manageSignals: false });
     const budget = name !== "openai", proofKey = budget ? readFileSync(join(state, store, "proof-key")) : undefined;
     if (name === "openrouter") {
@@ -111,10 +111,17 @@ async function open() {
           max_completion_tokens: 65536, supported_parameters: row.supported_parameters, pricing: { prompt: "0", completion: "0" } }] } : [row] }) });
       await createOpenRouterEvidenceStore(db, { proofKey }).refresh(db.get("SELECT id FROM providerConnections").id, free, client, "sk-or-v1-fixture-only");
     }
-    gateways[name] = await createProtectedGateway({ db, mode: budget ? "budget_manager" : "quota_guard", expectedKeyId: KEYS[name], budgetProofKey: proofKey, timeoutMs: 5000,
+    const gateway = await createProtectedGateway({ db, mode: budget ? "budget_manager" : "quota_guard", expectedKeyId: KEYS[name], budgetProofKey: proofKey, timeoutMs: 5000,
       ...(name === "openrouter" ? { conventionalDb: { all: () => [] }, budgetUnsettledScope: "hermes-dogfood", agent: Boolean(agent) } : { conventionalCredentialInventory: inventory }) });
+    return { ...gateway, async close(options) { await gateway.close(options); db.close(); } };
+  };
+  // The same lanes as the gateway process, each with its own store, owner and suspension.
+  for (const [name, store] of Object.entries(STORES)) {
+    const lane = createRetryingLane({ closedCode: "lane_closed", intervalMs: 3_600_000, open: () => openGateway(name, store) });
+    await lane.start();
+    if (lane.reason() !== null) throw new Error(name + ": " + lane.reason());
     const section = { openrouter: current, openai: current.openai, "openai-credits": current.openaiCredits }[name];
-    lanes[name] = { ...gateways[name], model: MODELS[name], maxBodyBytes: section.bodyBytes, maxCompletionTokens: section.maxCompletionTokens, ...(name === "openai-credits" ? { forwardAs: "openai" } : {}) };
+    lanes[name] = { ...lane, model: MODELS[name], maxBodyBytes: section.bodyBytes, maxCompletionTokens: section.maxCompletionTokens, ...(name === "openai-credits" ? { forwardAs: "openai" } : {}) };
   }
   const operational = createOperationalGateway(lanes, "openrouter", { readAutomatic: () => saved().automatic ?? null, readRevision: name => automaticResourceRevision(state, name, saved()) });
   const ingress = createAgentIngress(operational, lanes, { conversations, isApproved: () => Boolean(saved().agent) });
@@ -125,13 +132,13 @@ async function open() {
 }
 async function shut() {
   if (listener) await new Promise(done => { listener.close(done); listener.closeAllConnections(); });
-  for (const name of Object.keys(gateways)) { await gateways[name].close(); dbs[name].close(); }
-  listener = undefined; gateways = {}; dbs = {};
+  for (const lane of Object.values(lanes)) await lane.close();
+  listener = undefined; lanes = {}; dbs = {};
 }
 beforeEach(async () => {
   state = mkdtempSync(join(tmpdir(), "agent-state-"));
   execFileSync("cp", ["-a", template + "/.", state]);
-  bodies = []; respond = answer; dbs = {}; gateways = {}; port = undefined; conversations = new Map(); dedicated = null;
+  bodies = []; respond = answer; dbs = {}; lanes = {}; port = undefined; conversations = new Map(); dedicated = null;
 });
 afterEach(async () => { await shut(); rmSync(state, { recursive: true, force: true }); });
 
@@ -322,9 +329,6 @@ describe("a full agent on the protected resources", () => {
 
   describe("recovery of an unknown result", () => {
     const lost = res => res.destroy();
-    /** The same steps as a lane: drain, change without an owner, open again. */
-    const suspending = () => Object.fromEntries(Object.keys(MODELS).map(name => [name, { reason: () => null,
-      suspend: async (change, recheck) => { recheck(); await shut(); try { return await change(); } finally { await open(); } } }]));
     const cli = (...args) => new Promise(done => execFile(process.execPath, ["--no-warnings", resolve("..", "scripts/hermes-dogfood-resolve.mjs"), ...args],
       { env: { PATH: "/usr/bin:/bin", DOGFOOD_STATE: state } }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr })));
     const kept = () => dbs.openai.all("SELECT key FROM kv WHERE scope='retainedExposure'").length + dbs["openai-credits"].all("SELECT key FROM kv WHERE scope='retainedExposure'").length;
@@ -340,22 +344,39 @@ describe("a full agent on the protected resources", () => {
       expect((await send(turn(MODELS.openrouter))).status).toBe(200);
       // OpenAI did process it, and its next report counts it under this key.
       dedicated = name === "openai" ? "900" : null;
-      const control = createControl({ state, lanes: suspending() });
+      // Holds the change in the middle of the suspension, to look at every lane from outside.
+      const others = Object.keys(MODELS).filter(item => item !== name), untouched = others.map(item => [lanes[item].snapshot(), dbs[item]]);
+      let entered, release;
+      const during = new Promise(done => { entered = done; }), gate = new Promise(done => { release = done; });
+      const suspend = lanes[name].suspend;
+      lanes[name].suspend = (apply, recheck) => suspend(async () => { entered(); await gate; return apply(); }, recheck);
+      const control = createControl({ state, lanes });
       const before = (await control("GET", "/resources")).body.resources.find(item => item.resource === name);
       expect(before).toMatchObject({ pending: 1, retained: 0, reason: { code: "unresolved_submission" } });
       const { status, body: plan } = await control("POST", "/preview", { change });
       expect(status, JSON.stringify(plan)).toBe(200);
       expect(plan).toMatchObject({ resource: name, unchanged: false, endsAutomaticApproval: false,
         current: { submissions: [{ outcome: "no_answer", httpStatus: null, reserved: plan.proposed.retained }] }, proposed: { after: { reason: null } } });
+      expect(plan.terms.includes("retain_tier_unknown")).toBe(name === "openai-credits"); // only its price depends on the tier
       const room = name === "openai" ? plan.proposed.after.local : plan.proposed.after.day;
       expect(room.used).toBe(plan.proposed.retained);
       expect(kept()).toBe(0);
       const approve = { change, confirmation: plan.confirmation };
       expect((await control("POST", "/apply", approve)).body.code).toBe("confirmation_required");
       const sent = bodies.length;
-      expect(await control("POST", "/apply", { ...approve, accepted: true })).toEqual({ status: 200, body: { applied: true } });
+      const applying = control("POST", "/apply", { ...approve, accepted: true });
+      await during;
+      expect(lanes[name].reason()).toBe("changing");
+      expect((await send(turn(MODELS[name]))).json.error.message).toContain("Nothing was sent");
+      expect(bodies.length).toBe(sent);
+      for (const item of others) expect((await send(turn(MODELS[item]))).status).toBe(200);
+      expect(others.map(item => [lanes[item].snapshot(), dbs[item]])).toEqual(untouched);
+      expect(bodies.length).toBe(sent + others.length);
+      release();
+      expect(await applying).toEqual({ status: 200, body: { applied: true } });
+      expect(lanes[name].reason()).toBe(null);
       expect((await control("POST", "/apply", { ...approve, accepted: true })).body.code).toBe("state_changed");
-      expect([bodies.length, kept(), spent(name)]).toEqual([sent, 1, ["dispatch_possible"]]);
+      expect([bodies.length, kept(), spent(name)]).toEqual([sent + others.length, 1, ["dispatch_possible"]]);
       expect((await control("POST", "/preview", { change })).body.unchanged).toBe(true);
       const reopened = await send(turn(MODELS[name]));
       expect(reopened.status, reopened.text).toBe(200);
@@ -369,7 +390,7 @@ describe("a full agent on the protected resources", () => {
       respond = lost;
       for (const name of ["openai", "openai-credits"]) await send(turn(MODELS[name]));
       respond = answer;
-      const server = await startControl({ state, lanes: suspending() });
+      const server = await startControl({ state, lanes });
       try {
         const shown = await cli("openai", "running");
         expect(shown.status, shown.stderr).toBe(0);

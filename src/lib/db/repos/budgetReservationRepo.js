@@ -5,7 +5,7 @@ import { BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH, GEMINI_DEVELOPE
 import { createAttemptRegistryRepository } from "./attemptRegistryRepo.js";
 import { fields, opaqueId, requireValue, textId, timestamp } from "./attemptRegistryState.js";
 import { writeReservation } from "./reservationTransaction.js";
-import { retainedSql } from "../../quota/retainedExposure.js";
+import { carriedBudget, retainedSql } from "../../quota/retainedExposure.js";
 
 const LABEL = /^[a-z0-9][a-z0-9_.:-]{0,159}$/i;
 const QUANTITIES = ["input", "output", "cachedInput", "cacheWrite", "reasoning"];
@@ -175,11 +175,15 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
         unresolved = true;
       }
     }
+    // An approved exposure can also belong to the day after its dispatch, and to that day's month.
+    const carried = carriedBudget(db, scopeId, calendar);
+    ledger.daily.pending += carried.daily;
+    ledger.monthly.pending += carried.monthly;
     ledger.monthly = totals(ledger.monthly);
     ledger.daily = { day: calendar.day, ...totals(ledger.daily) };
     // Earlier windows keep their own accounting. Possible dispatch without
     // attribution blocks new commitments instead of consuming both periods,
-    // unless the owner approved keeping it as exposure of its own period.
+    // unless the owner approved keeping it as exposure.
     const earlier = db.all(`SELECT b.reserved FROM budgetCommitments b JOIN inferenceAttempts a ON a.id=b.attemptId
       WHERE b.scopeId=? AND b.period<? AND b.state <> 'released'
         AND ((b.state='dispatch_possible' AND NOT ${retainedSql("b.attemptId")}) OR (b.state='reserved' AND a.dispatchAt IS NOT NULL))`, [scopeId, calendar.period]);

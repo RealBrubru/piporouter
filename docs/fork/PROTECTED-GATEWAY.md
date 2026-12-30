@@ -177,11 +177,21 @@ reservation as estimated exposure:
   version, with the scope, period, evidence and amount. The attempt, its events, the commitment
   and its state do not change.
 - **Bound.** It is refused unless the attempt is closed, the reservation is known, the returned
-  model matches, partial counts fit the estimate, and the dispatch was at least two minutes
-  before the end of its UTC day. An answer of the credits lane with every count that still did
-  not settle is refused, because its price terms are unknown. One refusal keeps the lane blocked.
+  model matches, partial counts fit the estimate, and the recorded times fit the UTC day that
+  reserved it. One refusal keeps the lane blocked.
+- **Price terms.** The service tier of the answer is recorded with the answer, even when usage is
+  missing. In the credits lane, any known tier other than `default` is contradictory evidence and
+  is refused. An unknown tier is missing evidence: the answer did not report it, there was no
+  answer, or the attempt is older than this record. The owner can accept it, and the preview says
+  that the reservation assumes the standard tier. An answer with every count that still did not
+  settle is refused.
 - **Limits.** The reservation keeps counting under the local cap, the shared allowance, the day,
-  the month and the credit approval, each in its own period. If OpenAI reports more usage for the
+  the month and the credit approval.
+- **Periods.** The local timeout does not stop the provider, so usage can be attributed to the day
+  after the dispatch. The reservation counts in its own UTC day and in the next one, and in both
+  months when a month ends between them. A credit approval that starts in the day after also counts
+  it. This is a conservative double count, not a second reservation: the row keeps its original
+  day. A late report about the original day needs no other window. If OpenAI reports more usage for the
   dedicated key than measured usage plus retained exposure, the lane stays closed.
 - **Later evidence.** Any new event of the attempt changes its version and ends the approval, so
   the lane blocks again. Complete attributable usage replaces the reservation, and is counted once.

@@ -625,16 +625,17 @@ Or use the terminal, with the gateway running:
 You approve keeping the full reservation as estimated exposure. The resource then pauses for a
 moment and opens again only if its limits still have room.
 
-- The reservation counts in its own day, and for credits also in its month and approval. It is
-  never shown as measured usage or as a charge.
+- The reservation counts in its own UTC day and in the next one, because OpenAI may have finished
+  after the local timeout. For credits, the month and the approval count it too. It is never shown as measured usage or as a charge.
+- For credits, the preview says when the price tier of the answer is unknown. The reservation then
+  assumes the standard tier.
 - Nothing is released, no limit changes and no message is sent again.
 - The next submission with an unknown result pauses the resource again.
 - `unresolvedAllTime` in the status counts what waits for you, and `retainedAllTime` what you
   approved to keep.
 
 The command refuses when the reservation is not a safe limit: another model answered, the counts
-exceed the estimate, the terms of the answer differ, or the message left too close to midnight
-UTC. The resource then stays blocked. After an abrupt exit, run `./manage recover` for the
+exceed the estimate, OpenAI used another price tier, or the recorded times do not fit the day. The resource then stays blocked. After an abrupt exit, run `./manage recover` for the
 resource first. The personal resource still opens only at the next UTC day in that case.
 
 This does not apply to OpenRouter, which reports each charge.

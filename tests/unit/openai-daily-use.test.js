@@ -264,7 +264,7 @@ describe("retained exposure", () => {
     .inspectGuardCapacity(db.get("SELECT organizationId, groupId FROM quotaGuardPolicies"), clock).local?.used;
 
   it.each([["a provider error", failed, "provider_error", 500], ["an answer without usage", incomplete, "answered_without_usage", 200]])(
-    "keeps the full reservation after %s, admits again, and carries nothing to the next day", async (_label, respondWith, outcome, httpStatus) => {
+    "keeps the full reservation after %s, admits again, and counts it in the next day too", async (_label, respondWith, outcome, httpStatus) => {
       await start();
       respond = respondWith;
       await ask(hello);
@@ -282,12 +282,24 @@ describe("retained exposure", () => {
       expect(calls).toHaveLength(2);
       expect(used()).toBe(String(BigInt(found.reserved) + 48n));
       expect(decisions().map(row => row.state)).toEqual(["dispatch_possible", "measured"]);
-      // The next window opens with its own room, and the old reservation stays where it was.
+      // OpenAI can finish after the local timeout, so the next window counts the reservation too.
+      const used0 = (credentialTokens, at = clock) => createQuotaEnforcementRepository(db, { now, mode: "quota_guard" }).inspectGuardCapacity({
+        ...db.get("SELECT organizationId, groupId FROM quotaGuardPolicies"), priorUsage: { externalTokens: "0", credentialTokens, previousTokens: "0" } }, at);
       clock = today + 2 * DAY - 10 * MINUTE;
       await restart();
       clock = today + 2 * DAY + MINUTE;
+      expect(used()).toBe(found.reserved);
+      expect(used0(found.reserved)).toMatchObject({ reason: null, local: { used: found.reserved } }); // attributed to this day: counted once
+      expect(used0(String(BigInt(found.reserved) + 1n)).reason).toBe("dedicated_usage_unattributed");
+      expect((await ask(hello)).status).toBe(200);
+      expect(used()).toBe(String(BigInt(found.reserved) + 48n));
+      // Two days later it no longer counts, and its own record is still the same.
+      clock = today + 3 * DAY - 10 * MINUTE;
+      await restart();
+      clock = today + 3 * DAY + MINUTE;
       expect((await ask(hello)).status).toBe(200);
       expect(used()).toBe("48");
+      expect(used0("49").reason).toBe("dedicated_usage_unattributed");
       expect(decisions()[0]).toEqual({ state: "dispatch_possible", windowStart: today + DAY });
     });
 
@@ -299,6 +311,23 @@ describe("retained exposure", () => {
     approve();
     expect((await ask(hello)).status).toBe(403);
     expect(calls).toHaveLength(1);
+  });
+
+  it("keeps the next day closed when the carried reservation leaves no room there", async () => {
+    await start({ localCap: 3000 });
+    respond = failed;
+    await ask(hello);
+    respond = ok;
+    approve();
+    clock = today + 2 * DAY - 10 * MINUTE;
+    await restart();
+    clock = today + 2 * DAY + MINUTE;
+    expect((await ask(hello)).status).toBe(403);
+    clock = today + 3 * DAY - 10 * MINUTE;
+    await restart();
+    clock = today + 3 * DAY + MINUTE;
+    expect((await ask(hello)).status).toBe(200);
+    expect(calls).toHaveLength(2);
   });
 
   it("lets only one of two concurrent turns pass, and a new unknown result blocks again", async () => {
@@ -343,7 +372,8 @@ describe("retained exposure", () => {
     const model56 = "UPDATE inferenceAttemptEvents SET details=json_set(details,'$.returnedModel',?) WHERE kind='returned_model'";
     db.run(model56, [model]);
     expect(review()[0].refusal).toBe(null);
-    expect(set("UPDATE inferenceAttempts SET dispatchAt=?", today + 2 * DAY - MINUTE)).toBe("exposure_period_unclear");
+    expect(set("UPDATE inferenceAttempts SET dispatchAt=?", today + 2 * DAY)).toBe("exposure_period_unclear");
+    expect(set("UPDATE inferenceAttempts SET dispatchAt=?", today + 2 * DAY - 1)).toBe(null); // counted on both sides of midnight
     expect(set("UPDATE inferenceAttemptEvents SET details=json_set(details,'$.outputTokens','1025') WHERE kind='usage'")).toBe("exposure_unbounded");
     expect(set("UPDATE inferenceAttempts SET state='response_observed', outcome=NULL")).toBe("submission_in_progress");
   });

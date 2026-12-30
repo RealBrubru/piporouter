@@ -312,11 +312,63 @@ describe("credits of a second organization", () => {
       expect(creditExposure(db, scopeId, readCreditAuthorization(db, connectionId))).toBe(BigInt(reserved) + 2n * COST);
     });
 
+    it("counts a submission that OpenAI may finish after midnight in both days and both months", async () => {
+      const lastDay = Date.UTC(2027, 0, 31), firstDay = lastDay + DAY;
+      provision(approval({ declaredExpiresAt: null, validUntil: START + 30 * DAY }));
+      await open();
+      clock = lastDay + DAY - 3 * MINUTE;
+      respond = res => { clock = firstDay + MINUTE; unknown(res); }; // answered in the other month
+      await ask();
+      respond = ok;
+      const [{ reserved, refusal }] = approveExposure(), row = commitments()[0];
+      expect(refusal).toBe(null);
+      const inspect = () => createBudgetReservationRepository(db, { now: () => clock }).inspect(scopeId);
+      clock += MINUTE;
+      expect(inspect()).toMatchObject({ daily: { pending: reserved }, monthly: { pending: reserved } });
+      writeFileSync(join(directory, "admission.json"), JSON.stringify({ reason: null, admission: null }));
+      writeFileSync(join(directory, "inventory.json"), JSON.stringify({ complete: true, stores: 1, observedAt: clock, storeDigests: [store], fingerprints: [] }));
+      const files = { root: root(), inventoryFile: join(directory, "inventory.json"), admissionFile: join(directory, "admission.json") };
+      expect((await readOpenAiCreditsStatus({ ...files, settings: { ...settings, dailyNanoUsd: reserved } }, clock)).admission).toBe("closed: daily_limit_reached");
+      expect((await readOpenAiCreditsStatus({ ...files, settings }, clock)).admission).toBe("open");
+      expect((await ask()).status).toBe(200);
+      clock = firstDay + DAY + MINUTE;
+      expect((await ask()).status).toBe(200);
+      expect(inspect()).toMatchObject({ daily: { pending: "0", spent: String(COST) }, monthly: { pending: reserved, spent: String(2n * COST) } });
+      expect(commitments()[0]).toEqual(row); // still January's reservation
+      // A budget that starts the day after can still be charged for it. One that starts later cannot.
+      const exposure = grantStartsAt => creditExposure(db, scopeId, approval({ grantStartsAt }));
+      expect([exposure(firstDay + 10 * MINUTE), exposure(firstDay + DAY)]).toEqual([BigInt(reserved) + COST, COST]);
+    });
+
+    it.each([["no usage", "priority", undefined], ["partial usage", "priority", { prompt_tokens: 100 }],
+      ["complete usage", "priority", { prompt_tokens: 100, completion_tokens: 10 }], ["an unreadable tier", { odd: true }, undefined]])(
+      "stays blocked when another price tier answered: %s", async (_label, service_tier, usage) => {
+        provision();
+        await open();
+        respond = res => { res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ model, service_tier, choices: [{ finish_reason: "stop" }], ...(usage ? { usage } : {}) })); };
+        await ask();
+        expect(readUnresolvedSubmissions(db)).toMatchObject([{ refusal: "service_tier_incompatible", serviceTier: typeof service_tier === "string" ? service_tier : "unrecognized" }]);
+      });
+
+    it("accepts a missing tier as an assumption, and refuses older evidence that contradicts it", async () => {
+      provision();
+      await open();
+      respond = res => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ model, choices: [{ finish_reason: "stop" }], usage: { prompt_tokens: 100 } })); };
+      await ask();
+      expect(readUnresolvedSubmissions(db)).toMatchObject([{ refusal: null, serviceTier: null }]);
+      // Recorded before the tier was kept: incomplete counts are unknown, complete ones show that a term failed.
+      db.run("UPDATE inferenceAttemptEvents SET details=json_remove(details,'$.serviceTier') WHERE kind='acknowledge'");
+      expect(readUnresolvedSubmissions(db)).toMatchObject([{ refusal: null, serviceTier: null }]);
+      db.run("UPDATE inferenceAttemptEvents SET details=json_set(details,'$.outputTokens','10') WHERE kind='usage'");
+      expect(readUnresolvedSubmissions(db)).toMatchObject([{ refusal: "exposure_unbounded" }]);
+    });
+
     it("stays blocked when the answer carries every count but does not match the terms", async () => {
       provision();
       await open();
       respond = res => { res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ model, service_tier: "priority", choices: [{ finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 10 } })); };
+        res.end(JSON.stringify({ model, service_tier: "default", choices: [{ finish_reason: null }], usage: { prompt_tokens: 100, completion_tokens: 10 } })); };
       await ask();
       expect(readUnresolvedSubmissions(db)).toMatchObject([{ refusal: "exposure_unbounded" }]);
     });

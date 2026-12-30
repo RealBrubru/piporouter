@@ -147,7 +147,7 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
       usageReportedAt,
       today: { reportedBeforeAdmissionTokens: receipt?.priorUsage ? String(BigInt(receipt.priorUsage.externalTokens) + BigInt(receipt.priorUsage.credentialTokens)) : null, measuredTokens: sum("measured", row => row.measured),
         unresolvedEstimatedTokens: estimated(awaiting.filter(row => row.windowStart === today)),
-        retainedEstimatedTokens: estimated(retained.filter(row => row.windowStart === today)), submissions: rows.length },
+        retainedEstimatedTokens: estimated(retained.filter(row => row.windowStart === today || row.windowStart === today - DAY)), submissions: rows.length },
       unresolvedAllTime: unresolved, retainedAllTime: retained.length };
   } finally {
     reader.close();
@@ -206,12 +206,14 @@ const usd = nano => {
   return (digits.slice(0, -9) + "." + digits.slice(-9)).replace(/\.?0+$/, "");
 };
 
-/** Unlike the grant, a period limit is full once nothing is left of it. */
-function creditPeriods(db, settings, day) {
+/** The ledger's own totals. Unlike the grant, a period limit is full once nothing is left of it. */
+async function creditPeriods(db, settings, scopeId, day) {
+  const { carriedBudget } = await import("../src/lib/quota/retainedExposure.js");
+  const period = day.slice(0, 7), carried = carriedBudget(db, scopeId, { day, period });
   const used = (column, value) => db.all(`SELECT state,reserved,measured FROM budgetCommitments
     WHERE ${column}=? AND state NOT IN ('released','provider_rejected')`, [value])
     .reduce((sum, row) => sum + BigInt(row.state === "measured" ? row.measured : row.reserved), 0n);
-  const daily = used("day", day), monthly = used("period", day.slice(0, 7));
+  const daily = used("day", day) + carried.daily, monthly = used("period", period) + carried.monthly;
   return { daily, monthly, full: daily >= BigInt(settings.dailyNanoUsd) ? "daily_limit_reached"
     : monthly >= BigInt(settings.monthlyNanoUsd) ? "monthly_limit_reached" : null };
 }
@@ -236,7 +238,7 @@ export async function readOpenAiCreditsStatus({ root, inventoryFile, admissionFi
     const refusal = await bodyLimitProblem(settings) ?? creditRefusal(db, { connectionId, scopeId, at });
     const { problem } = await inventoryStatus(inventory, credentialInventory, db.all("SELECT data FROM providerConnections"), at);
     const day = new Date(at).toISOString().slice(0, 10);
-    const { full } = creditPeriods(db, settings, day);
+    const { full } = await creditPeriods(db, settings, scopeId, day);
     const total = rows => usd(rows.reduce((sum, row) => sum + BigInt(row.amount), 0n));
     const calculated = (column, value) => total(db.all(
       `SELECT measured AS amount FROM budgetCommitments WHERE state='measured' AND ${column}=?`, [value]));
@@ -275,7 +277,7 @@ export async function previewRetained(raw, resource, records, { inventoryFile, s
     const { connectionIds: [connectionId], credits: { scopeId } } = JSON.parse(
       db.get("SELECT value FROM kv WHERE scope='budgetExecutionPilot' AND key='listener'").value);
     const approval = readCreditAuthorization(db, connectionId);
-    const { daily, monthly, full } = creditPeriods(db, settings, new Date(at).toISOString().slice(0, 10));
+    const { daily, monthly, full } = await creditPeriods(db, settings, scopeId, new Date(at).toISOString().slice(0, 10));
     const room = (used, limit) => ({ used: String(used), limit: String(limit) });
     return { reason: creditRefusal(db, { connectionId, scopeId, at }) ?? full, day: room(daily, settings.dailyNanoUsd),
       month: room(monthly, settings.monthlyNanoUsd), ...(approval ? { grant: room(creditExposure(db, scopeId, approval), approval.limitNanoUsd) } : {}) };

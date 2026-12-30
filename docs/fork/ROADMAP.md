@@ -171,7 +171,8 @@ provisioned. The OpenRouter Hermes instance is the target.
    [Procedure](HERMES-DOGFOODING.md#use-it-from-your-main-hermes)
 9. **Recovery of submissions with an unknown result** (issue #52). Implemented for the two
    OpenAI resources and tested with simulated providers. The owner approves keeping the full
-   reservation as estimated exposure, in the Dashboard or with `./manage resolve`. Nothing is
+   reservation as estimated exposure, in the Dashboard or with `./manage resolve`. It counts in
+   its own UTC day and in the next one, and another price tier is refused. Nothing is
    settled, released or sent again, and the resource opens only if its limits have room. It
    waits for review and one gateway update.
    [Procedure](HERMES-DOGFOODING.md#a-submission-with-an-unknown-result) ·

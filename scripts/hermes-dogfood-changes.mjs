@@ -229,7 +229,9 @@ const retainUnresolved = {
       return { unchanged: !found.length, current: { submissions },
         proposed: { resource, unit: resource === "openai" ? "tokens" : "nano_usd", retained: String(found.reduce((sum, item) => sum + BigInt(item.reserved), 0n)),
           after: found.length ? await previewRetained(raw, resource, retainedRecords(found, Date.now()), files) : null },
-        terms: ["retain_exposure", resource === "openai" ? "retain_openai" : "retain_credits", "retain_not_resent"],
+        terms: ["retain_exposure", resource === "openai" ? "retain_openai" : "retain_credits",
+          // No tier in the answer is not a contradiction, but the price is then an assumption.
+          ...(resource === "openai-credits" && found.some(item => item.serviceTier === null) ? ["retain_tier_unknown"] : []), "retain_not_resent"],
         basis: digest([resource, found]) };
     });
   },

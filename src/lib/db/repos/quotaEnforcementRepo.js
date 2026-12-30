@@ -7,7 +7,7 @@ import { createAttemptRegistryRepository } from "./attemptRegistryRepo.js";
 import { fields, opaqueId, requireValue, textId, timestamp } from "./attemptRegistryState.js";
 
 import { writeReservation } from "./reservationTransaction.js";
-import { retainedSql } from "../../quota/retainedExposure.js";
+import { carriesInto, retainedSql } from "../../quota/retainedExposure.js";
 
 export { assertQuotaEnforcementStorage } from "./reservationTransaction.js";
 
@@ -249,8 +249,18 @@ export function createQuotaEnforcementRepository(db, { now = Date.now, isSubmiss
     const identities = new Set();
     for (const row of rows) {
       if (row.windowStart !== start) {
-        // An approved exposure stays in the window that reserved it.
-        if (row.state === "dispatch_possible" && row.retained) { identities.add(row.attemptId); continue; }
+        // An approved exposure keeps its own window and can also belong to the next one.
+        if (row.state === "dispatch_possible" && row.retained) {
+          identities.add(row.attemptId);
+          if (row.groupId === groupId && carriesInto(row.windowStart, start)) {
+            const amount = BigInt(commitment(row));
+            estimated = (estimated ?? 0n) + amount;
+            pending += amount;
+            used += amount;
+            retained += amount;
+          }
+          continue;
+        }
         return { reason: "prior_window_unresolved" };
       }
       if (row.policyDigest !== ctx.policy.digest) return { reason: "policy_changed" };

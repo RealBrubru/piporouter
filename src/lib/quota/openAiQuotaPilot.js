@@ -248,10 +248,14 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       upstreamStatus = response.status;
       phase = "response_processing";
       const redirect = response.redirected || (response.status >= 300 && response.status < 400);
-      const acknowledge = (providerReceipt, transportReceipt) => write("acknowledge", {
+      // Kept with the answer itself, because the price depends on it even when usage is missing.
+      const serviceTier = json => json?.service_tier == null ? null
+        : ["default", "auto", "flex", "priority", "scale", "incentivized-tier"].includes(json.service_tier) ? json.service_tier : "unrecognized";
+      const acknowledge = (providerReceipt, transportReceipt, json) => write("acknowledge", {
         source: "transport", providerAccepted: "unknown", httpStatus: response.status,
         ...(providerReceipt?.scope ? { returnedModel: providerReceipt.scope.model } : {}),
         ...(providerReceipt ? { providerReceipt } : {}), ...(transportReceipt ? { transportReceipt } : {}),
+        ...(providerAdapter ? {} : { serviceTier: serviceTier(json) }),
       });
       function observeAccounting(json, receipt, completeResponse) {
         phase = "accounting";
@@ -310,7 +314,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       const receipt = providerAdapter && !redirect
         ? providerAdapter.jsonReceipt(json, proof, streaming ? null : response.status, response.headers.get("x-generation-id"))
         : null;
-      acknowledge(receipt, !redirect ? providerAdapter?.transportReceipt?.(response.headers, json) : null);
+      acknowledge(receipt, !redirect ? providerAdapter?.transportReceipt?.(response.headers, json) : null, json);
       const upstreamComplete = response.ok && Boolean(json) && !streaming && !redirect;
       const accounting = observeAccounting(json, receipt, upstreamComplete);
       if (!streaming && finalBody.tools && providerAdapter?.toolDiagnostics) {

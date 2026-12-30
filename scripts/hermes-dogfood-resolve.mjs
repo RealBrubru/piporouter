@@ -17,7 +17,8 @@ const REASONS = {
   resource_not_provisioned: "This resource is not provisioned.",
   submission_in_progress: "A submission is still open. If the gateway is running, wait two minutes. If it stopped abruptly, run ./manage recover first.",
   recovery_required: "The gateway stopped abruptly before. Run ./manage stop, ./manage recover for this resource and ./manage start first.",
-  exposure_period_unclear: "The submission was too close to midnight UTC, so its period is unclear. The resource stays blocked.",
+  exposure_period_unclear: "The recorded times do not fit the UTC day of the submission. The resource stays blocked.",
+  service_tier_incompatible: "OpenAI answered with another price tier, so the reservation does not limit the cost. The resource stays blocked.",
   exposure_unbounded: "What is known about the submission does not fit its reservation, so the exposure has no safe limit. The resource stays blocked.",
   state_changed: "The ledger changed at the same time. Repeat the command.",
   lane_busy: "Another operation is in progress. Repeat the command.", change_in_progress: "Another operation is in progress. Repeat the command.",
@@ -64,7 +65,9 @@ try {
     console.log(`- ${new Date(item.dispatchAt).toISOString()}: ${OUTCOMES[item.outcome]}${item.httpStatus === null ? "" : ` (HTTP ${item.httpStatus})`}. Reserved: ${amount(item.reserved)}.`);
   }
   console.log(`\nYou approve keeping ${amount(plan.proposed.retained)} as estimated exposure. It is not measured usage and not a confirmed charge.`);
-  console.log("It keeps counting in its own day, month and approval. No limit changes, nothing is released and no message is sent again.");
+  console.log("It counts in its own UTC day and in the next one, because OpenAI may have finished it later. Limits by month and by approval count it too.");
+  console.log("No limit changes, nothing is released and no message is sent again.");
+  if (plan.terms.includes("retain_tier_unknown")) console.log("The price tier of an answer is unknown. The reservation assumes the standard tier that was requested.");
   console.log("The real usage and charge stay unknown. OpenAI may have charged this submission.");
   for (const [label, room] of [["Local cap", after.local], ["Organization allowance", after.organization], ["Day", after.day], ["Month", after.month], ["Approved credits", after.grant]]) {
     if (room) console.log(`${label}: ${amount(room.used)} of ${amount(room.limit)} used or reserved.`);
