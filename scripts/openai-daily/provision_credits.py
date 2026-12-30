@@ -1,4 +1,8 @@
-"""Collect the second OpenAI organization's private inputs, or a new grant approval. The document goes only to the pipe."""
+"""Collect the second OpenAI organization's private inputs, or a new approval. The document goes only to the pipe.
+
+[DAILY_USD MONTHLY_USD YYYY-MM-DD]  provision with a local budget. Without them, asks for the grant shown in Billing.
+--renew [YYYY-MM-DD]                approve again, with the limits already stored.
+"""
 from datetime import datetime, timezone
 from decimal import Decimal
 import getpass
@@ -9,6 +13,8 @@ import sqlite3
 import stat
 import sys
 import time
+import urllib.parse
+import urllib.request
 import warnings
 
 import inventory
@@ -28,6 +34,56 @@ def provisioning():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def request(path, bearer, body=None):
+    """Answer and the organization that OpenAI says it belongs to."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), provisioning().NoRedirect())
+    headers = {"Authorization": "Bearer " + bearer, **({"Content-Type": "application/json"} if body is not None else {})}
+    data = None if body is None else json.dumps(body).encode()
+    with opener.open(urllib.request.Request(provisioning().ORIGIN + path, data=data, headers=headers), timeout=20) as response:
+        return json.load(response), response.headers.get("openai-organization")
+
+
+def every(path, bearer, organization=None, send=request):
+    """All pages of a listing, all from one organization."""
+    items, after = [], None
+    for _ in range(50):
+        query = {"limit": 100, **({"after": after} if after else {})}
+        page, owner = send(path + "?" + urllib.parse.urlencode(query), bearer)
+        organization = organization or owner
+        if not organization or owner != organization or page.get("object") != "list" or not isinstance(page.get("data"), list):
+            raise ValueError("listing")
+        items += page["data"]
+        if not page.get("has_more"):
+            return items, organization
+        if not page.get("last_id") or page["last_id"] == after:
+            raise ValueError("paging")
+        after = page["last_id"]
+    raise ValueError("paging")
+
+
+def inspect(admin_key, personal, send=request):
+    """Organization and active projects of the Admin key. Refuses the personal organization."""
+    projects, organization = every("/organization/projects", admin_key, send=send)
+    if not IDENTIFIER.fullmatch(organization) or organization == personal["organization"]:
+        raise PermissionError("personal")
+    return organization, [item for item in projects if item.get("status") == "active"
+                          and IDENTIFIER.fullmatch(str(item.get("id"))) and item["id"] != personal["project"]]
+
+
+def keys_of(admin_key, organization, project, send=request):
+    return every(f"/organization/projects/{project}/api_keys", admin_key, organization, send)[0]
+
+
+def locate(admin_key, issued, personal, send=request):
+    """The one active project whose key list has the issued key, as OpenAI reports it."""
+    key_id = issued["api_key"]["id"]
+    organization, projects = inspect(admin_key, personal, send)
+    found = [item["id"] for item in projects if any(key.get("id") == key_id for key in keys_of(admin_key, organization, item["id"], send))]
+    if len(found) != 1:
+        raise ValueError("project")
+    return organization, found[0]
 
 
 def verify_issued_key(issued, organization, project, admin_key, read, verify_project_key):
@@ -90,6 +146,21 @@ def authorization(reference, kind, balance, start, expiry, renewal, monthly_limi
             "acceptedAt": now, "validUntil": until, "source": "owner_declaration", "riskAccepted": True}
 
 
+def local_budget(end, monthly_limit, now=None):
+    """Permission to spend, not a fact about the credit. It ends when the given UTC day starts."""
+    now = int(time.time() * 1000) if now is None else now
+    until = utc_date(end)
+    if not now < until <= now + MAX_APPROVAL:
+        raise ValueError("end date")
+    # The ledger keeps an earlier start when usage must stay counted.
+    return {"source": "local_budget", "budgetStartsAt": now, "limitNanoUsd": str(int(monthly_limit)), "acceptedAt": now,
+            "validUntil": until, "riskAccepted": True}
+
+
+def usd(nano):
+    return f"{Decimal(nano).scaleb(-9).normalize():f}"
+
+
 def confirm_tariff(ask, terminal, settings, model):
     rates = settings["usdPerMillionTokens"]
     if ask(terminal, f"Do the current standard prices of {model} match USD {rates['input']} input (cache write included) and "
@@ -97,7 +168,34 @@ def confirm_tariff(ask, terminal, settings, model):
         sys.exit("The tariff was not accepted. Nothing was stored.")
 
 
-def ask_authorization(ask, terminal, settings, model):
+def approved_terms(settings):
+    return {"acceptedAt": int(time.time() * 1000), "policyRevision": "credits-1", "tariffRevision": "credits-1",
+            "approvedRates": settings["usdPerMillionTokens"], "approvedDailyNanoUsd": settings["dailyNanoUsd"],
+            "approvedMonthlyNanoUsd": settings["monthlyNanoUsd"]}
+
+
+def ask_local_budget(ask, terminal, settings, model, end):
+    try:
+        granted = local_budget(end, settings["monthlyNanoUsd"])
+    except ValueError:
+        sys.exit("The end date must be a future UTC day, as YYYY-MM-DD, at most 31 days away. Nothing was stored.")
+    rates = settings["usdPerMillionTokens"]
+    print(f"""
+Local budget for {model}, in this gateway only:
+  up to USD {usd(settings['dailyNanoUsd'])} a day, USD {usd(settings['monthlyNanoUsd'])} a month and USD {usd(granted['limitNanoUsd'])} in total
+  ends at {end} 00:00 UTC and does not renew
+  priced at USD {rates['input']} input and USD {rates['output']} output per million tokens
+The credit's balance, dates and real charge stay unknown. Other use is not seen, and OpenAI may charge
+after the credits run out. Approving again before the end keeps what was already used.
+""", file=sys.stderr)
+    if ask(terminal, "Are the current standard prices these or lower, and do you approve this budget? (type YES): ") != "YES":
+        sys.exit("Cancelled. Nothing was stored.")
+    return {**granted, **approved_terms(settings)}
+
+
+def ask_authorization(ask, terminal, settings, model, end=None):
+    if end is not None:
+        return ask_local_budget(ask, terminal, settings, model, end)
     confirm_tariff(ask, terminal, settings, model)
     print("Use the same reference and dates for the same grant. A new grant needs a distinct, non-overlapping window.", file=sys.stderr)
     try:
@@ -110,64 +208,81 @@ def ask_authorization(ask, terminal, settings, model):
             ask(terminal, "Renewal shown (monthly, none or unknown): "), settings["monthlyNanoUsd"])
     except (ValueError, ArithmeticError):
         sys.exit("Invalid or expired credit information. Nothing was stored.")
-    limit = Decimal(granted["limitNanoUsd"]).scaleb(-9).normalize()
     until = datetime.fromtimestamp(granted["validUntil"] / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    if ask(terminal, f"Approve a cumulative local cap of USD {limit:f} until {until}? External use is not seen, "
+    if ask(terminal, f"Approve a cumulative local cap of USD {usd(granted['limitNanoUsd'])} until {until}? External use is not seen, "
                      "and OpenAI may charge after the credits run out. (type YES): ") != "YES":
         sys.exit("Cancelled. Nothing was stored.")
-    return {**granted, "acceptedAt": int(time.time() * 1000), "policyRevision": "credits-1", "tariffRevision": "credits-1",
-            "approvedRates": settings["usdPerMillionTokens"], "approvedDailyNanoUsd": settings["dailyNanoUsd"],
-            "approvedMonthlyNanoUsd": settings["monthlyNanoUsd"]}
+    return {**granted, **approved_terms(settings)}
+
+
+def issuance_file(ask, terminal, home):
+    """The file saved by credits_key.py, when there is exactly one."""
+    found = sorted(home.glob("piporouter-credits-issuance.*/service-account.json"))
+    if len(found) == 1:
+        print(f"Issuance file: {found[0]}", file=sys.stderr)
+        return found[0]
+    return Path(ask(terminal, "Private file with the original service-account issuance: ")).expanduser()
 
 
 def main():
     root = Path(__file__).resolve().parent
-    renewing = sys.argv[1:] == ["--renew"]
+    arguments = sys.argv[1:]
+    renewing = arguments[:1] == ["--renew"]
+    if len(arguments) not in ((1, 2) if renewing else (0, 3)):
+        sys.exit("Usage: provision_credits.py [DAILY_USD MONTHLY_USD YYYY-MM-DD] | --renew [YYYY-MM-DD]")
+    end = arguments[-1] if len(arguments) > 1 else None
     all_settings = json.loads((root / "runtime/settings.json").read_text())
     settings = all_settings["openaiCredits"]
     common = provisioning()
     model = settings["model"].removeprefix("openai-credits/")
     if renewing:
         with open("/dev/tty", "r") as terminal:
-            json.dump(ask_authorization(common.ask, terminal, settings, model), sys.stdout)
+            json.dump(ask_authorization(common.ask, terminal, settings, model, end), sys.stdout)
         return
 
     if not common.MODEL.fullmatch(model):
         sys.exit("Invalid model.")
+    if end is not None:
+        try:
+            daily, monthly = map(nano_usd, arguments[:2])
+            if daily > monthly:
+                raise ValueError("limits")
+        except (ValueError, ArithmeticError):
+            sys.exit("Enter the daily and monthly limits in USD, the daily one not above the monthly one. Nothing was stored.")
+        settings = {**settings, "dailyNanoUsd": str(daily), "monthlyNanoUsd": str(monthly)}
     try:
         personal = personal_scope(root / "runtime/openai/db/data.sqlite")
     except (OSError, ValueError, sqlite3.Error):
         sys.exit("The personal OpenAI store could not be read, so the two organizations cannot be told apart. Nothing was stored.")
     rates = settings["usdPerMillionTokens"]
-    with open("/dev/tty", "r") as terminal:
-        organization = common.ask(terminal, "ID of the second OpenAI organization: ")
-        project = common.ask(terminal, "ID of the project that owns the existing key: ")
-        if not IDENTIFIER.fullmatch(organization) or not IDENTIFIER.fullmatch(project):
-            sys.exit("Invalid organization or project ID.")
-        if not personal or organization == personal["organization"] or project == personal["project"]:
-            sys.exit("The existing personal lane and a distinct organization and project are required.")
-        path = Path(common.ask(terminal, "Private file with the original service-account issuance: ")).expanduser()
-        granted = ask_authorization(common.ask, terminal, settings, model)
-
+    if not personal:
+        sys.exit("The personal OpenAI lane must be provisioned first. Nothing was stored.")
     try:
-        if not path.is_file() or stat.S_IMODE(path.stat().st_mode) & 0o077:
-            raise ValueError("private file required")
-        issued = json.loads(path.read_text())
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)
-            admin_key = getpass.getpass("Admin API key of the second organization (read-only, not stored): ")
-        if not admin_key or re.search(r"\s", admin_key):
-            raise ValueError("admin key required")
-        try:
-            key = verify_issued_key(issued, organization, project, admin_key, common.read_object, common.verify_project_key)
-        finally:
-            del admin_key
+        with open("/dev/tty", "r") as terminal:
+            path = issuance_file(common.ask, terminal, Path.home())
+            if not path.is_file() or stat.S_IMODE(path.stat().st_mode) & 0o077:
+                raise ValueError("private file required")
+            issued = json.loads(path.read_text())
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)
+                admin_key = getpass.getpass("Admin API key of the second organization (read-only, not stored): ")
+            if not admin_key or re.search(r"\s", admin_key):
+                raise ValueError("admin key required")
+            try:
+                organization, project = locate(admin_key, issued, personal)
+                key = verify_issued_key(issued, organization, project, admin_key, common.read_object, common.verify_project_key)
+            finally:
+                del admin_key
+            print(f"Verified by OpenAI: organization {organization}, project {project}.", file=sys.stderr)
+            granted = ask_authorization(common.ask, terminal, settings, model, end)
         credential = key["value"]
         common.read_object("/models", personal["credential"], expected_organization=personal["organization"])
         if credential == personal["credential"] or common.read_object(
                 f"/models/{model}", credential, expected_organization=organization).get("id") != model:
             raise ValueError("model or credential scope unverified")
-    except (OSError, ValueError, AttributeError, TypeError, getpass.GetPassWarning):
+    except PermissionError:
+        sys.exit("The issuance file is not readable, or this Admin key belongs to the personal organization. Nothing was stored.")
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, getpass.GetPassWarning):
         sys.exit("OpenAI did not verify the original issuance, active project key and model in the second organization. Nothing was stored.")
     observed = inventory.collect(all_settings["openai"])
     if not observed["complete"]:

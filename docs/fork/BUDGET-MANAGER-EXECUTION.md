@@ -33,7 +33,12 @@ as before.
   monthly budget. Approval expires at the recorded expiry or after 31 days.
   Reapproving the same grant retains its original window and usage. A different
   grant requires a known earlier expiry and a non-overlapping window.
-- Exposure since the grant start is calculated cost plus the full reservation
+- When the grant is not known, the owner may approve a `local_budget` instead: limits and
+  an end date of this gateway, at most 31 days ahead. It carries no grant facts, which stay
+  unknown. Approving it again before the end, or over a grant without a known expiry,
+  keeps the earlier start, so usage never restarts. After the end a new budget starts and
+  the calendar month limit still counts earlier usage.
+- Exposure since the grant or budget start is calculated cost plus the full reservation
   of anything unsettled. The grant, budget, tariff, inventory and absence of
   unresolved submissions are checked before planning and again at the barrier.
   Daily and monthly budgets also apply. The Collector does not establish

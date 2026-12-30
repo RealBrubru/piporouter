@@ -9,7 +9,7 @@ import { createOperationalGateway } from "@/lib/routing/operationalGateway.js";
 import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
 import { protectedGatewayFile } from "@/lib/routing/protectedGatewayStore.js";
 import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
-import { saveCreditAuthorization } from "@/lib/budget/openAiCredits.js";
+import { saveCreditAuthorization, validCreditAuthorization } from "@/lib/budget/openAiCredits.js";
 import { readOpenAiCreditsStatus } from "../../scripts/hermes-dogfood-openai.mjs";
 
 const upstream = vi.hoisted(() => ({ origin: null }));
@@ -168,6 +168,79 @@ describe("credits of a second organization", () => {
     renew({ limitNanoUsd: "1500000" });
     expect((await ask()).status).toBeGreaterThanOrEqual(400);
     expect(calls).toBe(1);
+  });
+
+  describe("under a local budget, with the grant unknown", () => {
+    const END = today + 3 * DAY;
+    const budget = (extra = {}) => {
+      const { policyRevision, tariffRevision, approvedRates, approvedDailyNanoUsd, approvedMonthlyNanoUsd } = approval();
+      return { source: "local_budget", budgetStartsAt: START, limitNanoUsd: "1500000", acceptedAt: START, validUntil: END, riskAccepted: true,
+        policyRevision, tariffRevision, approvedRates, approvedDailyNanoUsd, approvedMonthlyNanoUsd, ...extra };
+    };
+    const approve = authorization => saveCreditAuthorization(db, { connectionId: db.get("SELECT id FROM providerConnections").id, scopeId, authorization, now: () => clock });
+    const again = extra => approve(budget({ budgetStartsAt: clock, acceptedAt: clock, ...extra }));
+
+    it("keeps what was used when approved again, and starts over only after the end", async () => {
+      provision(budget());
+      await open();
+      expect((await ask()).status).toBe(200); // USD 0.00037 of 0.0015. The next turn would reserve USD 0.0012288.
+      clock += MINUTE;
+      expect((await ask()).status).toBeGreaterThanOrEqual(400);
+      again({ validUntil: END + DAY }); // a later date is not more money
+      expect((await ask()).status).toBeGreaterThanOrEqual(400);
+      expect(JSON.parse(db.get("SELECT value FROM kv WHERE scope='openAiCreditAuthorizations'").value)).toMatchObject({ budgetStartsAt: START, validUntil: END + DAY });
+      // Real grant facts cannot hide the usage either.
+      clock += MINUTE;
+      expect(() => renew({ grantStartsAt: clock, declaredExpiresAt: null, validUntil: clock + DAY })).toThrow("credit_grant_overlap");
+      clock = END + DAY - MINUTE;
+      expect((await ask()).code).toBe("credit_authorization_expired");
+      clock = END + DAY + MINUTE; // it never renews by itself
+      expect((await ask()).code).toBe("credit_authorization_expired");
+      expect(calls).toBe(1);
+      again({ validUntil: clock + DAY });
+      expect((await ask()).status).toBe(200);
+      expect(commitments().filter(row => row.state === "measured")).toHaveLength(2);
+      expect(db.get("SELECT COUNT(*) AS n FROM kv WHERE scope='openAiCreditAuthorizationHistory'").n).toBe(2);
+    });
+
+    it("continues the usage of a grant whose end is unknown", async () => {
+      provision(approval({ limitNanoUsd: "1500000", declaredExpiresAt: null }));
+      await open();
+      expect((await ask()).status).toBe(200);
+      clock = START + 11 * DAY;
+      again({ validUntil: clock + DAY });
+      expect((await ask()).status).toBeGreaterThanOrEqual(400);
+      expect(calls).toBe(1);
+    });
+
+    it("does not hide an unresolved submission", async () => {
+      provision(budget());
+      await open();
+      respond = res => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ model })); };
+      await ask();
+      expect(() => again({ validUntil: END + DAY })).toThrow("unresolved_submission");
+      expect((await ask()).code).toBe("unresolved_submission");
+    });
+
+    it("reports the balance, dates and charge as unknown", async () => {
+      provision(budget());
+      await open();
+      const inventoryFile = join(directory, "inventory.json"), admissionFile = join(directory, "admission.json");
+      writeFileSync(inventoryFile, JSON.stringify({ complete: true, stores: 1, observedAt: clock, storeDigests: [store], fingerprints: [] }));
+      writeFileSync(admissionFile, JSON.stringify({ reason: null, admission: null }));
+      expect(await readOpenAiCreditsStatus({ root: root(), inventoryFile, admissionFile, settings }, clock)).toMatchObject({ admission: "open",
+        providerBalance: "unknown", providerReportedCharge: "unknown", grant: { source: "local budget approved by the owner", kind: "unknown",
+          declaredBalanceUsd: null, declaredRenewal: "unknown", declaredExpiry: "unknown", limitUsd: "0.0015", approvedUntil: new Date(END).toISOString() } });
+    });
+
+    it.each([
+      ["a guessed balance", { observedBalanceNanoUsd: "5000000000" }],
+      ["no end within 31 days", { validUntil: START + 32 * DAY }],
+      ["a total above the monthly limit", { limitNanoUsd: "1000000001" }],
+      ["no accepted risk", { riskAccepted: false }],
+    ])("does not provision with %s", (_label, extra) => {
+      expect(() => provision(budget(extra))).toThrow();
+    });
   });
 
   it("blocks an expired credential and a price revision before dispatch", async () => {
@@ -340,9 +413,9 @@ def send(path, bearer, body=None, org="org_second"):
 meta = {"object": "organization.project.api_key", "id": "key_1", "status": "active", "owner_project_access": "active", "created_at": 11,
         "owner": {"type": "service_account", "service_account": {"id": "svc_1"}}, "expires_at": None}
 read = lambda path, bearer, *, expected_organization: meta
-organization, projects = c.inspect("admin", personal, send)
-refused = outcome(lambda: c.inspect("admin", personal, lambda *a, **k: send(*a, **k, org="org_personal")))
-mixed = outcome(lambda: c.keys_of("admin", "org_second", "proj_1", lambda *a: send(*a, org="org_third")))
+organization, projects = p.inspect("admin", personal, send)
+refused = outcome(lambda: p.inspect("admin", personal, lambda *a, **k: send(*a, **k, org="org_personal")))
+mixed = outcome(lambda: p.keys_of("admin", "org_second", "proj_1", lambda *a: send(*a, org="org_third")))
 reads_only = all(body is None for _, body in sent)
 folder = tempfile.mkdtemp()
 with contextlib.redirect_stderr(io.StringIO()) as shown:
@@ -352,6 +425,78 @@ print(json.dumps([organization, [p["id"] for p in projects], refused, mixed, rea
   json.load(open(target)) == issued, unverified, len(os.listdir(folder)), "synthetic-issued-value" in shown.getvalue()]))`))
       .toEqual(["org_second", ["proj_1"], "PermissionError", "ValueError", true,
         ["/organization/projects/proj_1/service_accounts", { name: "piporouter-credits" }], "0o600", true, "ValueError", 2, false]);
+  });
+
+  it("asks only for the Admin key and the approval of a local budget", () => {
+    // The real program in a pseudo-terminal, with OpenAI and the conventional inventory replaced.
+    const home = mkdtempSync(join(tmpdir(), "credits-home-"));
+    try {
+      const issuance = join(home, "piporouter-credits-issuance.x"), instance = join(home, "instance");
+      for (const path of [issuance, join(instance, "runtime")]) mkdirSync(path, { recursive: true });
+      const issued = { object: "organization.project.service_account", id: "svc_1", api_key: { object: "organization.project.service_account.api_key",
+        id: "key_1", created_at: 11, value: "synthetic-issued-value" } };
+      writeFileSync(join(issuance, "service-account.json"), JSON.stringify(issued), { mode: 0o600 });
+      const { openai, openaiCredits } = JSON.parse(readFileSync(resolve("..", "scripts/hermes-dogfood/templates/settings.json"), "utf8"));
+      writeFileSync(join(instance, "runtime/settings.json"), JSON.stringify({ openai, openaiCredits }));
+      writeFileSync(join(instance, "runtime/client.key"), localKey);
+      const run = (daily, monthly, days, admin = "admin-secret") => python(`
+import os, pty, sys, time
+from pathlib import Path
+end = time.strftime("%Y-%m-%d", time.gmtime(time.time() + ${days} * 86400))
+output = ${JSON.stringify(join(home, "output"))}
+pid, tty = pty.fork()
+if pid == 0:
+    code = 1
+    try:
+        common, scope = p.provisioning(), {"organization": "org_personal", "project": "proj_personal", "credential": "personal-secret"}
+        meta = {"object": "organization.project.api_key", "id": "key_1", "status": "active", "owner_project_access": "active", "created_at": 11,
+                "owner": {"type": "service_account", "service_account": {"id": "svc_1"}}, "expires_at": None}
+        def read(path, bearer, *, expected_organization=None):
+            assert expected_organization == ("org_personal" if bearer == "personal-secret" else "org_second")
+            return {"id": "${model}"} if path.startswith("/models/") else meta
+        common.read_object = read
+        def send(path, bearer, body=None):
+            assert body is None
+            rows = [{"id": "proj_a", "status": "active"}, {"id": "proj_b", "status": "active"}] if path.startswith("/organization/projects?") else \\
+                [{"id": "key_1"}] if "/proj_b/" in path else [{"id": "key_other"}]
+            return {"object": "list", "data": rows}, "org_personal" if bearer == "personal-admin" else "org_second"
+        p.provisioning, p.personal_scope = lambda: common, lambda _store: scope
+        p.locate.__defaults__ = (send,)
+        p.inventory.collect = lambda _settings: {"complete": True, "fingerprints": [], "storeDigests": ["a" * 64]}
+        p.__file__, sys.argv = ${JSON.stringify(join(instance, "provision_credits.py"))}, ["provision", "${daily}", "${monthly}", end]
+        os.environ["HOME"], sys.stdout = ${JSON.stringify(home)}, open(output, "w")
+        p.main()
+        sys.stdout.close()
+        code = 0
+    except SystemExit as stop:
+        print(stop, file=sys.stderr, flush=True)
+    finally:
+        os._exit(code)
+screen, answers = "", [("not stored): ", "${admin}"), ("(type YES): ", "YES")]
+while True:
+    try: part = os.read(tty, 4096).decode()
+    except OSError: break
+    if not part: break
+    screen += part
+    if answers and answers[0][0] in screen.split("\\x00")[-1]:
+        time.sleep(0.2)
+        os.write(tty, (answers.pop(0)[1] + "\\n").encode())
+        screen += "\\x00"
+status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+print(json.dumps([status, screen, json.load(open(output)) if status == 0 else None, end]))`);
+      const [status, screen, document, end] = run("5", "90", 17);
+      expect([status, screen]).toEqual([0, expect.stringContaining("up to USD 5 a day, USD 90 a month")]);
+      expect(screen).toContain("organization org_second, project proj_b");
+      expect(screen).not.toMatch(/admin-secret|synthetic-issued-value|personal-secret/);
+      expect(document.policy).toMatchObject({ dailyLimit: "5000000000", monthlyLimit: "90000000000" });
+      expect(document.credits.identity).toMatchObject({ organizationId: "org_second", projectId: "proj_b", apiKeyId: "key_1", serviceAccountId: "svc_1" });
+      expect(document.credits.authorization).toMatchObject({ source: "local_budget", limitNanoUsd: "90000000000", validUntil: Date.parse(end) });
+      expect(validCreditAuthorization(document.credits.authorization)).toBe(true);
+      for (const [args, message] of [[["90", "5", 17], "not above the monthly"], [["5", "90", 40], "at most 31 days"], [["5", "90", 0], "future UTC day"],
+        [["5", "90", 17, "personal-admin"], "belongs to the personal organization"]]) {
+        expect(run(...args)).toEqual([1, expect.stringContaining(message), null, expect.anything()]);
+      }
+    } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
   it("ends an approval at the declared expiry, or after 31 days when unknown", () => {
@@ -377,7 +522,11 @@ describe("instance launchers", () => {
     const stub = (name, text) => { writeFileSync(join(bin, name), "#!/bin/bash\n" + text); chmodSync(join(bin, name), 0o755); };
     stub("systemctl", "exit 3\n");
     // Runs the real initialization outside a container. The first run fails after the ledger exists.
+    // The settings step runs its own program, over this instance.
     stub("docker", `[[ $1 == run ]] || exit 1
+if [[ " $* " == *" --input-type=module "* ]]; then
+  code=\${@: -1}; code=\${code//\\/code\\//${resolve("..")}/}; exec "${process.execPath}" --input-type=module -e "\${code//\\/state/${instance}/runtime}"
+fi
 target=\${@: -1}; target=${instance}/runtime\${target#/state}
 "${process.execPath}" --import 'data:text/javascript,Date.now=()=>${START}' ${resolve("..", "scripts/budget-manager-pilot.mjs")} init "$target" || exit 1
 [[ -e ${instance}/failed ]] || { touch ${instance}/failed; exit 1; }
@@ -386,10 +535,15 @@ target=\${@: -1}; target=${instance}/runtime\${target#/state}
     writeFileSync(join(instance, "runtime/runner-image"), "sha256:" + "a".repeat(64) + "\n");
     writeFileSync(join(instance, "input.json"), JSON.stringify(provisioningInput(approval())));
     writeFileSync(join(instance, "provision_credits.py"), `print(open(${JSON.stringify(join(instance, "input.json"))}).read())`);
-    const run = () => spawnSync("bash", [join(instance, "manage"), "provision-openai-credits"],
+    const others = { dailyNanoUsd: "1", openai: { localCap: 1 } };
+    writeFileSync(join(instance, "runtime/settings.json"), JSON.stringify({ ...others, openaiCredits: { model, dailyNanoUsd: "5", monthlyNanoUsd: "6" } }));
+    const run = () => spawnSync("bash", [join(instance, "manage"), "provision-openai-credits", "0.1", "1", "2027-01-16"],
       { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: instance }, encoding: "utf8" });
     expect(run().status).not.toBe(0);
-    expect(readdirSync(join(instance, "runtime"))).toEqual(["runner-image"]);
+    expect(readdirSync(join(instance, "runtime"))).toEqual(["runner-image", "settings.json", "settings.lock"]);
+    // The approved limits, and nothing else, reach the settings that the lane compares with its store.
+    expect(JSON.parse(readFileSync(join(instance, "runtime/settings.json"), "utf8"))).toEqual({ ...others,
+      openaiCredits: { model, dailyNanoUsd: settings.dailyNanoUsd, monthlyNanoUsd: settings.monthlyNanoUsd } });
     mkdirSync(join(instance, "runtime/.openai-credits.provisioning")); // left by a killed attempt
     expect(run()).toMatchObject({ status: 0, stdout: expect.stringContaining("lane provisioned") });
     const ledger = readFileSync(join(published, "db/data.sqlite"));

@@ -79,7 +79,7 @@ export const setup = {
   openai: { needs: ["A dedicated service account key, with its original creation response.", "An Admin key of the organization, used once and not stored.",
     "The conventional PipoRouter databases listed in the settings file."], command: "./manage provision-openai" },
   "openai-credits": { needs: ["The personal organization already set up.", "A dedicated key of the second organization, with its original creation response.",
-    "An Admin key of that organization, used once and not stored.", "The balance and dates shown in Billing."], command: "./manage provision-openai-credits" },
+    "An Admin key of that organization, used once and not stored.", "The daily and monthly limits in USD and the end date that you approve."], command: "./manage provision-openai-credits DAILY_USD MONTHLY_USD YYYY-MM-DD" },
 };
 
 /** Nano-USD as an integer string, or null. Accepts a comma or a dot. */
