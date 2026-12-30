@@ -129,9 +129,11 @@ provisioned. The OpenRouter Hermes instance is the target.
    `gpt-5.6-luna` lines of that project, covering 702 input and 12 output tokens, and
    Usage shows no other key for that model in the project. OpenAI sends no completeness
    marker, so a later adjustment stays possible.
-3. **Daily resource reconciliation and end-of-day summary** (issue #36). Implemented:
-   `./manage summary` and a Budgets card, read-only over the existing Collector and
-   ledgers. It waits for review and for the update of the operational instance.
+3. **Daily resource reconciliation and end-of-day summary** (issue #36). Accepted in
+   operation on 2026-12-30: `./manage summary` and the Budgets card run in the existing
+   Hermes instance and its read-only Dashboard, over the existing Collector and ledgers.
+   A closed day and the current day were read, with no new inference. The merge of PR #41
+   is pending.
    [Usage and meaning](HERMES-DOGFOODING.md#daily-resource-summary)
 4. **Credits of the second authorized organization** (issue #35), as an independent
    financial scope. Implemented, verified in loopback and merged in PR #40. It waits for
@@ -153,6 +155,14 @@ provisioned. The OpenRouter Hermes instance is the target.
 
 ### Daily summary backlog
 
+- **External usage and the local cap.** A window sealed before midnight counts only this
+  gateway's submissions. After a restart during the day, the same window also counts what
+  other keys of the organization already used, so the lane can lose its capacity until
+  the next UTC day although nothing was sent through it. Decide on one rule for both cases.
+- **Admission status without capacity.** `./manage status` reports `open` when the evidence
+  is valid, even if the local cap has no room and every request is refused before dispatch.
+  Show the exhausted capacity. Right after `./manage start`, the status can also still show
+  the previous `closed: stopped` for a few seconds.
 - Collector coverage of providers other than OpenAI. OpenRouter appears through the
   gateway ledger and the charge in each response. Gemini, Copilot and Anthropic evidence
   stays in its own views.
