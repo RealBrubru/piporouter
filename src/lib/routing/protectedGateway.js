@@ -142,11 +142,13 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   const sharedOrganization = mode === "quota_guard" && config.connectionIds.length === 1 ? db.get(`SELECT b.organizationId
     FROM quotaConnectionBindings b JOIN quotaGuardPolicies p ON p.organizationId=b.organizationId
     WHERE b.connectionId=? AND b.validTo IS NULL AND json_extract(p.settings,'$.sharedAllowance')=1`, [config.connectionIds[0]])?.organizationId : undefined;
-  const refreshSharedUsage = (persist = true) => {
+  // Every check publishes a newer valid report first, inspection included. Otherwise a selection
+  // between two maintenance cycles would refuse a lane that a submission would open.
+  const refreshSharedUsage = () => {
     if (!sharedOrganization) return true;
     if (closing) return false;
     const at = now(), usage = latestUsage(at);
-    return Boolean(usage && recordSharedUsage(db, sharedOrganization, Math.floor(at / DAY) * DAY, usage, { persist }));
+    return Boolean(usage && recordSharedUsage(db, sharedOrganization, Math.floor(at / DAY) * DAY, usage));
   };
 
   async function admit() {
@@ -183,7 +185,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   }
 
   /** Null when the request may reach the planner. */
-  function gate(request, action) {
+  function gate(request) {
     if (!isProtectedGatewayChat(request)) return refuse(403, "protected_route_unsupported", mode);
     if (!hasProtectedOpenAiAuth(request)) return refuse(401, "protected_bearer_required", mode);
     const presented = request.headers.get("authorization").split(/[ \t]+/)[1];
@@ -200,13 +202,13 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     if (!windowOpen()) {
       return refuse(503, "protected_utc_admission_unavailable", mode);
     }
-    if (!refreshSharedUsage(action !== "inspect")) return refuse(403, "shared_usage_unavailable", mode);
+    if (!refreshSharedUsage()) return refuse(403, "shared_usage_unavailable", mode);
     return null;
   }
 
   async function route(request, action, isApproved) {
     if (isApproved && !isApproved()) return refuse(403, "automatic_routing_not_approved", mode);
-    const refusal = gate(request, action);
+    const refusal = gate(request);
     if (refusal) return refusal;
     if (!executor[action]) return refuse(501, "protected_inspection_unsupported", mode);
     const canonicalRequest = new Request("http://127.0.0.1/v1/chat/completions", {

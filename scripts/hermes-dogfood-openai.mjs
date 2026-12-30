@@ -69,7 +69,7 @@ export async function createOpenAiLane({ root, inventoryFile, admissionFile, set
 }
 
 /** Room left today under each limit, by the ledger's own rules. The shortest turn with a full-size answer must fit. */
-async function guardCapacity(db, { priorUsage, at }) {
+async function guardCapacity(db, { priorUsage, acceptedUsage, at }) {
   const { estimateOpenAiGuardSubmission } = await import("../src/lib/quota/openAiGuardEstimate.js");
   const { createQuotaEnforcementRepository } = await import("../src/lib/db/repos/quotaEnforcementRepo.js");
   const { organizationId, groupId, settings } = db.get("SELECT organizationId,groupId,settings FROM quotaGuardPolicies LIMIT 1");
@@ -77,7 +77,7 @@ async function guardCapacity(db, { priorUsage, at }) {
   const shortest = BigInt(estimateOpenAiGuardSubmission(JSON.stringify({ model: estimator.model, messages: [{ role: "user", content: "" }],
     max_completion_tokens: estimator.maxCompletionTokens, stream: false, n: 1, reasoning_effort: estimator.reasoningEffort }), estimator, at).estimate.tokens);
   const { reason, local = null, organization = null } = createQuotaEnforcementRepository(db, { now: () => at, mode: "quota_guard" })
-    .inspectGuardCapacity({ organizationId, groupId, priorUsage }, at);
+    .inspectGuardCapacity({ organizationId, groupId, priorUsage, acceptedUsage }, at);
   const full = room => room !== null && BigInt(room.available) < shortest;
   return { separate: JSON.parse(settings).sharedAllowance === true, local, organization,
     reason: reason ?? (full(local) ? "quota_exhausted" : full(organization) ? "shared_allowance_exhausted" : null) };
@@ -109,15 +109,17 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
       : issued.some(row => row.expiresAt !== null && row.expiresAt <= at) ? "credential_expired" : null;
     const bodyProblem = await bodyLimitProblem(settings);
     const prior = receipt?.priorUsage;
-    const capacity = await guardCapacity(db, { priorUsage: prior, at });
-    let currentSharedUsage = true, usageReportedAt = prior?.observedAt ?? null;
-    if (capacity.separate) {
-      const { reportedGuardUsage, recordSharedUsage } = await import("../src/lib/quota/quotaGuardCoverage.js");
+    let currentSharedUsage = true, usageReportedAt = prior?.observedAt ?? null, acceptedUsage = null;
+    const shared = db.get("SELECT organizationId FROM quotaGuardPolicies WHERE json_extract(settings,'$.sharedAllowance')=1 LIMIT 1");
+    if (shared) {
+      // The report that the gateway would publish and count at the next request, by the same check.
+      const { checkSharedUsage, reportedGuardUsage } = await import("../src/lib/quota/quotaGuardCoverage.js");
       const observation = reportedGuardUsage(db, fleet, inventory, at);
-      const { organizationId } = db.get("SELECT organizationId FROM quotaGuardPolicies LIMIT 1");
       usageReportedAt = observation?.observedAt ?? null;
-      currentSharedUsage = Boolean(observation && recordSharedUsage(db, organizationId, today, observation, { persist: false }));
+      currentSharedUsage = Boolean(observation && checkSharedUsage(db, shared.organizationId, today, observation));
+      if (currentSharedUsage) acceptedUsage = observation;
     }
+    const capacity = await guardCapacity(db, { priorUsage: prior, acceptedUsage, at });
     return { ...output,
       admission: unresolved ? "closed: unresolved submission" : state?.reason ? "closed: " + state.reason
         : bodyProblem || credentialProblem ? "closed: " + (bodyProblem ?? credentialProblem) : !window ? "closed: not started"

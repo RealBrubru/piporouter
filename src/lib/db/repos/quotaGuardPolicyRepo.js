@@ -158,21 +158,21 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
     return { policyRevision: row.revision, evidenceRevision, validUntil: Math.min(source.validUntil, window.end, usage.validUntil ?? Infinity) };
   }
 
-  function readUsage(settings, organizationId, window, at, ledger, prior) {
-    const live = settings.sharedAllowance === true ? readSharedUsage(db, organizationId, window, at) : null;
+  function readUsage(settings, organizationId, window, at, ledger, prior, accepted = null) {
+    const live = settings.sharedAllowance === true ? accepted ?? readSharedUsage(db, organizationId, window, at) : null;
     if (settings.sharedAllowance === true && !live) return { reason: "shared_usage_unavailable" };
     return { ...guardUsage({ ...settings, prior, live, observed: ledger.observed, pending: ledger.pending }),
       ...(live ? { validUntil: live.observedAt + PRIOR_USAGE_MAX_AGE } : {}) };
   }
 
-  /** Room under each limit for a status. It never admits a submission. */
-  function capacity(ctx, ledger, prior, at) {
+  /** Room under each limit for a status. It never admits a submission. `accepted` is a checked report not yet published. */
+  function capacity(ctx, ledger, prior, at, accepted) {
     const [organizationId, groupId, , start] = ctx.scope;
     const row = read(organizationId, groupId);
     if (!row?.acceptance || row.basePolicyDigest !== ctx.policy.digest) return { reason: "guard_policy_unavailable" };
     const settings = JSON.parse(row.settings);
     if (settings.source !== "local_only") return { reason: "guard_policy_unavailable" };
-    const usage = readUsage(settings, organizationId, { start, end: start + DAY }, at, ledger, prior);
+    const usage = readUsage(settings, organizationId, { start, end: start + DAY }, at, ledger, prior, accepted);
     if (usage.reason) return usage;
     const room = (limit, used) => ({ limit: String(limit), used: String(used), available: String(limit > used ? limit - used : 0n) });
     return { reason: null, local: room(guardCapAfterMargin(BigInt(settings.localCap), decimal(ctx.policy.config.safetyMargin)), usage.local),

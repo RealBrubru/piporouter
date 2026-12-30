@@ -319,10 +319,42 @@ describe("local cap and organization allowance counted separately", () => {
     expect(db.get("SELECT value FROM kv WHERE scope='quotaGuardSharedUsage'").value).toBe(earlier);
     usage = () => reported(0, 0).map(item => ({ ...item, counts: { [other]: "600000" } }));
     const input = request({ model: `openai/${model}`, max_completion_tokens: 1024, messages: [{ role: "user", content: "hello" }] });
-    expect((await gateway.inspect(input)).status).toBe(403);
-    expect(db.get("SELECT value FROM kv WHERE scope='quotaGuardSharedUsage'").value).toBe(earlier);
+    expect((await gateway.inspect(input)).status).toBe(204);
     expect((await ask()).status).toBe(200);
     expect(calls).toBe(1);
+  });
+
+  it("stays available when the Collector reports between two maintenance cycles", async () => {
+    separate();
+    usage = () => reported(500_000, 0);
+    await open();
+    const saved = () => db.get("SELECT value FROM kv WHERE scope='quotaGuardSharedUsage'").value;
+    const inspect = async () => (await gateway.inspect(request({ model: `openai/${model}`, max_completion_tokens: 1024,
+      messages: [{ role: "user", content: "hello" }] }))).status;
+    const same = saved();
+    // Same total, newer report, no maintenance yet: status and selection agree, and the status only reads.
+    clock += 15 * MINUTE;
+    expect(await status()).toMatchObject({ admission: "open", usageReportedAt: clock, capacity: { organizationTokens: { used: "500120" } } });
+    expect(saved()).toBe(same);
+    expect(await inspect()).toBe(204);
+    expect(JSON.parse(saved()).observedAt).toBe(clock);
+    // A newer total counts at once, in the status and in the selection.
+    clock += MINUTE;
+    usage = () => reported(8_000_000, 0);
+    expect(await status()).toMatchObject({ admission: "closed: shared_allowance_exhausted", capacity: { organizationTokens: { available: "0" } } });
+    expect(await inspect()).toBe(403);
+    // A lower, missing or stale report still closes both and never replaces the last good one.
+    const last = saved();
+    for (const report of [() => reported(7_000_000, 0), () => [], () => reported(8_000_000, 31 * MINUTE),
+      () => [...reported(8_000_000, 0), ...reported(8_000_001, 0)]]) {
+      clock += MINUTE;
+      usage = report;
+      expect((await status()).admission).toBe("closed: shared_usage_unavailable");
+      expect(await inspect()).toBe(403);
+      expect(await ask()).toEqual({ status: 403, code: "shared_usage_unavailable" });
+      expect(saved()).toBe(last);
+    }
+    expect([calls, db.get("SELECT COUNT(*) AS n FROM inferenceAttempts").n]).toEqual([0, 0]);
   });
 
   it("blocks a reservation if the Collector changes before the dispatch barrier", async () => {
