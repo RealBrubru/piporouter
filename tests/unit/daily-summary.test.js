@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -27,9 +27,9 @@ function store(name) {
   writeFileSync(join(root, name, "db/.quota-guard-isolated"), "", { mode: 0o600 });
   chmodSync(file, 0o600);
   const insert = (table, row) => raw.prepare(`INSERT INTO ${table}(${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`).run(...Object.values(row));
-  return { raw, insert, attempt(id, { provider = "openai", when = day + 1000, state = "closed", usage, receipt, sent = model } = {}) {
+  return { raw, insert, attempt(id, { provider = "openai", when = day + 1000, state = "closed", usage, receipt, sent = model, connectionId = null } = {}) {
     insert("inferenceRequests", { id: "r" + id, route: "x", receivedAt: when });
-    insert("inferenceAttempts", { id, requestId: "r" + id, epochId: "e", provider, purpose: "primary", dispatchAt: when, state,
+    insert("inferenceAttempts", { id, requestId: "r" + id, epochId: "e", provider, connectionId, purpose: "primary", dispatchAt: when, state,
       outcome: state === "closed" ? "completed" : state === "uncertain" ? "timeout" : null, version: 1 });
     [["dispatch", { sentModel: sent }], ["acknowledge", receipt && { providerReceipt: receipt }], ["usage", usage]].forEach(([kind, details], index) => {
       if (details) insert("inferenceAttemptEvents", { attemptId: id, eventId: kind, version: index + 1, kind, state: "closed",
@@ -38,24 +38,25 @@ function store(name) {
   } };
 }
 const measured = (inputTokens, outputTokens) => ({ quality: "measured", completeness: "complete", inputTokens: String(inputTokens), outputTokens: String(outputTokens) });
-function guardStore(entries) {
+function guardStore(entries, prepare = () => {}) {
   const db = store("openai");
   db.insert("quotaOrganizations", { id: "pilot", provider: "openai", externalId: "org_personal", credentialRef: "ref:x", enabled: 0,
     config: JSON.stringify({ groups: [{ id: "lane-group", limit: 10_000_000, models: [model] }] }) });
   db.insert("quotaConnectionBindings", { organizationId: "pilot", connectionId: "c", apiKeyId: "key_gateway", projectId: "proj_gateway", validFrom: 0 });
   db.insert("quotaGuardPolicies", { organizationId: "pilot", groupId: "lane-group", revision: "1", basePolicyDigest: "d", settings: '{"localCap":"1000000"}' });
-  entries.forEach(({ usage, state = "measured", when = day + 1000, estimate = "5000" }, index) => {
+  entries.forEach(({ usage, state = "measured", when = day + 1000, estimate = "5000", owner = "pilot" }, index) => {
     db.attempt("a" + index, { usage, when, state: state === "dispatch_possible" ? "uncertain" : "closed" });
-    db.insert("quotaEnforcementDecisions", { attemptId: "a" + index, organizationId: "pilot", groupId: "lane-group", unit: "tokens", windowStart: when - when % DAY,
+    db.insert("quotaEnforcementDecisions", { attemptId: "a" + index, organizationId: owner, groupId: "lane-group", unit: "tokens", windowStart: when - when % DAY,
       policyDigest: "d", mode: "quota_guard", guardPolicyRevision: "1", guardEvidenceRevision: "1", submission: JSON.stringify({ estimate: { tokens: estimate } }),
       decidedAt: when, state, ...(state === "measured" ? { measured: "714", usageEventId: "usage", attributionEvidenceId: "x" } : {}) });
   });
+  prepare(db);
   db.raw.close();
 }
 function budgetStore(name, provider, entries, prepare = () => {}) {
   const db = store(name);
   entries.forEach(({ usage, receipt, state = "measured", amount = "0", reserved = "2000000" }, index) => {
-    db.attempt("b" + index, { provider, usage, receipt, sent: "vendor/model" });
+    db.attempt("b" + index, { provider, usage, receipt, sent: "vendor/model", connectionId: "c" });
     db.insert("budgetCommitments", { attemptId: "b" + index, scopeId: "s", period: "2027-01", day: "2027-01-14", policyRevision: "1", provider, model: "vendor/model",
       tariffRevision: "1", estimateInput: "{}", reserved, createdAt: day, updatedAt: day, state, ...(state !== "released" ? { barrierEventId: "dispatch" } : {}),
       ...(state === "measured" ? { measured: amount, usageEventId: "usage", attributionEvidenceId: "x" } : {}) });
@@ -136,8 +137,8 @@ describe("daily summary", () => {
       { usage: measured(20, 5), amount: "2500" },
       { state: "dispatch_possible", receipt: { attributable: true, reportedCostUsd: "0.5" } }, { state: "released" }]);
     const summary = build([]);
-    expect(lane(summary, "openrouter").rows).toEqual([expect.objectContaining({ submissions: 4, releasedOrRejected: 1, calculatedCostUsd: "0.000004",
-      reportedChargeUsd: "0.00000001239", reportedChargeUnknown: 1, pending: { submissions: 1, reservedUsd: "0.002", reservedUsdUnknown: 0 } })]);
+    expect(lane(summary, "openrouter").rows).toEqual([expect.objectContaining({ submissions: 4, settled: 2, releasedOrRejected: 1, calculatedCostUsd: "0.000004", calculatedCostUnknown: 1,
+      reportedChargeUsd: "0.50000001239", reportedChargeUnknown: 1, pending: { submissions: 1, reservedUsd: "0.002", reservedUsdUnknown: 0 } })]);
     expect(lane(summary, "openai").state).toBe("not_provisioned");
     expect(codes(summary)).toContain("no_collected_organization");
   });
@@ -189,8 +190,13 @@ describe("daily summary", () => {
     // A later failure keeps the last successful observation and is reported.
     const failed = observed(null, { outcome: "error" });
     const attempt = { ...failed.lastAttempt, finishedAt: seconds.end * 1000 };
-    const provider = usageOf(old, organization({ ...failed, lastAttempt: attempt, lastSuccess: null }));
-    expect(provider).toMatchObject({ usage: [{ inputTokens: "702" }], evidence: [{ reasons: ["last_collection_failed"] }, {}] });
+    const failure = organization({ ...failed, lastAttempt: attempt, lastSuccess: null });
+    // The store that holds the bucket has since collected only later days. That attempt must not hide the failure.
+    const movedOn = organization({ ...old.usage, lastAttempt: { outcome: "success", window: nextDay, finishedAt: at },
+      lastSuccess: { collectionId: "next", window: nextDay, collectedAt: at } }, old.costs);
+    for (const stores of [[old, failure], [movedOn, failure], [failure, movedOn]]) {
+      expect(usageOf(...stores)).toMatchObject({ usage: [{ inputTokens: "702" }], evidence: [{ reasons: ["last_collection_failed"] }, {}] });
+    }
   });
 
   it("flags partial tokens and reservations, and compares only complete ledger usage", () => {
@@ -207,6 +213,58 @@ describe("daily summary", () => {
     expect(summary.comparisons[0]).toMatchObject({ status: "ledger_usage_incomplete", ledger: { outputTokens: null }, difference: { outputTokens: null } });
     const text = formatDailySummary(summary);
     for (const line of ["802 in + 12 (partial, 1 unknown) out", "5,007 (partial, 1 unknown) estimated tokens", "USD 0.002 (partial, 1 unknown)"]) expect(text).toContain(line);
+  });
+
+  it("shows usage measured on a pending submission without settling it", () => {
+    const partial = { quality: "measured", completeness: "partial", inputTokens: "50", outputTokens: null };
+    guardStore([{ usage: measured(702, 12) }, { usage: measured(100, 5), state: "dispatch_possible" }]);
+    const rows = [usageRow({ input_tokens: 802, output_tokens: 17, num_model_requests: 2 })];
+    const summary = build([organization(observed(rows), observed(null))]);
+    expect(lane(summary, "openai").rows[0]).toMatchObject({ submissions: 2, settled: 1, measured: { submissions: 2, totalTokens: "819" },
+      pending: { submissions: 1, estimatedTokens: "5000" }, releasedOrRejected: 0 });
+    expect(summary.comparisons[0]).toMatchObject({ status: "matched_with_pending_submissions", pendingSubmissions: 1 });
+    expect(codes(summary)).toContain("submissions_unresolved");
+    expect(formatDailySummary(summary)).toContain("802 in + 17 out, including submissions not settled");
+    rmSync(join(root, "openai"), { recursive: true });
+    guardStore([{ usage: measured(702, 12) }, { usage: partial, state: "dispatch_possible" }]);
+    const interrupted = build([organization(observed(rows), observed(null))]);
+    expect(lane(interrupted, "openai").rows[0].measured).toMatchObject({ inputTokens: "752", inputTokensUnknown: 1, outputTokens: "12", outputTokensUnknown: 1, totalTokens: null });
+    expect(interrupted.comparisons[0].status).toBe("ledger_usage_incomplete");
+  });
+
+  it("reports a coverage gap on every day that it spans, and on no other", () => {
+    const gap = (gapAt, closedAt) => {
+      rmSync(join(root, "openai"), { recursive: true, force: true });
+      guardStore([], db => db.insert("inferenceCoverageEpochs", { id: "e", instanceId: "i", instrumentationVersion: "1", route: "r", operation: "o", transport: "t",
+        barrierCertified: 1, openedAt: gapAt, gapAt, closedAt, gapReason: "owner_exit" }));
+      return codes(build([])).includes("ledger_coverage_gap");
+    };
+    expect([gap(day - DAY, day + 2 * DAY), gap(day - DAY, day + 1), gap(day + 1, day + 1), gap(day, day)]).toEqual([true, true, true, true]);
+    expect([gap(day - DAY, day), gap(day - DAY, day - 1), gap(day + DAY, day + DAY)]).toEqual([false, false, false]);
+  });
+
+  it("reconciles every organization of a lane by itself, with its own cap, and keeps unknown attribution apart", () => {
+    guardStore([{ usage: measured(10, 5) }, { usage: measured(20, 5), owner: "second" }, { usage: measured(1, 1), owner: "gone" }], db => {
+      db.insert("quotaOrganizations", { id: "second", provider: "openai", externalId: "org_second", credentialRef: "ref:y", enabled: 0,
+        config: JSON.stringify({ groups: [{ id: "lane-group", limit: 1_000_000, models: [model] }] }) });
+      db.insert("quotaConnectionBindings", { organizationId: "second", connectionId: "d", apiKeyId: "key_second", projectId: "proj_second", validFrom: 0 });
+      db.insert("quotaGuardPolicies", { organizationId: "second", groupId: "lane-group", revision: "1", basePolicyDigest: "d", settings: '{"localCap":"300"}' });
+    });
+    const first = organization(observed([usageRow({ input_tokens: 10, output_tokens: 5 })]), observed(null));
+    const other = organization(observed([usageRow({ project_id: "proj_second", api_key_id: "key_second", input_tokens: 21, output_tokens: 5 })]), observed(null),
+      { id: "work", externalId: "org_second" });
+    const summary = build([first, other]);
+    expect(summary.comparisons).toMatchObject([{ organization: "personal", status: "matched", ledger: { requests: "1", inputTokens: "10" } },
+      { organization: "work", status: "differs", difference: { requests: "0", inputTokens: "1", outputTokens: "0" } },
+      { organization: null, status: "attribution_unknown", ledger: { requests: "1", inputTokens: "1" }, provider: null }]);
+    expect(lane(summary, "openai").rows.map(row => [row.organization, row.attribution])).toEqual([["personal", "recorded"], ["work", "recorded"], [null, "unknown"]]);
+    expect(summary.allowances.filter(item => item.localCapTokens).map(item => [item.organization, item.localCapTokens])).toEqual([["personal", "1000000"], ["work", "300"]]);
+    expect(summary.allowances.filter(item => item.source).map(item => [item.organization, item.nominalTokens, item.observedIncentivizedTokens]))
+      .toEqual([["personal", "10000000", "15"], ["work", "1000000", "26"]]);
+    // Without a Collector the label comes from the gateway store, and the other organization is not affected.
+    expect(build([first]).comparisons).toMatchObject([{ status: "matched" }, { organization: "second", status: "organization_not_collected" }, {}]);
+    expect(JSON.stringify(summary)).not.toMatch(/proj_|key_|org_/);
+    expect(formatDailySummary(summary)).toContain("openai · organization not attributed · " + model);
   });
 
   it("tells apart missing evidence, no reported rows and a reported zero", () => {
@@ -236,6 +294,9 @@ describe("daily summary", () => {
   });
 
   it("saves private reports and serves them only to a local administrator", async () => {
+    // Before provisioning nothing is created, because ./manage provision requires that the directory is absent.
+    expect(() => saveDailySummary(join(root, "protected"), build([]))).toThrow("ENOENT");
+    expect(existsSync(join(root, "protected"))).toBe(false);
     mkdirSync(join(root, "protected"), { mode: 0o700 });
     const { GET } = await import("@/app/api/budgets/summary/route.js");
     const get = query => GET({ url: "http://x/api/budgets/summary" + query, cookies: { get: () => undefined } });
@@ -245,6 +306,11 @@ describe("daily summary", () => {
     const summary = build([]);
     saveDailySummary(join(root, "protected"), { ...summary, day: "2027-01-13" });
     saveDailySummary(join(root, "protected"), summary);
+    expect(readdirSync(join(root, "protected/daily-summary")).sort()).toEqual(["2027-01-13.json", "2027-01-14.json"]);
+    // Another run of the same day left its own temporary file. It is neither reused nor listed.
+    writeFileSync(join(root, "protected/daily-summary", `.2027-01-14.${process.pid}.tmp`), "{partial", { mode: 0o600 });
+    saveDailySummary(join(root, "protected"), summary);
+    expect(readFileSync(join(root, "protected/daily-summary", `.2027-01-14.${process.pid}.tmp`), "utf8")).toBe("{partial");
     expect(statSync(join(root, "protected/daily-summary/2027-01-14.json")).mode & 0o777).toBe(0o600);
     expect(await (await get("")).json()).toMatchObject({ days: ["2027-01-14", "2027-01-13"], summary: { day: "2027-01-14" } });
     expect((await (await get("?day=2027-01-13")).json()).summary.day).toBe("2027-01-13");
@@ -264,6 +330,9 @@ describe("daily summary", () => {
     const scope = '["1d",["api_key_id","model","project_id","service_tier"],{}]';
     db.insert("quotaCollectionState", { organizationId: "personal", source: "usage", scope, lastAttempt: "{}", lastSuccess: null });
     db.insert("quotaBuckets", { organizationId: "personal", source: "usage", scope, bucketStart: day / 1000, bucketEnd: day / 1000 + 86400, collectionId: "x", collectedAt: at, data: '{"rows":[]}' });
+    // The provider can end the bucket of the current day at the collection time.
+    const partial = observed([usageRow()], { window: { start: day / 1000 + 86400, end: at / 1000 } });
+    db.insert("quotaBuckets", { organizationId: "personal", source: "usage", scope, bucketStart: day / 1000 + 86400, bucketEnd: at / 1000, collectionId: "now", collectedAt: at, data: partial.data });
     db.raw.close();
     const code = `import sys, json; sys.dont_write_bytecode=True; sys.path.insert(0, sys.argv[1]); import summary
 now=${at / 1000}
@@ -271,11 +340,15 @@ def refused(text):
     try: summary.day_start(text, now)
     except ValueError: return True
 print(json.dumps([summary.day_start("", now), summary.day_start("today", now), refused("2027-01-16"), refused("2027-1-1"),
-  summary.collect({"conventionalStores": [sys.argv[2], "/nonexistent/data.sqlite"]}, summary.day_start("2027-01-14", now))]))`;
-    const [latest, current, future, malformed, collected] = JSON.parse(execFileSync("python3",
+  summary.collect({"conventionalStores": [sys.argv[2], "/nonexistent/data.sqlite"]}, summary.day_start("2027-01-14", now)),
+  summary.collect({"conventionalStores": [sys.argv[2]]}, summary.day_start("today", now))]))`;
+    const [latest, current, future, malformed, collected, today] = JSON.parse(execFileSync("python3",
       ["-c", code, resolve("..", "scripts/openai-daily"), join(root, "collector/db/data.sqlite")], { env: { ...process.env, HOME: root }, encoding: "utf8" }));
     expect([latest, current, future, malformed]).toEqual([day / 1000, day / 1000 + 86400, true, true]);
     expect(collected).toMatchObject({ dayStart: day, unavailableStores: 1, organizations: [{ id: "personal", usage: { data: '{"rows":[]}', lastSuccess: null } }] });
+    guardStore([]);
+    const [preliminary] = buildDailySummary({ dayStart: today.dayStart, at, collected: today, ledgers: readLedgers(root, today.dayStart, at) }).provider;
+    expect(preliminary).toMatchObject({ usage: [{ inputTokens: "702" }], evidence: [{ state: "partial_day", observedThrough: at }, {}] });
     expect(JSON.stringify(collected)).not.toMatch(/reader|secret-name/);
   });
 });

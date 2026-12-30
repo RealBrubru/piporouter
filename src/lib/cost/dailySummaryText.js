@@ -14,15 +14,18 @@ export function formatDailySummary(summary) {
   const lines = [`Daily summary ${summary.day} UTC (${summary.window.status === "closed" ? "closed day" : "day still open, preliminary"})`,
     `Read at ${time(summary.generatedAt)}`, "", "GATEWAY LEDGERS"];
   for (const ledger of summary.ledger) {
-    const title = `  ${ledger.lane}${ledger.organization ? " · " + ledger.organization : ""}`;
+    const title = `  ${ledger.lane}`;
     if (ledger.state !== "read") { lines.push(`${title}: ${words(ledger.state)}`); continue; }
     if (!ledger.rows.length) lines.push(`${title}: no submissions`);
     for (const row of ledger.rows) {
-      lines.push(`${title} · ${row.model ?? "unknown model"}`,
-        `    submissions ${row.submissions}, measured ${row.measured.submissions}, unresolved ${row.pending.submissions}, released or rejected ${row.releasedOrRejected}`);
+      const owner = row.attribution === "unknown" ? " · organization not attributed" : row.organization ? " · " + row.organization : "";
+      lines.push(`${title}${owner} · ${row.model ?? "unknown model"}`,
+        `    submissions ${row.submissions}, settled ${row.settled}, unresolved ${row.pending.submissions}, released or rejected ${row.releasedOrRejected}`);
       if (row.measured.submissions) {
-        lines.push(`    measured tokens: ${sides(row.measured)}`,
-          `    calculated cost: ${ledger.control === "quota_guard" ? "not calculated (token quota)" : partial(row.calculatedCostUsd, row.calculatedCostUnknown)}`,
+        lines.push(`    measured tokens: ${sides(row.measured)}${row.measured.submissions > row.settled ? ", including submissions not settled" : ""}`);
+      }
+      if (row.submissions > row.releasedOrRejected || row.reportedChargeUsd !== null) {
+        lines.push(`    calculated cost: ${ledger.control === "quota_guard" ? "not calculated (token quota)" : partial(row.calculatedCostUsd, row.calculatedCostUnknown)}`,
           `    charge in the response: ${partial(row.reportedChargeUsd, row.reportedChargeUnknown)}`);
       }
       if (row.estimated.submissions) lines.push(`    estimated usage, not measured: ${sides(row.estimated)}`);
@@ -58,12 +61,12 @@ export function formatDailySummary(summary) {
     if (item.kind === "credit_grant") {
       lines.push(`  ${item.lane}: declared ${usd(item.declaredBalanceUsd)}, approved ${usd(item.approvedLimitUsd)}, used or reserved now ${usd(item.usedOrReservedUsd)}, ` +
         `expiry ${item.declaredExpiry ?? "unknown"}, provider balance unknown`);
-    } else if (item.localCapTokens) lines.push(`  ${item.lane}: local daily cap ${tokens(item.localCapTokens)} estimated tokens`);
+    } else if (item.localCapTokens) lines.push(`  ${item.lane}${item.organization ? " · " + item.organization : ""}: local daily cap ${tokens(item.localCapTokens)} estimated tokens`);
     else lines.push(`  ${item.organization} · ${item.group} (${item.source}): nominal ${tokens(item.nominalTokens)} tokens, ${observed(item)}`);
   }
   lines.push("", "RECONCILIATION");
   for (const item of summary.comparisons) {
-    lines.push(`  ${item.lane}: ${words(item.status)}` + (item.difference && item.status !== "matched"
+    lines.push(`  ${item.lane}${item.organization ? " · " + item.organization : ""}: ${words(item.status)}` + (item.difference && item.status !== "matched"
       ? ` (provider minus ledger: ${["requests", "inputTokens", "outputTokens"].map(key => `${item.difference[key] ?? "unknown"} ${key === "requests" ? "requests" : key === "inputTokens" ? "in" : "out"}`).join(", ")})` : ""));
   }
   if (!summary.comparisons.length) lines.push("  no ledger to compare");

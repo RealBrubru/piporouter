@@ -18,7 +18,10 @@ try {
   const summary = buildDailySummary({ dayStart, at, collected, ledgers: readLedgers(root, dayStart, at) });
   console.log(formatDailySummary(summary));
   try { saveDailySummary(join(root, "protected"), summary); }
-  catch { console.error("The summary could not be saved for the Dashboard."); }
+  catch (error) {
+    console.error(error.code === "ENOENT" ? "Not saved for the Dashboard: the gateway is not provisioned."
+      : "The summary could not be saved for the Dashboard.");
+  }
 } catch (error) {
   console.error("The daily summary is unavailable: " + (error instanceof TypeError || error instanceof SyntaxError ? "invalid input" : error.code ?? "read failure"));
   process.exitCode = 1;

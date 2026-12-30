@@ -14,9 +14,10 @@ from inventory import DAY, USAGE_SCOPE, store_paths  # noqa: E402
 COSTS_SCOPE = json.dumps(["1d", ["line_item"], {}], separators=(",", ":"))
 # The configuration also holds reader identities. Only the groups are read.
 QUERY = """SELECT o.id, o.externalId, json_extract(o.config,'$.groups') AS groups, c.source, c.lastAttempt, c.lastSuccess,
-  b.data, b.collectedAt, b.collectionId FROM quotaOrganizations o
+  b.data, b.collectedAt, b.collectionId, b.bucketEnd FROM quotaOrganizations o
   LEFT JOIN quotaCollectionState c ON c.organizationId=o.id AND ((c.source='usage' AND c.scope=:usage) OR (c.source='costs' AND c.scope=:costs))
-  LEFT JOIN quotaBuckets b ON b.organizationId=o.id AND b.source=c.source AND b.scope=c.scope AND b.bucketStart=:start AND b.bucketEnd=:start+86400
+  LEFT JOIN quotaBuckets b ON b.organizationId=o.id AND b.source=c.source AND b.scope=c.scope AND b.bucketStart=:start
+    AND b.bucketEnd>:start AND b.bucketEnd<=:start+86400
   WHERE o.provider='openai' AND o.enabled=1"""
 READER = """
 import { DatabaseSync } from "node:sqlite";
@@ -57,7 +58,7 @@ def collect(settings, start):
             for row in rows_of(path, start):
                 item = found.setdefault(row["id"], {"id": row["id"], "externalId": row["externalId"], "groups": json.loads(row["groups"] or "[]")})
                 if row["source"]:
-                    item[row["source"]] = {"data": row["data"], "collectedAt": row["collectedAt"], "collectionId": row["collectionId"],
+                    item[row["source"]] = {"data": row["data"], "collectedAt": row["collectedAt"], "collectionId": row["collectionId"], "bucketEnd": row["bucketEnd"],
                                            "lastAttempt": json.loads(row["lastAttempt"]), "lastSuccess": json.loads(row["lastSuccess"] or "null")}
             organizations += found.values()
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, sqlite3.Error):

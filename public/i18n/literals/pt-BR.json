@@ -1947,5 +1947,8 @@
   "No rows reported": "Nenhuma linha reportada",
   "Reported usage": "Consumo reportado",
   "Estimated input tokens, not measured": "Tokens de entrada estimados, não medidos",
-  "Estimated output tokens, not measured": "Tokens de saída estimados, não medidos"
+  "Estimated output tokens, not measured": "Tokens de saída estimados, não medidos",
+  "Measured usage matches, with unresolved submissions": "Consumo medido coincide, com envios não resolvidos",
+  "Organization not attributed": "Organização não atribuída",
+  "Settled submissions": "Envios liquidados"
 }

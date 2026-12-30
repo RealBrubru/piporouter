@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { creditExposure, readCreditAuthorization } from "../budget/openAiCredits.js";
 import { decimalShift } from "../modelCatalog/openRouterCatalog.js";
@@ -57,7 +58,13 @@ const group = (rows, key) => {
 /** One gateway store. Provider identifiers leave this function only for matching, never in the report. */
 export function readLedgerDay(db, { lane, provider, control }, dayStart, at) {
   const end = dayStart + SUMMARY_DAY_MS;
-  const attempts = db.all(`SELECT a.dispatchAt, a.state, a.outcome, COALESCE(b.state,d.state) AS settlement,
+  const quotaOrganizations = control === "quota_guard" ? db.all("SELECT id, externalId, config FROM quotaOrganizations") : [];
+  const resources = lane === "openai-credits" ? db.all("SELECT key, value FROM kv WHERE scope='openAiCreditResources'")
+    .map(row => ({ connectionId: row.key, ...JSON.parse(row.value) })) : [];
+  // Only the attribution recorded with the attempt counts. Anything else stays unknown.
+  const attributed = row => (control === "quota_guard" ? quotaOrganizations.find(item => item.id === row.localOrganization)?.externalId
+    : resources.find(item => item.connectionId === row.connectionId)?.organizationId) ?? null;
+  const attempts = db.all(`SELECT a.connectionId, COALESCE(a.organizationId,d.organizationId) AS localOrganization, a.dispatchAt, a.state, a.outcome, COALESCE(b.state,d.state) AS settlement,
       b.model AS budgetModel, b.reserved, b.measured AS budgetMeasured, d.measured AS quotaMeasured,
       json_extract(d.submission,'$.estimate.tokens') AS estimatedTokens, d.groupId,
       json_extract(p.details,'$.sentModel') AS sentModel, json_extract(m.details,'$.returnedModel') AS returnedModel,
@@ -74,34 +81,37 @@ export function readLedgerDay(db, { lane, provider, control }, dayStart, at) {
       AND (a.dispatchAt IS NOT NULL OR COALESCE(b.state,d.state) IN ('reserved','dispatch_possible') OR a.state='uncertain')`,
   [provider, dayStart, end]).map(row => {
     const usage = JSON.parse(row.usage ?? "null");
-    const settled = row.settlement === "measured" && usage?.quality === "measured" && usage.completeness === "complete";
     const closed = ["released", "provider_rejected"].includes(row.settlement);
-    return { ...row, usage, kind: settled ? "measured" : closed ? "not_charged_locally" : "pending",
+    return { ...row, usage, organizationId: attributed(row), kind: row.settlement === "measured" ? "settled" : closed ? "closed" : "pending",
       model: text(row.returnedModel) ?? text(row.sentModel) ?? text(row.budgetModel) };
   });
-  const rows = group(attempts, row => [row.model]).map(items => {
-    const measured = items.filter(row => row.kind === "measured");
+  const rows = group(attempts, row => [row.organizationId, row.model]).map(items => {
+    // Observed usage is independent of settlement: showing it never settles a pending submission.
+    const measured = items.filter(row => row.usage?.quality === "measured" || row.kind === "settled");
     const pending = items.filter(row => row.kind === "pending");
-    const estimated = items.filter(row => row.kind !== "measured" && row.usage?.quality === "estimated");
-    // Known subtotals always travel with the number of submissions left out of them.
+    const estimated = items.filter(row => row.kind !== "settled" && row.usage?.quality === "estimated");
+    // Known subtotals always travel with the number of submissions that are missing from them or only partly in them.
     const tokens = list => {
-      const input = total(list.map(row => count(row.usage?.inputTokens))), output = total(list.map(row => count(row.usage?.outputTokens)));
+      const side = field => ({ value: total(list.map(row => count(row.usage?.[field]))).value,
+        unknown: list.filter(row => row.usage?.completeness !== "complete" || count(row.usage[field]) === null).length });
+      const input = side("inputTokens"), output = side("outputTokens");
       return { submissions: list.length, inputTokens: input.value, inputTokensUnknown: input.unknown,
         outputTokens: output.value, outputTokensUnknown: output.unknown,
         totalTokens: !list.length || input.unknown || output.unknown ? null : String(BigInt(input.value) + BigInt(output.value)) };
     };
-    const calculated = total(measured.map(row => nano(row.budgetMeasured)), decimal);
-    const reported = total(measured.map(row => units(row.reportedUsd)), decimal);
+    const calculated = total(items.filter(row => row.kind !== "closed").map(row => nano(row.budgetMeasured)), decimal);
+    const reported = total(items.filter(row => row.kind !== "closed" || row.reportedUsd !== null).map(row => units(row.reportedUsd)), decimal);
     const estimate = total(pending.map(row => count(row.estimatedTokens)));
     const reserve = total(pending.map(row => nano(row.reserved)), decimal);
     return {
-      model: items[0].model, tier: null, submissions: items.length,
+      organizationId: items[0].organizationId, model: items[0].model, tier: null, submissions: items.length,
+      settled: items.filter(row => row.kind === "settled").length,
       measured: tokens(measured), estimated: tokens(estimated),
       // Each lane reserves in one unit: tokens under Quota Guard, dollars under the Budget Manager.
       pending: { submissions: pending.length, ...(control === "quota_guard"
         ? { estimatedTokens: estimate.value, estimatedTokensUnknown: estimate.unknown }
         : { reservedUsd: reserve.value, reservedUsdUnknown: reserve.unknown }) },
-      releasedOrRejected: items.length - measured.length - pending.length,
+      releasedOrRejected: items.filter(row => row.kind === "closed").length,
       calculatedCostUsd: calculated.value, calculatedCostUnknown: calculated.unknown,
       reportedChargeUsd: reported.value, reportedChargeUnknown: reported.unknown,
     };
@@ -111,17 +121,17 @@ export function readLedgerDay(db, { lane, provider, control }, dayStart, at) {
     WHERE a.provider=? AND COALESCE(a.dispatchAt,q.receivedAt)<? AND COALESCE(b.state,d.state) IN ('reserved','dispatch_possible')`,
   [provider, dayStart]).count;
   const gaps = db.get(`SELECT COUNT(*) AS count FROM inferenceCoverageEpochs
-    WHERE gapAt IS NOT NULL AND openedAt<? AND gapAt>=?`, [end, dayStart]).count;
+    WHERE gapAt<? AND (closedAt>? OR gapAt>=?)`, [end, dayStart, dayStart]).count;
   const bindings = provider !== "openai" ? [] : control === "quota_guard"
-    ? db.all(`SELECT o.externalId AS organizationId, b.projectId, b.apiKeyId FROM quotaConnectionBindings b
+    ? db.all(`SELECT o.id AS label, o.externalId AS organizationId, b.projectId, b.apiKeyId FROM quotaConnectionBindings b
         JOIN quotaOrganizations o ON o.id=b.organizationId WHERE b.validFrom<? AND (b.validTo IS NULL OR b.validTo>?)`, [end, dayStart])
-    : db.all("SELECT value FROM kv WHERE scope='openAiCreditResources'").map(row => JSON.parse(row.value));
+    : resources;
   const allowances = [];
   if (control === "quota_guard") {
-    for (const { config } of db.all("SELECT config FROM quotaOrganizations")) {
+    for (const { id, externalId, config } of quotaOrganizations) {
       for (const item of JSON.parse(config).groups ?? []) {
-        const policy = JSON.parse(db.get("SELECT settings FROM quotaGuardPolicies WHERE groupId=?", [item.id])?.settings ?? "null");
-        allowances.push({ kind: "token_allowance", group: text(item.id), models: item.models.map(text).filter(Boolean),
+        const policy = JSON.parse(db.get("SELECT settings FROM quotaGuardPolicies WHERE organizationId=? AND groupId=?", [id, item.id])?.settings ?? "null");
+        allowances.push({ kind: "token_allowance", organizationId: externalId, group: text(item.id), models: item.models.map(text).filter(Boolean),
           nominalTokens: String(item.limit), localCapTokens: count(policy?.localCap)?.toString() ?? null });
       }
     }
@@ -150,7 +160,8 @@ function evidence(source, organization, dayStart, at) {
   const reasons = [];
   let data = null;
   try { data = item?.data == null ? null : JSON.parse(item.data); } catch { reasons.push("observation_invalid"); }
-  const observedThrough = data?.window?.end * 1000;
+  // The current day can arrive as a bucket that ends when it was collected.
+  const observedThrough = Math.min(data?.window?.end * 1000, (item?.bucketEnd ?? Infinity) * 1000);
   if (data && (!Array.isArray(data.rows) || !Number.isSafeInteger(item.collectedAt) || item.collectedAt > at ||
       !Number.isSafeInteger(observedThrough) || data.window.start * 1000 > dayStart)) {
     data = null;
@@ -182,8 +193,9 @@ function newest(organizations, dayStart) {
       const chosen = stores.reduce((best, item) => collected(item) > collected(best) ? item : best);
       // A later failure in any store is still reported, without discarding the last successful observation.
       const attempt = stores.filter(item => coversDay(item.lastAttempt?.window, dayStart))
-        .reduce((best, item) => attempted(item) > attempted(best) ? item : best, chosen);
-      return { ...chosen, lastAttempt: attempt.lastAttempt };
+        .reduce((best, item) => !best || attempted(item) > attempted(best) ? item : best, null);
+      // An attempt for other days says nothing about this one, so it cannot hide a failure that covers it.
+      return { ...chosen, lastAttempt: (attempt ?? chosen).lastAttempt };
     };
     return { ...items[0], usage: latest("usage"), costs: latest("costs") };
   });
@@ -206,8 +218,8 @@ function providerDay(organization, ledgers, dayStart, at) {
   const keyLane = row => lanes.find(item => item.projectId === row.project_id && item.apiKeyId === row.api_key_id)?.lane ?? null;
   const projectLane = row => lanes.find(item => item.projectId === row.project_id)?.lane ?? null;
   const configured = organization.groups.map(item => ({ ...item, source: "collector" }));
-  const approved = ledgers.filter(ledger => lanes.some(item => item.lane === ledger.lane))
-    .flatMap(ledger => ledger.allowances.filter(item => item.kind === "token_allowance")
+  const approved = ledgers.flatMap(ledger => ledger.allowances
+    .filter(item => item.kind === "token_allowance" && item.organizationId === organization.externalId)
       .map(item => ({ id: item.group, limit: item.nominalTokens, models: item.models, source: "gateway" })));
   const groupOf = model => [...configured, ...approved].find(item => item.models?.includes(model)) ?? null;
   const usageRows = group(usage.rows ?? [], row => [keyLane(row), row.model, row.service_tier]).map(items => {
@@ -240,7 +252,7 @@ function providerDay(organization, ledgers, dayStart, at) {
   });
   // Nothing for the day and no gateway lane, such as an organization that is no longer collected.
   const idle = !usage.rows && !costs.rows && !lanes.length;
-  return { id: label, lanes, idle, usageRows: usage.rows && usageRows, charges: costs.rows && charges,
+  return { id: label, externalId: organization.externalId, lanes, idle, usageRows: usage.rows && usageRows, charges: costs.rows && charges,
     totalCharge: costs.rows ? total(costs.rows.map(row => row.amount?.currency?.toLowerCase() === "usd" ? units(row.amount.value) : null), decimal) : null,
     evidence: [usage.view, costs.view],
     allowances: [...configured, ...approved].map(item => {
@@ -250,7 +262,8 @@ function providerDay(organization, ledgers, dayStart, at) {
     }) };
 }
 
-function comparison(ledger, organization) {
+/** One organization of a lane. `ledger.rows` holds only the submissions attributed to it. */
+function comparison(ledger, { organization, label, attributed }) {
   // The ledger was read, so a lane without measured submissions has a known zero. An unknown part has no total.
   const sum = field => {
     const measured = ledger.rows.filter(row => row.measured.submissions);
@@ -260,7 +273,8 @@ function comparison(ledger, organization) {
   const local = { requests: String(ledger.rows.reduce((value, row) => value + row.measured.submissions, 0)),
     inputTokens: sum("inputTokens"), outputTokens: sum("outputTokens") };
   const pending = ledger.rows.reduce((value, row) => value + row.pending.submissions, 0);
-  const base = { lane: ledger.lane, organization: organization?.id ?? null, ledger: local, provider: null, pendingSubmissions: pending };
+  const base = { lane: ledger.lane, organization: label, ledger: local, provider: null, pendingSubmissions: pending };
+  if (!attributed) return { ...base, status: "attribution_unknown" };
   if (!organization) return { ...base, status: "organization_not_collected" };
   if (!organization.usageRows) return { ...base, status: "provider_usage_missing" };
   const rows = organization.usageRows.filter(row => row.resource === ledger.lane);
@@ -273,7 +287,7 @@ function comparison(ledger, organization) {
     [field, provider[field] === null || local[field] === null ? null : String(BigInt(provider[field]) - BigInt(local[field]))]));
   const values = Object.values(difference);
   return { ...base, provider, difference, status: Object.values(local).includes(null) ? "ledger_usage_incomplete" : values.includes(null) ? "provider_usage_incomplete"
-    : values.every(value => value === "0") ? "matched" : pending ? "differs_with_pending_submissions" : "differs" };
+    : values.every(value => value === "0") ? (pending ? "matched_with_pending_submissions" : "matched") : pending ? "differs_with_pending_submissions" : "differs" };
 }
 
 /** Pure. `collected` holds raw Collector rows and `ledgers` the result of each gateway store. */
@@ -284,7 +298,9 @@ export function buildDailySummary({ dayStart, at, collected, ledgers }) {
   const end = dayStart + SUMMARY_DAY_MS;
   const available = ledgers.filter(ledger => ledger.state === "read");
   const organizations = newest(collected.organizations ?? [], dayStart).map(item => providerDay(item, available, dayStart, at));
-  const owner = lane => organizations.find(item => item.lanes.some(row => row.lane === lane)) ?? null;
+  // Collector label first, then the label in the gateway store. Provider identifiers are never shown.
+  const labelOf = (ledger, id) => organizations.find(item => item.externalId === id)?.id ??
+    text(ledger.bindings.find(item => item.organizationId === id)?.label);
   const notices = [];
   const notice = (code, subject = null) => notices.push({ code, subject });
   if (collected.unavailableStores) notice("collector_store_unavailable");
@@ -295,8 +311,15 @@ export function buildDailySummary({ dayStart, at, collected, ledgers }) {
     if (ledger.coverageGaps) notice("ledger_coverage_gap", ledger.lane);
     if (ledger.rows?.some(row => row.pending.submissions)) notice("submissions_unresolved", ledger.lane);
   }
-  const comparisons = available.filter(ledger => ledger.provider === "openai").map(ledger => comparison(ledger, owner(ledger.lane)));
-  for (const item of comparisons) if (!["matched", "no_rows_on_either_side"].includes(item.status)) notice("usage_" + item.status, item.lane);
+  const comparisons = available.filter(ledger => ledger.provider === "openai").flatMap(ledger =>
+    [...new Set([...ledger.bindings, ...ledger.rows].map(item => item.organizationId))].map(id => comparison(
+      { ...ledger, rows: ledger.rows.filter(row => row.organizationId === id) },
+      { organization: organizations.find(item => item.externalId === id), label: labelOf(ledger, id), attributed: id !== null })));
+  for (const item of comparisons) {
+    if (!["matched", "matched_with_pending_submissions", "no_rows_on_either_side"].includes(item.status)) {
+      notice("usage_" + item.status, [item.lane, item.organization].filter(Boolean).join(" · "));
+    }
+  }
   for (const item of organizations) {
     if (item.idle) { notice("no_evidence_for_day", item.id); continue; }
     for (const view of item.evidence) for (const reason of view.reasons) notice(view.source + "_" + reason, item.id);
@@ -305,12 +328,15 @@ export function buildDailySummary({ dayStart, at, collected, ledgers }) {
   }
   return {
     version: 1, day: dateLabel(dayStart), window: { start: dayStart, end, timeZone: "UTC", status: at >= end ? "closed" : "open" }, generatedAt: at,
-    ledger: ledgers.map(({ lane, provider, control, state, rows, pendingBefore }) => ({ lane, provider, control, state,
-      organization: owner(lane)?.id ?? null, rows: rows ?? null, pendingBefore: pendingBefore ?? null })),
+    ledger: ledgers.map(ledger => ({ lane: ledger.lane, provider: ledger.provider, control: ledger.control, state: ledger.state,
+      rows: ledger.rows?.map(({ organizationId, ...row }) => ({ ...row, organization: labelOf(ledger, organizationId),
+        attribution: ledger.provider !== "openai" ? "not_applicable" : organizationId === null ? "unknown" : "recorded" })) ?? null,
+      pendingBefore: ledger.pendingBefore ?? null })),
     provider: organizations.map(item => ({ provider: "openai", organization: item.id, idle: item.idle, usage: item.usageRows, charges: item.charges,
       totalChargeUsd: item.totalCharge?.value ?? null, unknownChargeLines: item.totalCharge?.unknown ?? null, evidence: item.evidence })),
     allowances: [...organizations.filter(item => !item.idle).flatMap(item => item.allowances),
-      ...available.flatMap(ledger => ledger.allowances.map(({ models: _models, ...item }) => ({ ...item, lane: ledger.lane })))
+      ...available.flatMap(ledger => ledger.allowances.map(({ models: _models, organizationId, ...item }) => ({ ...item, lane: ledger.lane,
+        organization: organizationId ? labelOf(ledger, organizationId) : null })))
         .filter(item => item.kind === "credit_grant" || item.localCapTokens)],
     comparisons, notices,
   };
@@ -335,15 +361,24 @@ export function readLedgers(root, dayStart, at) {
   });
 }
 
-/** The report has no credentials or provider identifiers. It sits next to the store the Dashboard already reads. */
+/**
+ * The report has no credentials or provider identifiers. It sits next to the store the Dashboard already reads.
+ * That directory must exist: creating it here would make a later provisioning refuse to start.
+ */
 export function saveDailySummary(directory, summary) {
+  privateGatewayFile(directory, true);
   const folder = join(directory, FOLDER);
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  try { mkdirSync(folder, { mode: 0o700 }); } catch (error) { if (error.code !== "EEXIST") throw error; }
+  privateGatewayFile(folder, true);
   const file = join(folder, summary.day + ".json");
-  const temporary = join(folder, "." + summary.day + "." + process.pid + ".tmp");
-  writeFileSync(temporary, JSON.stringify(summary), { mode: 0o600 });
-  chmodSync(temporary, 0o600);
-  renameSync(temporary, file);
+  // Every run is process 1 of its own container, so a process number is not unique.
+  const temporary = join(folder, "." + summary.day + "." + randomUUID() + ".tmp");
+  try {
+    writeFileSync(temporary, JSON.stringify(summary), { mode: 0o600, flag: "wx" });
+    renameSync(temporary, file);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
 }
 
 export function readSavedSummary(directory, day = null) {

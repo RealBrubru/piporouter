@@ -337,18 +337,19 @@ by default. To refresh, run it again.
 | Gateway ledgers | Protected stores of the three lanes | Measured tokens, estimates, reservations still pending, calculated cost and any charge in the provider response, each on its own line |
 | Reported by the provider | OpenAI Usage and Costs | Tokens by resource, group, model and tier. Charges by project and model, because Costs has no tier |
 | Allowances and credits | Configuration and owner declarations | Nominal allowance, local cap and declared grant. Never a provider balance |
-| Reconciliation | Ledger against Usage for the lane's own key | Requests, input and output tokens |
+| Reconciliation | Ledger against Usage for the lane's own key | Requests, input and output tokens, for each organization |
 | Attention | Both | Pending submissions, gaps, missing or old evidence and differences |
 
 - `unknown` means that no evidence exists. Zero appears only when a source reported it.
 - `explicit zero` is a charge line that OpenAI returned with the amount 0. It is not a
   guarantee against a later adjustment: OpenAI sends no completeness marker.
 - A charge belongs to a project and a model, not to one request.
+- Usage measured on an unresolved submission is shown, and the submission stays unresolved.
 - Aggregated data never settles, releases or corrects a submission.
 - By default the Collector revisits usage for one more day and charges for seven.
   Later summaries of a day repeat its last observation and show when it was collected.
 
-Each run saves a report without credentials or provider identifiers in
+After provisioning, each run saves a report without credentials or provider identifiers in
 `runtime/protected/daily-summary/`. The read-only Dashboard below shows it in Budgets,
 under **Daily resource summary**, after its image is updated. No new mount is needed.
 

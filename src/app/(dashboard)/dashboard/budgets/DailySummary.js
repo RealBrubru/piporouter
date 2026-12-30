@@ -11,7 +11,8 @@ const labels = {
   closed: "Closed UTC day", open: "Day still open, preliminary", outside_gateway: "Outside this gateway",
   not_provisioned: "Not provisioned", unavailable: "Unavailable", missing: "Missing",
   partial_day: "Partial day", collected_after_close: "Collected after the day closed",
-  matched: "Ledger and provider usage match", differs: "Ledger and provider usage differ",
+  matched_with_pending_submissions: "Measured usage matches, with unresolved submissions",
+  attribution_unknown: "Organization not attributed", matched: "Ledger and provider usage match", differs: "Ledger and provider usage differ",
   differs_with_pending_submissions: "Differs, with unresolved submissions", provider_usage_missing: "Provider usage is missing",
   provider_usage_incomplete: "Provider usage is incomplete", organization_not_collected: "This organization is not collected",
   no_rows_on_either_side: "No submissions, and no usage rows reported", provider_reported_no_rows: "The provider reported no usage rows",
@@ -75,17 +76,17 @@ export default function DailySummary({ locale }) {
     {data && !summary && <p className="mt-3">{t("No daily summary was saved yet.")}</p>}
     {summary && <div className="mt-4 space-y-4">
       <p className="text-sm">{label(summary.window.status)} · {t("Read at")} {date(summary.generatedAt)}</p>
-      {summary.comparisons.map(item => <p key={item.lane} className="text-sm font-medium">{item.lane}: {label(item.status)}</p>)}
+      {summary.comparisons.map(item => <p key={join(item.lane, item.organization)} className="text-sm font-medium">{join(item.lane, item.organization)}: {label(item.status)}</p>)}
       <h2 className="text-sm font-semibold">{t("Gateway ledgers")}</h2>
       <Rows rows={summary.ledger.flatMap(ledger => ledger.rows?.length ? ledger.rows.map(row => ({
-        title: join(ledger.lane, ledger.organization, row.model ?? t("Unknown")),
-        fields: [["Submissions", number(row.submissions)], ["Unresolved submissions", number(row.pending.submissions)],
+        title: join(ledger.lane, row.attribution === "unknown" ? label("attribution_unknown") : row.organization, row.model ?? t("Unknown")),
+        fields: [["Submissions", number(row.submissions)], ["Settled submissions", number(row.settled)], ["Unresolved submissions", number(row.pending.submissions)],
           ...(row.measured.submissions ? [["Measured input tokens", partial(row.measured.inputTokens, row.measured.inputTokensUnknown)],
             ["Measured output tokens", partial(row.measured.outputTokens, row.measured.outputTokensUnknown)]] : []),
           ...(row.estimated.submissions ? [["Estimated input tokens, not measured", partial(row.estimated.inputTokens, row.estimated.inputTokensUnknown)],
             ["Estimated output tokens, not measured", partial(row.estimated.outputTokens, row.estimated.outputTokensUnknown)]] : []),
           ...(row.pending.submissions ? [["Still reserved, not usage", ledger.control === "quota_guard" ? partial(row.pending.estimatedTokens, row.pending.estimatedTokensUnknown) : usd(row.pending.reservedUsd, row.pending.reservedUsdUnknown)]] : []),
-          ...(row.measured.submissions ? [["Calculated cost", ledger.control === "quota_guard" ? t("Not applicable") : usd(row.calculatedCostUsd, row.calculatedCostUnknown)],
+          ...(row.submissions > row.releasedOrRejected || row.reportedChargeUsd !== null ? [["Calculated cost", ledger.control === "quota_guard" ? t("Not applicable") : usd(row.calculatedCostUsd, row.calculatedCostUnknown)],
             ["Charge in the response", usd(row.reportedChargeUsd, row.reportedChargeUnknown)]] : [])],
       })) : [{ title: ledger.lane, fields: [["Status", ledger.state === "read" ? t("No submissions") : label(ledger.state)]] }])} />
       <h2 className="text-sm font-semibold">{t("Reported by the provider")}</h2>
@@ -112,7 +113,7 @@ export default function DailySummary({ locale }) {
         <Rows rows={summary.allowances.map(item => item.kind === "credit_grant" ? { title: item.lane, fields: [
           ["Declared balance", usd(item.declaredBalanceUsd)], ["Approved limit", usd(item.approvedLimitUsd)],
           ["Used or reserved now", usd(item.usedOrReservedUsd)], ["Declared expiry", item.declaredExpiry], ["Provider balance", null],
-        ] } : { title: join(item.organization ?? item.lane, item.group), fields: item.localCapTokens
+        ] } : { title: join(item.lane, item.organization, item.group), fields: item.localCapTokens
           ? [["Local daily cap (estimated tokens)", number(item.localCapTokens)]]
           : [["Nominal daily tokens", number(item.nominalTokens)], ["Reported incentivized tokens", item.observation === "reported" ? partial(item.observedIncentivizedTokens, item.observedIncentivizedUnknown) : label(item.observation)]] })} />
       </>}
