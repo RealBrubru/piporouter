@@ -16,14 +16,27 @@ registerHooks({ resolve(specifier, context, next) {
 
 export const AGENT_ACCESS_VERSION = "agent-access-v1";
 const RESOURCES = ["openrouter", "openai", "openai-credits"];
-const TEXT = { openrouter: { bodyBytes: 24_576, maxCompletionTokens: 1024 }, openai: { bodyBytes: 65_536, maxCompletionTokens: 1024 } };
 const section = (settings, name) => name === "openrouter" ? settings : name === "openai" ? settings.openai : settings.openaiCredits;
 const withSection = (settings, name, limits) => name === "openrouter" ? { ...settings, ...limits }
   : name === "openai" ? { ...settings, openai: { ...settings.openai, ...limits } } : { ...settings, openaiCredits: { ...settings.openaiCredits, ...limits } };
 
-async function limitsFor(name, on) {
+/**
+ * The limits to write, and the owner's earlier ones. Only this command sets the larger body size, so it
+ * shows whether a resource already changed. Repeating a command then keeps what is there, including an
+ * output limit that the owner lowered meanwhile.
+ */
+async function limitsFor(settings, name, on) {
   const { AGENT_BODY_BYTES, AGENT_OUTPUT_TOKENS } = await import("../src/lib/quota/openAiGuardEstimate.js");
-  return on ? { bodyBytes: AGENT_BODY_BYTES, maxCompletionTokens: AGENT_OUTPUT_TOKENS } : TEXT[name] ?? TEXT.openai;
+  const { bodyBytes, maxCompletionTokens } = section(settings, name), current = { bodyBytes, maxCompletionTokens };
+  const original = bodyBytes === AGENT_BODY_BYTES ? settings.agentOriginals?.[name] : current;
+  if (!original) throw new Error("original_limits_unavailable");
+  return { original, limits: !on ? original : original === current ? { bodyBytes: AGENT_BODY_BYTES, maxCompletionTokens: AGENT_OUTPUT_TOKENS } : current };
+}
+/** `agentOriginals` exists only while some resource has the larger limits. */
+function withOriginal(settings, name, original) {
+  const { agentOriginals, ...others } = settings, { [name]: _previous, ...rest } = agentOriginals ?? {};
+  const next = original ? { ...rest, [name]: original } : rest;
+  return Object.keys(next).length ? { ...others, agentOriginals: next } : others;
 }
 /** The accepted profile with the new limits. Padding, effort and service tier stay as approved. */
 const profileWith = (profile, limits, tools) => {
@@ -73,10 +86,10 @@ export async function setAgentAccess(state, on) {
   const { writeReservation } = await import("../src/lib/db/repos/reservationTransaction.js");
   const names = RESOURCES.filter(name => provisioned(state, name) && section(readSettings(state), name));
   for (const name of names) {
-    const limits = await limitsFor(name, on);
+    const { limits, original } = await limitsFor(readSettings(state), name, on);
     await owning(state, name, async db => {
       const write = name === "openai" ? await guardWriter(db, limits, on) : await budgetWriter(state, name, db, limits, on);
-      updateSettings(state, settings => withSection(settings, name, limits), () => writeReservation(db, write));
+      updateSettings(state, settings => withOriginal(withSection(settings, name, limits), name, on && original), () => writeReservation(db, write));
     });
   }
   // Last, so a partial change never opens the agent ingress.

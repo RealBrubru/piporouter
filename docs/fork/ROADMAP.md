@@ -169,6 +169,10 @@ provisioned. The OpenRouter Hermes instance is the target.
    resources and on automatic selection. It waits for review, one gateway update, the
    owner's approval and a first real task.
    [Procedure](HERMES-DOGFOODING.md#use-it-from-your-main-hermes)
+9. **Recovery of submissions with an unknown result.** Next priority after this integration.
+   A timeout or a provider error pauses the resource, and no command resolves it today. This
+   is the main limit to daily agent use. It needs an owner decision about the evidence that
+   is accepted.
 
 ### Protected Dashboard backlog
 
@@ -189,9 +193,6 @@ provisioned. The OpenRouter Hermes instance is the target.
 - Read the credit balance and the reported charge of the second organization, if OpenAI
   exposes them to an administrative key, and settle a definitive
   `credit_balance_exhausted` refusal without leaving the lane closed.
-- **Settle an uncertain result without closing the lane for good.** A timeout or a provider
-  error pauses an OpenAI resource, and no command resolves it today. This is the main limit
-  to daily agent use. It needs an owner decision about the evidence that is accepted.
 - Responses API in the OpenAI lanes, for reasoning together with tools.
 - Token-by-token streaming in the OpenAI lanes, and images.
 - Reconcile late provider usage and preserve the distinction between report freshness

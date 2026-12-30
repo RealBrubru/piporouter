@@ -9,6 +9,7 @@ import { assertQuotaEnforcementStorage, createQuotaEnforcementRepository } from 
 import { isProtectedChatRoute, readClientConnectionPolicy } from "@/sse/services/connectionEligibility.js";
 import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isOpenAiModelShadowed, prepareOpenAiDirectBody, textRequestOptions, validTextRequest } from "./openAiProtectedRequest.js";
 import { normalizeUsage } from "./openAiDirectAttemptPilot.js";
+import { markDispatchPossible } from "../routing/dispatchScope.js";
 import { ProtectedTransportError } from "./openAiSingleSend.js";
 import { relayOpenRouterSse } from "../openrouter/protectedSse.js";
 
@@ -234,6 +235,7 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       // between this point and the single transport call.
       version++;
       stage = "possible";
+      markDispatchPossible();
       if (transportSignal.aborted || (isBudget && !permit.isUsable(now())) ||
           now() >= Math.min(permit.dispatchBefore, proof.validUntil ?? Infinity)) {
         write("finish", { state: "uncertain", outcome: transportSignal.aborted ? transportFailure(transportSignal.reason, transportSignal) : "timeout" });

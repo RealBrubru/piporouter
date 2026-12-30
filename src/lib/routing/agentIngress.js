@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { observeDispatch } from "./dispatchScope.js";
 import { AUTOMATIC_BINDING_HEADER, AUTOMATIC_MODEL, SELECTION_PATH } from "./operationalGateway.js";
 
 /** A full agent (tools, long history, streaming client) on the same protected lanes. */
@@ -30,13 +31,20 @@ const MESSAGES = {
 };
 const PERIOD = /^(daily|monthly)_limit_reached$|^exceeds_(daily|monthly)_capacity$/;
 
-/** `sent` is false only when the gateway knows that nothing reached a provider. */
-function explain(code, sent) {
-  const cause = MESSAGES[code] ?? (PERIOD.test(code) ? "The local USD limit of this resource cannot cover this turn." : "PipoRouter refused this turn.");
-  return `${cause} ${sent ? "It may have reached the provider and will not be repeated." : "Nothing was sent."} (${code})`;
-}
-const refusal = (status, code, extra = {}, sent = false) => Response.json({ error: { ...extra, code, type: "piporouter_refusal", message: explain(code, sent) } },
+const reply = (status, error) => Response.json({ error: { ...error, type: "piporouter_refusal" } },
   { status, headers: { "cache-control": "no-store", "x-should-retry": "false" } });
+/** Only for a request that did not pass the dispatch barrier. */
+function refusal(status, code, extra = {}) {
+  const cause = MESSAGES[code] ?? (PERIOD.test(code) ? "The local USD limit of this resource cannot cover this turn." : "PipoRouter refused this turn.");
+  return reply(status, { ...extra, code, message: `${cause} Nothing was sent. (${code})` });
+}
+/**
+ * After a possible dispatch. An agent repeats a turn on 408, 413, 429 and 5xx, and also on a 400 whose
+ * code or text names a limit or the context. So the status, code and text are fixed, and nothing that
+ * the provider wrote is copied.
+ */
+const notRepeated = upstream => reply(400, { code: "submission_not_repeated",
+  message: `This turn may have reached the provider${upstream ? `, which answered HTTP ${upstream}` : " and no usable answer arrived"}. PipoRouter will not repeat it. Run ./manage status. (submission_not_repeated)` });
 
 function textOf(content) {
   if (!Array.isArray(content)) return content;
@@ -120,23 +128,22 @@ export function createAgentIngress(operational, lanes, { conversations, isApprov
     return operational.handle(new Request("http://127.0.0.1" + path, { method: "POST", headers, body: JSON.stringify(body) }));
   };
 
-  async function answer(response, stream, adjusted, model) {
+  async function answer({ response, dispatched }, stream, adjusted, model) {
     const headers = new Headers({ "cache-control": "no-store", [ADJUSTED_HEADER]: adjusted.join(",") });
-    for (const name of ["x-piporouter-resource", "x-piporouter-model"]) if (response.headers.has(name)) headers.set(name, response.headers.get(name));
-    const json = await response.json().catch(() => null);
-    if (response.ok && json?.choices?.length === 1) {
+    for (const name of ["x-piporouter-resource", "x-piporouter-model"]) if (response?.headers.has(name)) headers.set(name, response.headers.get(name));
+    const json = await response?.json().catch(() => null);
+    if (response?.ok && json?.choices?.length === 1 && json.choices[0]?.message) {
       const named = { ...json, model };
       if (!stream) return Response.json(named, { headers });
       headers.set("content-type", "text/event-stream");
       return new Response(asEventStream(named), { headers });
     }
-    const raw = json?.error?.code, code = typeof raw === "string" && /^[a-z0-9_]{1,80}$/i.test(raw) ? raw : "provider_error_" + response.status;
-    // Protected refusals before the dispatch are 4xx with a gateway code and no provider message.
-    const own = typeof raw === "string" && Object.keys(json.error).every(key => ["code", "category", "refusals"].includes(key));
-    const sent = !own || response.status === 409 || response.status === 502 || response.status === 499;
-    // A 5xx makes the agent repeat the turn, which would be another submission.
-    const status = !sent && TOO_LARGE.has(code) ? 413 : [401, 413, 429].includes(response.status) ? response.status : 400;
-    const result = refusal(status, code, json?.error?.refusals ? { refusals: json.error.refusals } : {}, sent);
+    // Without a dispatch, every response was written by the gateway.
+    const code = json?.error?.code ?? "gateway_unavailable", status = response?.status;
+    // The gateway's own 409 and 502 mean that no usable answer arrived.
+    const result = dispatched ? notRepeated(status >= 300 && ![409, 502].includes(status) ? status : null)
+      : refusal(TOO_LARGE.has(code) ? 413 : [401, 413, 429].includes(status) ? status : 400, code,
+        json?.error?.refusals ? { refusals: json.error.refusals } : {});
     for (const [name, value] of headers) if (value) result.headers.set(name, value);
     return result;
   }
@@ -144,7 +151,7 @@ export function createAgentIngress(operational, lanes, { conversations, isApprov
   async function submit(request, input, name, extra) {
     const { body, adjusted, refusal: code, field } = adaptAgentRequest(input, name, lanes[name].maxCompletionTokens);
     if (code) return refusal(400, code, field ? { param: field } : {});
-    return answer(await internal(request, "/v1/chat/completions", { ...body, model: lanes[name].model }, extra), input.stream === true, adjusted, input.model);
+    return answer(await observeDispatch(() => internal(request, "/v1/chat/completions", { ...body, model: lanes[name].model }, extra)), input.stream === true, adjusted, input.model);
   }
 
   async function automatic(request, input) {
@@ -163,7 +170,7 @@ export function createAgentIngress(operational, lanes, { conversations, isApprov
       const { body, refusal: code, field } = adaptAgentRequest(input, "openai", limit);
       if (code) return refusal(400, code, field ? { param: field } : {});
       const selection = await internal(request, SELECTION_PATH, { ...body, model: AUTOMATIC_MODEL });
-      if (!selection.ok) return answer(selection, false, [], input.model);
+      if (!selection.ok) return answer({ response: selection, dispatched: false }, false, [], input.model);
       const { resource, model, binding } = await selection.json();
       const owner = { resource, model, binding };
       // Saved before the dispatch, so a restart cannot move the conversation to another resource.

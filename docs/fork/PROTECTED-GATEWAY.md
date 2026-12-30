@@ -110,8 +110,13 @@ contract, and that lane validates, reserves and settles it.
   so a busy one is not skipped.
 - Automatic selection needs `x-piporouter-conversation`. The owner of each conversation is
   saved before the dispatch. An unknown conversation with history is refused.
-- Before the dispatch, a refusal keeps its code. After a possible dispatch, a provider error
-  becomes HTTP 400 with `x-should-retry: false`; 401, 413 and 429 are kept.
+- `dispatchScope.js` records when the request passes the dispatch barrier. Only that record
+  separates the two kinds of refusal, never the status or body of a response. Before the
+  barrier, a refusal keeps its code, and 401, 413 and 429 keep their status. After it, every
+  failure is HTTP 400 `submission_not_repeated` with `x-should-retry: false` and none of the
+  provider's text, because an agent also repeats a 400 that names a limit or the context.
+- `settings.agentOriginals` keeps the size limits that each resource had before the first
+  activation. Turning the access off restores them.
 
 ### Control socket
 

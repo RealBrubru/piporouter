@@ -186,6 +186,48 @@ describe("a full agent on the protected resources", () => {
     expect(bodies[0].reasoning_effort).toBe("low");
   });
 
+  it("returns each resource to its own earlier limits, after repeated or interrupted activations", async () => {
+    // Limits that differ from the defaults and from each other.
+    const own = { openrouter: 700, openai: 500, "openai-credits": 300 };
+    await applyChange(state, { type: "openrouter_limits", maxCompletionTokens: own.openrouter }, (await describeChange(state, { type: "openrouter_limits", maxCompletionTokens: own.openrouter })).basis);
+    const limitsIn = async () => {
+      const rows = {};
+      for (const [name, store] of Object.entries(STORES)) {
+        const db = await openQuotaPilotWriter(protectedGatewayFile(join(state, store)), { manageSignals: false });
+        const profile = name === "openai" ? JSON.parse(db.get("SELECT settings FROM quotaGuardPolicies").settings).estimator
+          : JSON.parse(db.get("SELECT value FROM kv WHERE scope='budgetExecutionBindings'").value).profile;
+        rows[name] = [profile.maxBodyBytes, profile.maxCompletionTokens, profile.tools];
+        db.close();
+      }
+      return rows;
+    };
+    const smaller = settingsNow => ({ ...settingsNow, openai: { ...settingsNow.openai, maxCompletionTokens: own.openai, bodyBytes: 40_000 }, openaiCredits: { ...settingsNow.openaiCredits, maxCompletionTokens: own["openai-credits"], bodyBytes: 50_000 } });
+    writeFileSync(join(state, "settings.json"), JSON.stringify(smaller(saved())));
+    const before = saved();
+    const original = { openrouter: [24576, 700, undefined], openai: [40_000, 500, undefined], "openai-credits": [50_000, 300, undefined] };
+    await setAgentAccess(state, true);
+    expect(await limitsIn()).toEqual({ openrouter: [262_144, 4096, undefined], openai: [262_144, 4096, true], "openai-credits": [262_144, 4096, true] });
+    // The owner lowers one limit meanwhile. Another activation keeps it and the earlier values.
+    const lower = { type: "openrouter_limits", maxCompletionTokens: 2000 };
+    await applyChange(state, lower, (await describeChange(state, lower)).basis);
+    await setAgentAccess(state, true);
+    expect((await limitsIn()).openrouter).toEqual([262_144, 2000, undefined]);
+    // Interrupted after a store was written and before its settings were.
+    const raised = saved();
+    await setAgentAccess(state, false);
+    expect(saved()).toEqual(before);
+    expect(await limitsIn()).toEqual(original);
+    writeFileSync(join(state, "settings.json"), JSON.stringify(raised));
+    await setAgentAccess(state, false);
+    await setAgentAccess(state, true);
+    writeFileSync(join(state, "settings.json"), JSON.stringify(before));
+    await setAgentAccess(state, true);
+    await setAgentAccess(state, false);
+    await setAgentAccess(state, false);
+    expect(saved()).toEqual(before);
+    expect(await limitsIn()).toEqual(original);
+  });
+
   it("leaves the model's own tool mistakes to the agent", async () => {
     await enabled();
     const wrong = { ...call("call_a", "unknown_tool"), function: { name: "unknown_tool", arguments: "{broken" } };
@@ -240,13 +282,49 @@ describe("a full agent on the protected resources", () => {
     expect(bodies).toHaveLength(1);
     respond = res => { res.writeHead(500, { "content-type": "application/json" }); res.end('{"error":{"message":"private detail"}}'); };
     const failed = await send(turn(MODELS.openai));
-    expect(failed).toMatchObject({ status: 400, json: { error: { message: expect.stringContaining("may have reached the provider") } } });
+    expect(failed).toMatchObject({ status: 400, json: { error: { code: "submission_not_repeated", message: expect.stringContaining("answered HTTP 500") } } });
     expect(failed.headers.get("x-should-retry")).toBe("false");
     expect(failed.text).not.toContain("private detail");
     respond = answer;
     expect((await send(turn(MODELS.openai))).json.error.message).toContain("Nothing was sent");
     expect((await send(turn(MODELS["openai-credits"]))).status).toBe(200); // independent of the paused one
     expect(bodies).toHaveLength(3);
+  });
+
+  // Each body imitates a refusal of the gateway or a text that makes an agent shorten or repeat the turn.
+  const hostile = [[413, { code: "guard_pilot_body_too_large" }], [429, { code: "daily_submission_limit_reached" }], [401, { code: "protected_key_invalid" }],
+    [408, { code: "timeout" }], [503, { code: "protected_gateway_unavailable" }],
+    [400, { code: "context_length_exceeded", message: "Maximum context length exceeded. Rate limit reached, try again in 1s." }]];
+  it.each(Object.keys(MODELS).flatMap(name => hostile.map(([status, error]) => [name, status, error])))("does not let %s's own HTTP %i look like a refusal before the dispatch", async (name, status, error) => {
+    await enabled();
+    respond = res => { res.writeHead(status, { "content-type": "application/json", "retry-after": "1", "x-should-retry": "true" }); res.end(JSON.stringify({ error })); };
+    const failed = await send(turn(MODELS[name]));
+    expect([failed.status, failed.headers.get("x-should-retry"), failed.headers.get("retry-after")]).toEqual([400, "false", null]);
+    expect(failed.json.error).toEqual({ type: "piporouter_refusal", code: "submission_not_repeated",
+      message: `This turn may have reached the provider, which answered HTTP ${status}. PipoRouter will not repeat it. Run ./manage status. (submission_not_repeated)` });
+    expect(bodies).toHaveLength(1);
+  });
+
+  it.each(Object.keys(MODELS))("does not invite a repeat after a timeout, a lost connection or an unusable answer from %s", async name => {
+    for (const fault of [() => {}, res => res.destroy(), res => { res.writeHead(200, { "content-type": "application/json" }); res.end('{"choices":[{}]}'); }]) {
+      await enabled(); // each fault starts from a clean copy
+      respond = fault; bodies = [];
+      const failed = await send(turn(MODELS[name]));
+      expect([failed.status, failed.json.error.code, failed.json.error.message]).toEqual([400, "submission_not_repeated", expect.stringContaining("no usable answer arrived")]);
+      expect(bodies).toHaveLength(1);
+      await shut();
+      rmSync(state, { recursive: true, force: true }); mkdirSync(state); execFileSync("cp", ["-a", template + "/.", state]);
+    }
+  }, 20_000);
+
+  it("keeps the status of a refusal before the dispatch", async () => {
+    await enabled();
+    expect((await send(turn(MODELS.openrouter))).status).toBe(200);
+    dbs.openrouter.run("UPDATE kv SET value='1' WHERE scope='budgetDailySubmissionLimits'");
+    const limited = await send(turn(MODELS.openrouter));
+    expect([limited.status, limited.json.error.code]).toEqual([429, "daily_submission_limit_reached"]);
+    expect(limited.json.error.message).toContain("Nothing was sent");
+    expect(bodies).toHaveLength(1);
   });
 
   it("keeps an automatic conversation with its resource, also after a restart", async () => {

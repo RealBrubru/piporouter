@@ -301,7 +301,8 @@ Your existing Hermes can use the same gateway, key and ledgers. It gets one more
 
 Then start a new Hermes session and choose a PipoRouter model with `/model`:
 `piporouter/auto`, or one resource by name. `./manage hermes off` removes the provider.
-`./manage stop`, `./manage agent off` and `./manage start` return to the text limits.
+`./manage stop`, `./manage agent off` and `./manage start` return each resource to the size
+limits it had before the first activation, also after repeated activations.
 
 The configuration block has a command that reads `runtime/client.key`, not the key.
 Hermes connects to `/agent/v1`, which differs from the text endpoint:
@@ -318,8 +319,12 @@ Hermes connects to `/agent/v1`, which differs from the text endpoint:
 
 Fields that the gateway replaces are listed in the `x-piporouter-adjusted` response
 header. An unknown field is refused, never ignored. A refusal says whether something may
-have been sent. The gateway answers an error after a possible dispatch in a way that
-Hermes does not repeat.
+have been sent. After a possible dispatch, Hermes always receives the same HTTP 400,
+`submission_not_repeated`, which it does not repeat. The message names the status that the
+provider answered, if any. A 413 or 429 means that nothing was sent.
+Hermes adds its own line, "Your request was not processed. Send it again". Check
+`./manage status` first. If you configure a fallback provider in Hermes, it receives the
+turn after such an error, outside PipoRouter.
 
 - Each step of a task is one submission. The OpenRouter daily submission limit and the
   local OpenAI token cap were sized for short conversations. Review them in Budgets.
