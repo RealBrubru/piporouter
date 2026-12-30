@@ -28,11 +28,11 @@ export function guardCapAfterMargin(limit, safetyMargin) {
  */
 export function guardUsage({ sharedAllowance, prior, live, observed, pending }) {
   const highest = field => max(BigInt(prior?.[field] ?? "0"), BigInt(live?.[field] ?? "0"));
-  const measured = (observed ?? 0n) + highest("previousTokens");
+  const measured = observed ?? 0n, previous = highest("previousTokens");
   // A higher provider total for the dedicated key challenges exclusive coverage and cannot be attributed.
-  if (highest("credentialTokens") > measured) return { reason: "dedicated_usage_unattributed" };
-  const own = measured + pending, total = highest("externalTokens") + own;
-  return sharedAllowance === true ? { local: own, organization: total } : { local: total, organization: null };
+  if (highest("credentialTokens") > measured + previous) return { reason: "dedicated_usage_unattributed" };
+  const local = measured + pending, total = highest("externalTokens") + previous + local;
+  return sharedAllowance === true ? { local, organization: total } : { local: total, organization: null };
 }
 
 function validateConsent(config, context, blockers) {

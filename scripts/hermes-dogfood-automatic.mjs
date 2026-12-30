@@ -1,6 +1,8 @@
 // Approves, shows or turns off automatic selection. It only changes `automatic` in settings.json.
 // Usage: hermes-dogfood-automatic.mjs off | RESOURCE[,RESOURCE...] [--approve]
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { automaticResourceRevision } from "./hermes-dogfood-automatic-policy.mjs";
 import { join } from "node:path";
 import { AUTOMATIC_POLICY_VERSION } from "../src/lib/routing/operationalGateway.js";
 
@@ -39,7 +41,10 @@ if (choice === "off") {
   order.forEach((name, index) => console.log(`${index + 1}. ${models[name]}: ${LANES[name].terms}`));
   console.log("The conversation then stays with that resource. A message is never resent to another one.");
   if (approve) {
-    save({ version: AUTOMATIC_POLICY_VERSION, order, models, approvedAt: Date.now() });
+    let revisions;
+    try { revisions = Object.fromEntries(order.map(name => [name, automaticResourceRevision(state, name, settings)])); }
+    catch { refuse("Approval inputs are unavailable. Check the private resource stores."); }
+    save({ version: AUTOMATIC_POLICY_VERSION, id: randomUUID(), order, models, revisions, approvedAt: Date.now() });
     console.log("Approved. No restart is needed.");
   } else console.log("Nothing was changed. Repeat the command with --approve to accept.");
 }

@@ -278,7 +278,10 @@ client shows the resource and model, and why the earlier ones were skipped.
 - Once a resource was chosen, nothing is resent to another one, whatever the outcome.
 - Only the resources you list take part. Listing one approves sending conversations to
   it. `openai-credits` spends API credits and must be provisioned first.
-- A changed model needs a new approval. `./manage automatic off` turns it off.
+- Changes to the model, credential, financial scope or policy require fresh
+  approval. `./manage automatic off` also stops further turns in an already
+  selected automatic conversation. After a new approval, use `/new` to open a
+  new automatic conversation. Manual launchers retain their own controls.
 - Automatic conversations are text only, in their own file. `./chat`, `./chat --openai`
   and `./chat --openai-credits` work as before.
 

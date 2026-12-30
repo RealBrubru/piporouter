@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { protectedGatewayError } from "./protectedGatewayKey.js";
 
 /** The same bounds as the protected text profile. */
@@ -12,14 +13,16 @@ export const AUTOMATIC_MODEL = "piporouter/auto";
 /** Answers which resource would receive a request. It never sends one. */
 export const SELECTION_PATH = "/v1/routing/select";
 /** What the owner accepts when a lane may be chosen automatically. A change of terms needs a new version. */
-export const AUTOMATIC_POLICY_VERSION = "automatic-routing-v1";
+export const AUTOMATIC_POLICY_VERSION = "automatic-routing-v2";
+export const AUTOMATIC_BINDING_HEADER = "x-piporouter-automatic-binding";
+const revisionHash = /^[a-f0-9]{64}$/;
 
 /** The approved order, or null. An approval covers the exact lanes and models it names. */
 export function automaticOrder(policy, lanes) {
   const order = policy?.order;
   if (policy?.version !== AUTOMATIC_POLICY_VERSION || !Array.isArray(order) || !order.length || new Set(order).size !== order.length ||
-      !Number.isSafeInteger(policy.approvedAt) || !order.every(name => typeof name === "string" && Object.hasOwn(lanes, name) &&
-        typeof lanes[name].model === "string" && lanes[name].model.startsWith(name + "/") && policy.models?.[name] === lanes[name].model)) return null;
+      typeof policy.id !== "string" || !policy.id || !Number.isSafeInteger(policy.approvedAt) || !order.every(name => typeof name === "string" && Object.hasOwn(lanes, name) &&
+        typeof lanes[name].model === "string" && lanes[name].model.startsWith(name + "/") && policy.models?.[name] === lanes[name].model && revisionHash.test(policy.revisions?.[name] ?? ""))) return null;
   return order;
 }
 
@@ -32,7 +35,7 @@ export function automaticOrder(policy, lanes) {
  * would plan this exact request. The first that would receives it. Nothing is reserved
  * or sent while asking, and once a lane was chosen no other one is tried.
  */
-export function createOperationalGateway(lanes, fallbackLane, { readAutomatic = () => null } = {}) {
+export function createOperationalGateway(lanes, fallbackLane, { readAutomatic = () => null, readRevision = () => null } = {}) {
   if (!lanes[fallbackLane]) throw new TypeError("Unknown default lane");
   const chat = (request, body) => new Request("http://127.0.0.1/v1/chat/completions", { method: "POST", headers: request.headers,
     signal: request.signal, body: Buffer.from(JSON.stringify(body)) });
@@ -43,10 +46,23 @@ export function createOperationalGateway(lanes, fallbackLane, { readAutomatic = 
     return new Response(response.body, { status: response.status, headers });
   };
 
+  const bindingFor = (policy, name) => {
+    if (!automaticOrder(policy, lanes)?.includes(name)) return null;
+    try {
+      if (readRevision(name) !== policy.revisions[name]) return null;
+    } catch { return null; }
+    return createHash("sha256").update(JSON.stringify([policy, name])).digest("hex");
+  };
+  const stillApproved = (name, binding) => () => {
+    const policy = readAutomatic();
+    return bindingFor(policy, name) === binding && JSON.stringify(readAutomatic()) === JSON.stringify(policy);
+  };
+  const notApproved = () => protectedGatewayError(403, "automatic_routing_not_approved");
+
   /** The chosen lane, or the response that explains why there is none. */
   async function select(request, parsed) {
-    const order = automaticOrder(readAutomatic(), lanes);
-    if (!order) return { refusal: protectedGatewayError(403, "automatic_routing_not_approved") };
+    const policy = readAutomatic(), order = automaticOrder(policy, lanes);
+    if (!order) return { refusal: notApproved() };
     // The gateway keeps no conversations. Earlier answers belong to the resource that
     // wrote them, so a conversation continues only under that resource's own name.
     if (!Array.isArray(parsed.messages) || parsed.messages.some(message => !["system", "user"].includes(message?.role))) {
@@ -54,11 +70,17 @@ export function createOperationalGateway(lanes, fallbackLane, { readAutomatic = 
     }
     const refusals = [];
     for (const name of order) {
+      const binding = bindingFor(policy, name);
+      if (!binding) {
+        refusals.push({ resource: name, model: lanes[name].model, reason: "automatic_routing_not_approved" });
+        continue;
+      }
       const lane = lanes[name], body = { ...parsed, model: (lane.forwardAs ?? name) + lane.model.slice(name.length) };
       const candidate = chat(request, body);
       const answer = Buffer.byteLength(JSON.stringify(body)) > lane.maxBodyBytes
         ? protectedGatewayError(413, "guard_pilot_body_too_large") : await lane.inspect(candidate);
-      if (answer.ok) return { name, lane, body, refusals };
+      if (!stillApproved(name, binding)()) return { refusal: notApproved() };
+      if (answer.ok) return { name, lane, body, refusals, binding };
       if (answer.status === 401) return { refusal: answer };
       const reason = (await answer.json().catch(() => null))?.error?.code;
       refusals.push({ resource: name, model: lane.model, reason: typeof reason === "string" ? reason : "unavailable" });
@@ -67,12 +89,12 @@ export function createOperationalGateway(lanes, fallbackLane, { readAutomatic = 
   }
 
   async function automatic(request, parsed) {
-    const { refusal, name, lane, body, refusals } = await select(request, parsed);
+    const { refusal, name, lane, body, refusals, binding } = await select(request, parsed);
     if (refusal) return refusal;
     if (new URL(request.url).pathname === SELECTION_PATH) {
-      return named(Response.json({ resource: name, model: lane.model, refusals }), name, lane.model);
+      return named(Response.json({ resource: name, model: lane.model, refusals, binding }, { headers: { "cache-control": "no-store" } }), name, lane.model);
     }
-    return named(await lane.handle(chat(request, body)), name, lane.model);
+    return named(await lane.handle(chat(request, body), stillApproved(name, binding)), name, lane.model);
   }
 
   return {
@@ -80,15 +102,18 @@ export function createOperationalGateway(lanes, fallbackLane, { readAutomatic = 
       let body = Buffer.from(await request.arrayBuffer());
       let parsed, model;
       try { parsed = JSON.parse(body); model = parsed?.model; } catch { /* The default lane reports the malformed request. */ }
-      if (model === AUTOMATIC_MODEL) return automatic(request, parsed);
+      const binding = request.headers.get(AUTOMATIC_BINDING_HEADER);
+      if (model === AUTOMATIC_MODEL) return binding === null ? automatic(request, parsed) : notApproved();
       if (new URL(request.url).pathname === SELECTION_PATH) return protectedGatewayError(400, "automatic_model_required");
       const provider = typeof model === "string" ? model.split("/", 1)[0] : fallbackLane;
       const name = Object.hasOwn(lanes, provider) ? provider : fallbackLane, lane = lanes[name];
+      const isApproved = binding === null ? undefined : stillApproved(name, binding);
+      if (isApproved && (!revisionHash.test(binding) || lane.model !== model || !isApproved())) return notApproved();
       // A lane may name a second resource of a provider. Its own store sees the canonical model.
       if (lane.forwardAs) body = Buffer.from(JSON.stringify({ ...parsed, model: lane.forwardAs + model.slice(provider.length) }));
       if (body.length > lane.maxBodyBytes) return protectedGatewayError(413, "guard_pilot_body_too_large");
       const response = await lane.handle(new Request(request.url, { method: request.method, headers: request.headers,
-        signal: request.signal, ...(body.length ? { body } : {}) }));
+        signal: request.signal, ...(body.length ? { body } : {}) }), isApproved);
       return name === provider && lane.model === model ? named(response, name, model) : response;
     },
   };
@@ -117,7 +142,7 @@ export function createRetryingLane({ open, closedCode, onChange = () => {}, inte
   return {
     async start() { await tick(); timer = setInterval(tick, intervalMs); timer.unref?.(); },
     tick,
-    handle: request => gateway && !stopped ? gateway.handle(request) : protectedGatewayError(503, closedCode),
+    handle: (request, isApproved) => gateway && !stopped ? gateway.handle(request, isApproved) : protectedGatewayError(503, closedCode),
     inspect: request => gateway && !stopped ? gateway.inspect(request) : protectedGatewayError(503, closedCode),
     async close() {
       stopped = true;

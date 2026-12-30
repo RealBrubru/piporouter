@@ -1,17 +1,19 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTOMATIC_POLICY_VERSION, createOperationalGateway, createRetryingLane, SELECTION_PATH } from "@/lib/routing/operationalGateway.js";
+import { AUTOMATIC_BINDING_HEADER, AUTOMATIC_POLICY_VERSION, createOperationalGateway, createRetryingLane, SELECTION_PATH } from "@/lib/routing/operationalGateway.js";
 import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
 import { protectedGatewayFile } from "@/lib/routing/protectedGatewayStore.js";
 import { recoverProtectedGateway } from "@/lib/routing/protectedGatewayRecovery.js";
 import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
 import { createQuotaEnforcementRepository } from "@/lib/db/repos/quotaEnforcementRepo.js";
 import { QUOTA_GUARD_RISK_VERSION } from "@/lib/quota/quotaGuard.js";
+import { automaticResourceRevision } from "../../scripts/hermes-dogfood-automatic-policy.mjs";
 import { readOpenAiStatus } from "../../scripts/hermes-dogfood-openai.mjs";
 
 const upstream = vi.hoisted(() => ({ origin: null }));
@@ -219,7 +221,8 @@ describe("local cap and organization allowance counted separately", () => {
   }
   async function status() {
     const inventoryFile = join(directory, "inventory.json"), admissionFile = join(directory, "admission.json");
-    writeFileSync(inventoryFile, JSON.stringify({ observedAt: clock, complete: true, stores: 1, storeDigests: [store], fingerprints: [] }));
+    writeFileSync(inventoryFile, JSON.stringify({ observedAt: clock, complete: true, stores: 1, storeDigests: [store],
+      fingerprints: [], usage: usage() }));
     writeFileSync(admissionFile, JSON.stringify({ reason: null, admission: gateway.admission() }));
     return readOpenAiStatus({ root: join(directory, "store"), inventoryFile, admissionFile,
       settings: { model: `openai/${model}`, localCap: 100_000, safetyMargin: 0.2, bodyBytes: 65536 } }, clock);
@@ -240,7 +243,7 @@ describe("local cap and organization allowance counted separately", () => {
     await restart(separate);
     expect((await ask()).status).toBe(200);
     expect(await status()).toMatchObject({ admission: "open", capacity: {
-      localTokens: { limit: "80000", used: "168", available: "79832" }, organizationTokens: { limit: "8000000", used: "500168" } } });
+      localTokens: { limit: "80000", used: "48", available: "79952" }, organizationTokens: { limit: "8000000", used: "500168" } } });
     const after = db.get("SELECT * FROM quotaGuardPolicies");
     expect(JSON.parse(after.settings)).toEqual({ ...JSON.parse(before.settings), sharedAllowance: true });
     expect(after.basePolicyDigest).toBe(before.basePolicyDigest);
@@ -272,9 +275,10 @@ describe("local cap and organization allowance counted separately", () => {
     await open();
     expect((await ask()).status).toBe(200);
     usage = () => reported(external - 48, MINUTE, 168); // reported usage never decreases
-    expect(await ask()).toEqual({ status: 403, code: "shared_allowance_exhausted" });
-    expect((await status()).admission).toBe("closed: shared_allowance_exhausted");
+    expect(await ask()).toEqual({ status: 403, code: "shared_usage_unavailable" });
     await restart();
+    expect(await ask()).toEqual({ status: 403, code: "shared_usage_unavailable" });
+    usage = () => reported(external, 0, 168);
     expect(await ask()).toEqual({ status: 403, code: "shared_allowance_exhausted" });
     expect(calls).toBe(1);
   });
@@ -298,6 +302,49 @@ describe("local cap and organization allowance counted separately", () => {
     usage = () => [];
     expect((await ask()).status).not.toBe(200);
     expect(calls).toBe(1);
+  });
+
+  it("does not use a fresh cached report after the Collector report disappears or loses a key", async () => {
+    separate();
+    const other = digest("other");
+    usage = () => reported(500_000, 0);
+    await open();
+    const earlier = db.get("SELECT value FROM kv WHERE scope='quotaGuardSharedUsage'").value;
+    clock += MINUTE;
+    usage = () => [];
+    expect((await ask()).code).toBe("shared_usage_unavailable");
+    usage = () => reported(0, 0).map(item => ({ ...item, counts: { [digest("different_key")]: "600000" } }));
+    expect((await ask()).code).toBe("shared_usage_unavailable");
+    expect(db.get("SELECT value FROM kv WHERE scope='quotaGuardSharedUsage'").value).toBe(earlier);
+    usage = () => reported(0, 0).map(item => ({ ...item, counts: { [other]: "600000" } }));
+    const input = request({ model: `openai/${model}`, max_completion_tokens: 1024, messages: [{ role: "user", content: "hello" }] });
+    expect((await gateway.inspect(input)).status).toBe(403);
+    expect(db.get("SELECT value FROM kv WHERE scope='quotaGuardSharedUsage'").value).toBe(earlier);
+    expect((await ask()).status).toBe(200);
+    expect(calls).toBe(1);
+  });
+
+  it("blocks a reservation if the Collector changes before the dispatch barrier", async () => {
+    separate();
+    usage = () => db?.get("SELECT 1 FROM quotaEnforcementDecisions WHERE state='reserved'")
+      ? reported(8_000_000, 0) : reported(500_000, MINUTE);
+    await open();
+    expect((await ask()).status).toBe(403);
+    expect(calls).toBe(0);
+    expect(db.get("SELECT COUNT(*) AS n FROM inferenceAttempts WHERE dispatchAt IS NOT NULL").n).toBe(0);
+  });
+
+  it("revokes automatic permission at the real barrier and releases the reservation", async () => {
+    await open();
+    const submission = request({ model: `openai/${model}`, max_completion_tokens: 1024,
+      messages: [{ role: "user", content: "hello" }] });
+    const permission = () => !db.get("SELECT 1 FROM quotaEnforcementDecisions WHERE state='reserved'");
+    const response = await gateway.handle(submission, permission);
+    expect(response.status).toBe(403);
+    expect((await response.json()).error.code).toBe("automatic_routing_not_approved");
+    expect(db.get("SELECT state FROM quotaEnforcementDecisions").state).toBe("released");
+    expect(calls).toBe(0);
+    expect((await ask()).status).toBe(200);
   });
 
   it("still stops at the local cap when the organization has room", async () => {
@@ -405,14 +452,17 @@ describe("one ingress for both providers", () => {
 
 describe("automatic selection", () => {
   const models = { openrouter: "openrouter/nvidia/x:free", openai: "openai/x", "openai-credits": "openai-credits/x" };
-  const policy = (order, extra = {}) => ({ version: AUTOMATIC_POLICY_VERSION, order, approvedAt: 1,
-    models: Object.fromEntries(order.map(name => [name, models[name]])), ...extra });
+  const revision = name => digest(name);
+  const policy = (order, extra = {}) => ({ version: AUTOMATIC_POLICY_VERSION, id: "reviewed-approval", order, approvedAt: 1,
+    models: Object.fromEntries(order.map(name => [name, models[name]])),
+    revisions: Object.fromEntries(order.map(name => [name, revision(name)])), ...extra });
   const refusing = (status, code) => vi.fn(async () => Response.json({ error: { code } }, { status }));
-  let approved, lanes, operational;
+  let approved, lanes, operational, revisions;
   const message = { model: "piporouter/auto", messages: [{ role: "user", content: "hello" }], max_completion_tokens: 10 };
-  const send = async (body = message, path = "/v1/chat/completions") => {
+  const send = async (body = message, path = "/v1/chat/completions", binding) => {
     const response = await operational.handle(new Request("http://127.0.0.1" + path, { method: "POST",
-      headers: { authorization: `Bearer ${localKey}`, "content-type": "application/json" }, body: JSON.stringify(body) }));
+      headers: { authorization: `Bearer ${localKey}`, "content-type": "application/json", ...(binding ? { [AUTOMATIC_BINDING_HEADER]: binding } : {}) },
+      body: JSON.stringify(body) }));
     return { status: response.status, resource: response.headers.get("x-piporouter-resource"),
       model: response.headers.get("x-piporouter-model"), body: await response.json() };
   };
@@ -421,7 +471,8 @@ describe("automatic selection", () => {
       ...(name === "openai-credits" ? { forwardAs: "openai" } : {}),
       inspect: vi.fn(async () => new Response(null, { status: 204 })), handle: vi.fn(async input => Response.json({ sent: await input.json() })) }]));
     approved = policy(["openrouter", "openai"]);
-    operational = createOperationalGateway(lanes, "openrouter", { readAutomatic: () => approved });
+    revisions = Object.fromEntries(Object.keys(models).map(name => [name, revision(name)]));
+    operational = createOperationalGateway(lanes, "openrouter", { readAutomatic: () => approved, readRevision: name => revisions[name] });
   });
   const sent = () => Object.keys(lanes).filter(name => lanes[name].handle.mock.calls.length);
 
@@ -445,7 +496,7 @@ describe("automatic selection", () => {
 
   it("answers a selection without sending, and reaches approved credits under their own name", async () => {
     lanes.openrouter.inspect = refusing(503, "openrouter_evidence_expired");
-    expect((await send(message, SELECTION_PATH)).body).toEqual({ resource: "openai", model: models.openai,
+    expect((await send(message, SELECTION_PATH)).body).toEqual({ resource: "openai", model: models.openai, binding: expect.stringMatching(/^[a-f0-9]{64}$/),
       refusals: [{ resource: "openrouter", model: models.openrouter, reason: "openrouter_evidence_expired" }] });
     expect((await send({ ...message, model: models.openai }, SELECTION_PATH)).status).toBe(400);
     expect(sent()).toEqual([]);
@@ -482,10 +533,66 @@ describe("automatic selection", () => {
     expect(await send()).toMatchObject({ status: 401, body: { error: { code: "protected_key_invalid" } } });
   });
 
+  it("revokes an active conversation that sends its selected model explicitly, and preserves manual requests", async () => {
+    const { body: selected } = await send(message, SELECTION_PATH);
+    const body = { ...message, model: selected.model };
+    expect((await send(body, undefined, selected.binding)).status).toBe(200);
+    approved = null;
+    expect((await send(body, undefined, selected.binding)).status).toBe(403);
+    expect(lanes.openrouter.handle).toHaveBeenCalledTimes(1);
+    expect((await send(body)).status).toBe(200);
+  });
+
+  it("invalidates automatic approval when a resource revision changes", async () => {
+    const { body: selected } = await send(message, SELECTION_PATH);
+    revisions.openrouter = digest("new credential or policy");
+    expect((await send({ ...message, model: selected.model }, undefined, selected.binding)).status).toBe(403);
+    expect((await send()).resource).toBe("openai");
+  });
+
+  it("rechecks the current approval after inspection and carries the check to the selected lane", async () => {
+    lanes.openrouter.inspect = vi.fn(async () => { approved = null; return new Response(null, { status: 204 }); });
+    expect((await send()).status).toBe(403);
+    expect(sent()).toEqual([]);
+    approved = policy(["openai"]);
+    lanes.openai.handle = vi.fn(async (_input, isApproved) => {
+      expect(isApproved()).toBe(true);
+      approved = null;
+      expect(isApproved()).toBe(false);
+      return Response.json({ error: { code: "automatic_routing_not_approved" } }, { status: 403 });
+    });
+    expect((await send()).status).toBe(403);
+    expect(lanes["openai-credits"].handle).not.toHaveBeenCalled();
+  });
+
+  it("pins the actual credential, project and policy without including financial or availability observations", () => {
+    const file = join(directory, "openai/db/data.sqlite"), original = join(directory, "store/db/data.sqlite");
+    const settings = { openai: { model: "openai/" + model } };
+    mkdirSync(join(directory, "openai/db"), { recursive: true });
+    copyFileSync(original, file);
+    const baseline = automaticResourceRevision(directory, "openai", settings);
+    for (const change of [
+      "UPDATE providerConnections SET data=json_set(data,'$.apiKey','another-fixture')",
+      "UPDATE quotaConnectionBindings SET projectId='proj_other'",
+      "UPDATE quotaGuardPolicies SET acceptance=NULL",
+    ]) {
+      copyFileSync(original, file);
+      const writer = new DatabaseSync(file);
+      writer.exec(change);
+      writer.close();
+      expect(automaticResourceRevision(directory, "openai", settings)).not.toBe(baseline);
+    }
+    copyFileSync(original, file);
+    const writer = new DatabaseSync(file);
+    writer.exec("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardSharedUsage','fixture','{}')");
+    writer.close();
+    expect(automaticResourceRevision(directory, "openai", settings)).toBe(baseline);
+  });
+
   it("records an approval only for provisioned resources and removes it without touching other settings", () => {
     const state = join(directory, "state"), settings = { bodyBytes: 1, openai: { model: models.openai } };
     mkdirSync(join(state, "protected/db"), { recursive: true });
-    writeFileSync(join(state, "protected/db/data.sqlite"), "");
+    copyFileSync(join(directory, "store/db/data.sqlite"), join(state, "protected/db/data.sqlite"));
     writeFileSync(join(state, "settings.json"), JSON.stringify(settings));
     const run = (...args) => spawnSync(process.execPath, [resolve("..", "scripts/hermes-dogfood-automatic.mjs"), ...args],
       { env: { ...process.env, DOGFOOD_STATE: state }, encoding: "utf8" });
@@ -494,7 +601,7 @@ describe("automatic selection", () => {
     expect(run("openrouter").stdout).toContain("Nothing was changed");
     expect(saved()).toEqual(settings);
     mkdirSync(join(state, "openai/db"), { recursive: true });
-    writeFileSync(join(state, "openai/db/data.sqlite"), "");
+    copyFileSync(join(directory, "store/db/data.sqlite"), join(state, "openai/db/data.sqlite"));
     expect(run("openai,openrouter", "--approve").status).toBe(0);
     expect(saved()).toMatchObject({ ...settings, automatic: { version: AUTOMATIC_POLICY_VERSION, order: ["openai", "openrouter"], models: { openai: models.openai } } });
     expect(run("off").status).toBe(0);

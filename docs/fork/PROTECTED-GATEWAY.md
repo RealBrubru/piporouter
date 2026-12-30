@@ -45,13 +45,14 @@ A `local_only` Guard policy may set `sharedAllowance: true`. It then has two lim
 with the configured margin:
 
 - **Local cap:** measured usage and open reservations of this gateway only.
-- **Nominal allowance:** the same amount, once, plus usage reported for the
-  organization's other keys.
+- **Nominal allowance:** the local usage once, plus verified usage from earlier
+  stores and usage reported for the organization's other keys.
 
 The gateway stores the latest attributable report of the day in its own store and checks
 both limits when planning, reserving and at the dispatch barrier. How the window was
-sealed and restarts make no difference. Counts never decrease within a day. A missing,
-unattributable or older than 30 minutes report refuses with `shared_usage_unavailable`.
+sealed and restarts preserve the usage floor. Missing, incomplete, unattributable,
+conflicting, regressive or expired reports refuse. They cannot extend the freshness
+of an earlier report. The inspection endpoint never publishes an observation.
 All models of the organization count, which is conservative when they belong to different
 allowance groups.
 
@@ -75,13 +76,16 @@ lane runs its own gates and Smart Router planning on the exact request, without 
 recording or sending. The first that would plan it receives it and applies its normal
 admission. A refusal or failure after that is returned as is.
 
-- The approval names its terms' version, the lanes and their models. Any mismatch turns
-  selection off with `automatic_routing_not_approved`.
-- A request with an assistant or tool message is refused with
-  `automatic_conversation_bound`. The client continues under the selected model's name, so
-  text written by one provider is never moved to another automatically.
-- `POST /v1/routing/select` takes the same body and returns the resource, model and
-  skipped lanes with their reasons. It never sends a request to a provider.
+- Approval pins the model and revisions of the resource's credential, scope and policy.
+  A changed resource requires new consent. Ordinary usage and availability updates do
+  not invalidate approval.
+- A request with an assistant or tool message is refused on `piporouter/auto` with
+  `automatic_conversation_bound`. The client keeps the selected model and its opaque
+  approval binding. Every explicit-model turn in that automatic conversation sends
+  the binding in `x-piporouter-automatic-binding`. Revocation or a new approval closes
+  the old binding, including at the dispatch barrier. The binding stays local.
+- `POST /v1/routing/select` returns the resource, model, approval binding and refusals
+  without submitting a request. Manual requests without a binding keep their own policy.
 - Lanes are not compared by price or quality: they have different models, currencies and
   evidence. The order is the policy.
 

@@ -50,7 +50,7 @@ if automatic:
                 for name in approved]
     # The strictest limits of the approved resources fit whichever is chosen.
     settings = {"model": AUTOMATIC, "maxCompletionTokens": min((item.get("maxCompletionTokens", 0) for item in sections), default=1),
-                "maxTextContinuations": min((item.get("maxTextContinuations", 0) for item in sections), default=0)}
+                "maxTextContinuations": 0}
 for option in chosen:
     arguments.remove(option)
     section, conversation_name, provider = lanes[option]
@@ -184,6 +184,7 @@ class NothingSelected(BaseException):
     """Ends the turn before any request. Hermes handles Exception itself and could repeat the call."""
 
 
+binding = None
 bound = None  # the model that owns this automatic conversation
 
 
@@ -207,16 +208,17 @@ def select_resource(kwargs):
         raise NothingSelected("\n".join(lines)) from None
     except (OSError, ValueError):
         raise NothingSelected("The gateway did not answer the selection. Nothing was sent. Run ./manage status.") from None
-    if approved.get(answer.get("resource")) != answer.get("model"):
+    if (approved.get(answer.get("resource")) != answer.get("model") or
+            not isinstance(answer.get("binding"), str) or not re.fullmatch(r"[a-f0-9]{64}", answer["binding"])):
         raise NothingSelected("The gateway chose a resource that is not approved here. Nothing was sent.")
     for item in answer.get("refusals", []):
         print(f"Not available: {item['model']} ({item['reason']}).")
     print(f"Selected: {answer['model']}. This conversation stays with it.")
-    return answer["model"]
+    return answer["model"], answer["binding"]
 
 
 def limit_output(agent, messages, tools=None):
-    global bound
+    global bound, binding
     kwargs = original_kwargs(agent, messages, tools)
     for name in ("max_tokens", "max_completion_tokens"):
         if kwargs.get(name, 0) > output_limit:
@@ -229,8 +231,10 @@ def limit_output(agent, messages, tools=None):
     if automatic:
         # The same request must be valid for every approved resource.
         kwargs["max_completion_tokens"] = min(kwargs.pop("max_tokens", output_limit), kwargs.get("max_completion_tokens", output_limit))
-        bound = bound or select_resource(kwargs)
+        if not bound:
+            bound, binding = select_resource(kwargs)
         kwargs["model"] = bound
+        kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}), "x-piporouter-automatic-binding": binding}
     return kwargs
 
 turn_truncation._continue_text = continue_text
@@ -297,7 +301,10 @@ def load_history(path):
         not isinstance(payload.get("messages"), list) or not all(isinstance(row, dict) for row in payload["messages"])):
         raise ValueError("The saved conversation does not match the approved route.")
     if automatic and payload["messages"]:
-        global bound
+        global bound, binding
+        binding = payload.get("binding")
+        if not isinstance(binding, str) or not re.fullmatch(r"[a-f0-9]{64}", binding):
+            raise ValueError("The saved automatic conversation has no current approval binding. Use --new.")
         bound = owner
     return payload["messages"]
 
@@ -307,7 +314,8 @@ def save_history(path, messages):
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stored:
             temporary = Path(stored.name)
-            json.dump({"model": bound if automatic else model, "messages": messages}, stored, ensure_ascii=False)
+            json.dump({"model": bound if automatic else model, "messages": messages,
+                       **({"binding": binding} if automatic else {})}, stored, ensure_ascii=False)
             stored.flush()
             os.fsync(stored.fileno())
         os.replace(temporary, path)
@@ -352,7 +360,7 @@ while True:
             print("Could not clear the saved conversation. No change was made.")
             continue
         history = []
-        bound = None
+        bound = binding = None
         print("Started a new conversation.")
         continue
     if not prompt:

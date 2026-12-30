@@ -75,7 +75,7 @@ export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOr
     return refusal ?? unplanned ?? new Response(null, { status: 204 });
   }
 
-  async function handle(request) {
+  async function handle(request, isApproved) {
     if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions") {
       return refuse(404, "smart_router_execution_route_unavailable");
     }
@@ -94,6 +94,7 @@ export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOr
         isCurrent(body) {
           try {
             // The barrier calls this inside the transaction that marks dispatch possible.
+            if (isApproved && !isApproved()) return "automatic_routing_not_approved";
             const current = readSmartRouterPreferences(guard.db);
             return isGatewayCurrent() && current.revision === preferences.revision && current.allowColdStart === preferences.allowColdStart &&
               selection.isCurrent(body);

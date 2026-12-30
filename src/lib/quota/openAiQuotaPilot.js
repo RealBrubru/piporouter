@@ -225,7 +225,9 @@ export function createOpenAiQuotaPilot({ db, connectionId, model, prepareTranspo
       const permit = persist(() => enforcement.arm({ attemptId, eventId: randomUUID(), credentialVersionId }));
       if (!permit.dispatch) {
         closeWithoutSend("invalid_request");
-        return failure(isBudget && permit.reason === "daily_submission_limit_reached" ? 429 : 403, isBudget ? refusalCode(permit.reason) : "quota_only_denied");
+        const reason = isBudget || selectionRefusal === "automatic_routing_not_approved"
+          ? refusalCode(permit.reason) : "quota_only_denied";
+        return failure(isBudget && permit.reason === "daily_submission_limit_reached" ? 429 : 403, reason);
       }
 
       // arm() increments the same Registry attempt. Never yield or retry

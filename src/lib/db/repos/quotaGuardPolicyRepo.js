@@ -1,7 +1,7 @@
 import { isOpenAiGuardProfile } from "../../quota/openAiGuardEstimate.js";
 import { randomUUID } from "node:crypto";
 import { diagnoseQuotaGuard, evaluateQuotaGuard, guardCapAfterMargin, guardRiskVersion, guardUsage } from "../../quota/quotaGuard.js";
-import { readSharedUsage } from "../../quota/quotaGuardCoverage.js";
+import { PRIOR_USAGE_MAX_AGE, readSharedUsage } from "../../quota/quotaGuardCoverage.js";
 import { fields, opaqueId, requireValue, textId, timestamp } from "./attemptRegistryState.js";
 
 const ID = /^[a-z0-9_-]{1,160}$/i;
@@ -155,13 +155,14 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
     if (BigInt(result.projection.excessConservative) > 0n ||
         BigInt(result.projection.availableConservative) < used + additional) return { reason: "quota_exhausted" };
     if (organizationRoom !== null && organizationRoom < additional) return { reason: "shared_allowance_exhausted" };
-    return { policyRevision: row.revision, evidenceRevision, validUntil: Math.min(source.validUntil, window.end) };
+    return { policyRevision: row.revision, evidenceRevision, validUntil: Math.min(source.validUntil, window.end, usage.validUntil ?? Infinity) };
   }
 
   function readUsage(settings, organizationId, window, at, ledger, prior) {
     const live = settings.sharedAllowance === true ? readSharedUsage(db, organizationId, window, at) : null;
     if (settings.sharedAllowance === true && !live) return { reason: "shared_usage_unavailable" };
-    return guardUsage({ ...settings, prior, live, observed: ledger.observed, pending: ledger.pending });
+    return { ...guardUsage({ ...settings, prior, live, observed: ledger.observed, pending: ledger.pending }),
+      ...(live ? { validUntil: live.observedAt + PRIOR_USAGE_MAX_AGE } : {}) };
   }
 
   /** Room under each limit for a status. It never admits a submission. */

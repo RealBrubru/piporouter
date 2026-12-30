@@ -1,3 +1,4 @@
+import { automaticResourceRevision } from "./hermes-dogfood-automatic-policy.mjs";
 import { startDogfoodEgress } from "./hermes-dogfood-relay.mjs";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -32,9 +33,14 @@ async function summarizeResources(settings, reasons) {
     ...(settings.openaiCredits ? { "openai-credits": settings.openaiCredits.model } : {}) };
   const resources = Object.entries(models).map(([resource, name]) => ({ resource, model: name,
     available: reasons[resource] === null, reason: reasons[resource] }));
-  const order = automaticOrder(settings.automatic, Object.fromEntries(resources.map(item => [item.resource, item])));
-  return { resources, automatic: { state: order ? "approved" : settings.automatic ? "approval_required" : "off", order,
-    next: order?.find(name => reasons[name] === null) ?? null } };
+  const approved = automaticOrder(settings.automatic, Object.fromEntries(resources.map(item => [item.resource, item])));
+  const order = approved?.filter(name => {
+    try { return automaticResourceRevision(state, name, settings) === settings.automatic.revisions[name]; }
+    catch { return false; }
+  });
+  const current = order?.length ? order : null;
+  return { resources, automatic: { state: current ? "approved" : settings.automatic ? "approval_required" : "off", order: current,
+    next: current?.find(name => reasons[name] === null) ?? null } };
 }
 const laneReason = status => status.admission === "open" ? null : status.admission.replace(/^closed: /, "");
 
@@ -177,7 +183,7 @@ async function main() {
   }
   const { createOperationalGateway, misconfiguredLane, SELECTION_PATH, validBodyLimit } = await import("../src/lib/routing/operationalGateway.js");
   const lanes = { openrouter: { model: "openrouter/" + model, maxBodyBytes: settings.bodyBytes,
-    handle: request => gateway ? gateway.handle(request) : reply(503,ready),
+    handle: (request, isApproved) => gateway ? gateway.handle(request, isApproved) : reply(503,ready),
     inspect: request => gateway ? gateway.inspect(request) : reply(503,ready) } };
   let openAiLane;
   if (openai && !validBodyLimit(openai.bodyBytes)) lanes.openai = misconfiguredLane({ model: openai.model });
@@ -200,6 +206,7 @@ async function main() {
   const operational = createOperationalGateway(lanes, "openrouter", {
     // Read at each automatic request, so turning it off needs no restart.
     readAutomatic: () => { try { return JSON.parse(readFileSync(manifestName, "utf8")).automatic ?? null; } catch { return null; } },
+    readRevision: name => automaticResourceRevision(state, name, JSON.parse(readFileSync(manifestName, "utf8"))),
   });
   const listener = createGuardPilotListener({
     handle: request => stopping ? reply(503,"dogfood_stopped") : operational.handle(request),

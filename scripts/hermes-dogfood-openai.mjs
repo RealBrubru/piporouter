@@ -108,6 +108,13 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
     const bodyProblem = await bodyLimitProblem(settings);
     const prior = receipt?.priorUsage;
     const capacity = await guardCapacity(db, { priorUsage: prior, at });
+    let currentSharedUsage = true;
+    if (capacity.separate) {
+      const { reportedGuardUsage, recordSharedUsage } = await import("../src/lib/quota/quotaGuardCoverage.js");
+      const observation = reportedGuardUsage(db, fleet, inventory, at);
+      const { organizationId } = db.get("SELECT organizationId FROM quotaGuardPolicies LIMIT 1");
+      currentSharedUsage = Boolean(observation && recordSharedUsage(db, organizationId, today, observation, { persist: false }));
+    }
     return { ...output,
       admission: unresolved ? "closed: unresolved submission" : state?.reason ? "closed: " + state.reason
         : bodyProblem || credentialProblem ? "closed: " + (bodyProblem ?? credentialProblem) : !window ? "closed: not started"
@@ -117,6 +124,7 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
         : !receipt ? "closed: admission evidence missing"
         : prior && at - prior.observedAt > 30 * 60_000 ? "closed: prior usage expired"
         : at >= window.end - DRAIN_MARGIN_MS ? "closed until " + new Date(window.end).toISOString()
+        : !currentSharedUsage ? "closed: shared_usage_unavailable"
         : capacity.reason ? "closed: " + capacity.reason : "open",
       conventionalInventory: observed.current
         ? `current, ${inventory.stores} store(s)` : "unavailable",

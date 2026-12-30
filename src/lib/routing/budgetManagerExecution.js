@@ -133,13 +133,14 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     return refusal ?? (planning ? refuse(...planning) : new Response(null, { status: 204 }));
   }
 
-  async function route(request) {
+  async function route(request, isApproved) {
     const { refusal, planning, id, selection, preferences } = await prepare(request);
     if (refusal) return refusal;
     if (planning) return refusePlanning(...planning);
     return engine.handle(id, request, body => {
       try {
         // A code explains the refusal. Only true lets the submission proceed.
+        if (isApproved && !isApproved()) return "automatic_routing_not_approved";
         const refusal = submissionRefusal?.();
         if (refusal) return refusal;
         const current = readSmartRouterPreferences(db);
@@ -151,9 +152,9 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     });
   }
 
-  async function handle(request) {
+  async function handle(request, isApproved) {
     if (closing) return refuse(503, "budget_execution_closed");
-    const operation = route(request);
+    const operation = route(request, isApproved);
     pending.add(operation);
     try { return await operation; }
     catch { return refuse(503, "budget_execution_unavailable"); }
