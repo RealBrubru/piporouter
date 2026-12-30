@@ -139,9 +139,11 @@ provisioned. The OpenRouter Hermes instance is the target.
 4. **Credits of the second authorized organization** (issue #35), as an independent
    financial scope. Implemented, verified in loopback and merged in PR #40. The
    dedicated key exists in the existing project and was verified. When the grant's details
-   are not available, the owner can approve a local budget with an end date. It waits for
-   review, one gateway update that also brings issue #45, provisioning, and one authorized
-   real request.
+   are not available, the owner can approve a local budget with an end date. The
+   first provisioning, on 2026-12-30, stopped safely: the check compared the organization ID
+   with a response header that carries a short name. The ID is now confirmed by OpenAI
+   through the request header. It waits for review, provisioning and one authorized real
+   request.
    [Procedure](HERMES-DOGFOODING.md#provision)
 5. **Operational Smart Router** (issue #37). Accepted in operation on 2026-12-30: a real
    automatic selection chose OpenRouter, the answer was correct, the submission settled
@@ -155,11 +157,13 @@ provisioned. The OpenRouter Hermes instance is the target.
    were kept. Merged in PR #43. Issue #38 is complete. The items below stay open.
    [Runbook](HERMES-DOGFOODING.md#dashboard)
 
-7. **Stable availability of the personal OpenAI route** (issue #45). Merged in PR #47; waits
-   for the update of the existing gateway. A new Collector report used to close
+7. **Stable availability of the personal OpenAI route** (issue #45). Merged in PR #47 and
+   confirmed in operation on 2026-12-30: two new reports were published without closing the
+   route. Before that, a new Collector report used to close
    the route in the status and in automatic selection until the next 30-second maintenance.
-   Observed in operation on 2026-12-30: 19 seconds closed after each of two reports,
-   62 seconds apart, always with a valid report. The status and the selection now count the same checked report as a submission.
+   It stayed closed for 19 seconds after each of two reports, 62 seconds apart, always with
+   a valid report. The status and the selection now count the same checked report as a
+   submission.
    [Contract](PROTECTED-GATEWAY.md#local-cap-and-shared-allowance)
 8. **PipoRouter in the owner's existing main Hermes.** Next priority, not started.
 

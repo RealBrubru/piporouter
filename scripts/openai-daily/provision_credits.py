@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import warnings
@@ -36,69 +37,165 @@ def provisioning():
     return module
 
 
-def request(path, bearer, body=None):
-    """Answer and the organization that OpenAI says it belongs to."""
+class Refusal(ValueError):
+    """A cause the operator can act on. Its text never holds a key."""
+
+
+class ProviderRefusal(Refusal):
+    def __init__(self, doing, status=None, code=None):
+        self.status, self.code = status, code if re.fullmatch(r"[a-z_]{1,60}", str(code)) else None
+        hint = {400: "", 401: " The key was not accepted: it may be mistyped, expired or revoked.",
+                403: " The key does not have permission for this.", 404: " It was not found."}.get(status, " Try again in a few minutes.")
+        super().__init__((f"OpenAI answered HTTP {status}{f' ({self.code})' if self.code else ''}" if status
+                          else "OpenAI could not be reached or gave an unreadable answer") + f" while {doing}." + hint)
+
+
+def request(path, bearer, *, doing, organization=None, project=None, body=None):
+    """One JSON object from OpenAI.
+
+    `organization` and `project` are checked by OpenAI itself, which refuses a key of any other one. The
+    `openai-organization` header of an answer is not used: it carries a short name, not the organization ID.
+    """
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), provisioning().NoRedirect())
-    headers = {"Authorization": "Bearer " + bearer, **({"Content-Type": "application/json"} if body is not None else {})}
+    headers = {"Authorization": "Bearer " + bearer}
+    if organization is not None:
+        headers["OpenAI-Organization"] = organization
+    if project is not None:
+        headers["OpenAI-Project"] = project
+    if body is not None:
+        headers["Content-Type"] = "application/json"
     data = None if body is None else json.dumps(body).encode()
-    with opener.open(urllib.request.Request(provisioning().ORIGIN + path, data=data, headers=headers), timeout=20) as response:
-        return json.load(response), response.headers.get("openai-organization")
+    try:
+        with opener.open(urllib.request.Request(provisioning().ORIGIN + path, data=data, headers=headers), timeout=20) as response:
+            result = json.load(response)
+    except urllib.error.HTTPError as error:
+        try:
+            code = json.load(error)["error"]["code"]
+        except (OSError, ValueError, KeyError, TypeError):
+            code = None
+        raise ProviderRefusal(doing, error.code, code) from None
+    except (OSError, ValueError):
+        raise ProviderRefusal(doing) from None
+    if not isinstance(result, dict):
+        raise ProviderRefusal(doing)
+    return result
 
 
-def every(path, bearer, organization=None, send=request):
-    """All pages of a listing, all from one organization."""
+def every(path, bearer, *, doing, organization=None):
+    """All pages of a listing."""
     items, after = [], None
     for _ in range(50):
         query = {"limit": 100, **({"after": after} if after else {})}
-        page, owner = send(path + "?" + urllib.parse.urlencode(query), bearer)
-        organization = organization or owner
-        if not organization or owner != organization or page.get("object") != "list" or not isinstance(page.get("data"), list):
-            raise ValueError("listing")
+        page = request(path + "?" + urllib.parse.urlencode(query), bearer, doing=doing, organization=organization)
+        if page.get("object") != "list" or not isinstance(page.get("data"), list):
+            raise ProviderRefusal(doing)
         items += page["data"]
         if not page.get("has_more"):
-            return items, organization
+            return items
         if not page.get("last_id") or page["last_id"] == after:
-            raise ValueError("paging")
+            break
         after = page["last_id"]
-    raise ValueError("paging")
+    raise ProviderRefusal(doing)
 
 
-def inspect(admin_key, personal, send=request):
-    """Organization and active projects of the Admin key. Refuses the personal organization."""
-    projects, organization = every("/organization/projects", admin_key, send=send)
-    if not IDENTIFIER.fullmatch(organization) or organization == personal["organization"]:
-        raise PermissionError("personal")
-    return organization, [item for item in projects if item.get("status") == "active"
-                          and IDENTIFIER.fullmatch(str(item.get("id"))) and item["id"] != personal["project"]]
+def belongs(path, key, organization, *, doing):
+    """Whether OpenAI accepts the key for this organization ID. Any other refusal is not an answer."""
+    try:
+        request(path, key, doing=doing, organization=organization)
+        return True
+    except ProviderRefusal as refusal:
+        if refusal.code == "mismatched_organization":
+            return False
+        raise
 
 
-def keys_of(admin_key, organization, project, send=request):
-    return every(f"/organization/projects/{project}/api_keys", admin_key, organization, send)[0]
+def organization_of(credential, personal, ask_id):
+    """The organization ID of the dedicated key, confirmed by OpenAI and different from the personal one."""
+    doing = "checking the organization of the dedicated key"
+    if belongs("/models", credential, personal["organization"], doing=doing):
+        raise Refusal("The dedicated key belongs to the personal organization. Use a key of the second one.")
+    try:
+        # Only a suggestion: what counts is the confirmation below.
+        found = set(re.findall(r'"(org-[A-Za-z0-9]{1,100})"', json.dumps(request("/me", credential, doing=doing))))
+    except ProviderRefusal:
+        found = set()
+    organization = found.pop() if len(found) == 1 else ask_id()
+    if not re.fullmatch(r"org-[A-Za-z0-9]{1,100}", organization):
+        raise Refusal("The organization ID starts with org-. It is in the OpenAI organization settings.")
+    if not belongs("/models", credential, organization, doing=doing):
+        raise Refusal(f"The dedicated key does not belong to organization {organization}.")
+    return organization
 
 
-def locate(admin_key, issued, personal, send=request):
+def inspect(admin_key, personal, organization=None):
+    """Active projects that the Admin key can read. Refuses a key of another organization than the expected one."""
+    doing = "reading the projects with the Admin key"
+    path = "/organization/projects"
+    if organization is None:
+        if belongs(path + "?limit=1", admin_key, personal["organization"], doing=doing):
+            raise Refusal("This Admin key belongs to the personal organization. Use one of the second organization.")
+    elif not belongs(path + "?limit=1", admin_key, organization, doing=doing):
+        raise Refusal(f"This Admin key does not belong to organization {organization}, which owns the dedicated key.")
+    return [item for item in every(path, admin_key, doing=doing, organization=organization) if item.get("status") == "active"
+            and IDENTIFIER.fullmatch(str(item.get("id"))) and item["id"] != personal["project"]]
+
+
+def keys_of(admin_key, project, organization=None):
+    return every(f"/organization/projects/{project}/api_keys", admin_key, doing="reading the project keys with the Admin key", organization=organization)
+
+
+def locate(admin_key, issued, personal, organization):
     """The one active project whose key list has the issued key, as OpenAI reports it."""
     key_id = issued["api_key"]["id"]
-    organization, projects = inspect(admin_key, personal, send)
-    found = [item["id"] for item in projects if any(key.get("id") == key_id for key in keys_of(admin_key, organization, item["id"], send))]
+    found = [item["id"] for item in inspect(admin_key, personal, organization)
+             if any(key.get("id") == key_id for key in keys_of(admin_key, item["id"], organization))]
     if len(found) != 1:
-        raise ValueError("project")
-    return organization, found[0]
+        raise Refusal("No active project of this organization lists the dedicated key. It may have been revoked, or its project archived.")
+    return found[0]
 
 
-def verify_issued_key(issued, organization, project, admin_key, read, verify_project_key):
-    """Use the unredacted issuance and independently check the active key and provider organization."""
-    if not isinstance(issued, dict) or issued.get("object") != "organization.project.service_account":
-        raise ValueError("original issuance required")
-    key = issued.get("api_key")
+def read_issuance(path):
+    try:
+        private = path.is_file() and not stat.S_IMODE(path.stat().st_mode) & 0o077
+        issued = json.loads(path.read_text()) if private else None
+    except (OSError, ValueError):
+        private = issued = None
+    if not private:
+        raise Refusal(f"The issuance file {path} must exist, be JSON and be readable only by you (chmod 600).")
+    key = issued.get("api_key") if isinstance(issued, dict) else None
     ids = (issued.get("id"), key.get("id")) if isinstance(key, dict) else ()
-    if (len(ids) != 2 or not all(isinstance(value, str) and IDENTIFIER.fullmatch(value) for value in ids)
+    if (len(ids) != 2 or issued.get("object") != "organization.project.service_account"
+            or not all(isinstance(value, str) and IDENTIFIER.fullmatch(value) for value in ids)
             or key.get("object") != "organization.project.service_account.api_key"
             or type(key.get("created_at")) is not int or not isinstance(key.get("value"), str)
             or not key["value"] or re.search(r"\s", key["value"])):
-        raise ValueError("unusable issuance")
-    return verify_project_key(issued, project, admin_key,
-        read=lambda path, bearer: read(path, bearer, expected_organization=organization))
+        raise Refusal("The issuance file is not the original response to the creation of a service account with its key.")
+    return issued
+
+
+def verify_issued_key(issued, organization, project, admin_key):
+    """Active key metadata of the project, and the key itself accepted for that organization and project."""
+    doing = "reading the dedicated key's metadata with the Admin key"
+    try:
+        key = provisioning().verify_project_key(issued, project, admin_key,
+            read=lambda path, bearer: request(path, bearer, doing=doing, organization=organization))
+    except Refusal:
+        raise
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Refusal("The project's record of the dedicated key does not match the issuance file, or the key is inactive or expired.") from None
+    request("/models", key["value"], doing="confirming the project of the dedicated key", organization=organization, project=project)
+    return key
+
+
+def verify_model(credential, organization, model):
+    try:
+        found = request(f"/models/{model}", credential, doing=f"looking for the model {model}", organization=organization)
+    except ProviderRefusal as refusal:
+        if refusal.status not in (403, 404):
+            raise
+        found = {}
+    if found.get("id") != model:
+        raise Refusal(f"The dedicated key cannot use the model {model}. Allow it in the limits of its OpenAI project.")
 
 
 def personal_scope(store):
@@ -215,6 +312,18 @@ def ask_authorization(ask, terminal, settings, model, end=None):
     return {**granted, **approved_terms(settings)}
 
 
+def ask_admin_key(question):
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            admin_key = getpass.getpass(question)
+    except getpass.GetPassWarning:
+        raise Refusal("The Admin key can only be typed in an interactive terminal.") from None
+    if not admin_key or re.search(r"\s", admin_key):
+        raise Refusal("The Admin key is empty or has spaces.")
+    return admin_key
+
+
 def issuance_file(ask, terminal, home):
     """The file saved by credits_key.py, when there is exactly one."""
     found = sorted(home.glob("piporouter-credits-issuance.*/service-account.json"))
@@ -259,36 +368,31 @@ def main():
         sys.exit("The personal OpenAI lane must be provisioned first. Nothing was stored.")
     try:
         with open("/dev/tty", "r") as terminal:
-            path = issuance_file(common.ask, terminal, Path.home())
-            if not path.is_file() or stat.S_IMODE(path.stat().st_mode) & 0o077:
-                raise ValueError("private file required")
-            issued = json.loads(path.read_text())
-            with warnings.catch_warnings():
-                warnings.simplefilter("error", getpass.GetPassWarning)
-                admin_key = getpass.getpass("Admin API key of the second organization (read-only, not stored): ")
-            if not admin_key or re.search(r"\s", admin_key):
-                raise ValueError("admin key required")
+            issued = read_issuance(issuance_file(common.ask, terminal, Path.home()))
+            credential = issued["api_key"]["value"]
+            if not belongs("/models", personal["credential"], personal["organization"], doing="checking the key of the personal lane"):
+                raise Refusal("The key of the personal lane does not belong to its registered organization.")
+            organization = organization_of(credential, personal, lambda: common.ask(terminal, "ID of the second OpenAI organization (org-...): "))
+            verify_model(credential, organization, model)
+            observed = inventory.collect(all_settings["openai"])
+            if not observed["complete"]:
+                raise Refusal("No complete conventional inventory: " + observed["problem"])
+            if inventory.fingerprint(credential) in observed["fingerprints"]:
+                raise Refusal("The dedicated key is also registered in a conventional store. Remove it there first.")
+            print(f"Dedicated key confirmed by OpenAI: organization {organization}, model {model}.", file=sys.stderr)
+            admin_key = ask_admin_key("Admin API key of the second organization (read-only, not stored): ")
             try:
-                organization, project = locate(admin_key, issued, personal)
-                key = verify_issued_key(issued, organization, project, admin_key, common.read_object, common.verify_project_key)
+                project = locate(admin_key, issued, personal, organization)
+                key = verify_issued_key(issued, organization, project, admin_key)
             finally:
                 del admin_key
-            print(f"Verified by OpenAI: organization {organization}, project {project}.", file=sys.stderr)
+            print(f"Project confirmed by OpenAI: {project}.", file=sys.stderr)
+            # Last question: after this answer only the store is written.
             granted = ask_authorization(common.ask, terminal, settings, model, end)
-        credential = key["value"]
-        common.read_object("/models", personal["credential"], expected_organization=personal["organization"])
-        if credential == personal["credential"] or common.read_object(
-                f"/models/{model}", credential, expected_organization=organization).get("id") != model:
-            raise ValueError("model or credential scope unverified")
-    except PermissionError:
-        sys.exit("The issuance file is not readable, or this Admin key belongs to the personal organization. Nothing was stored.")
-    except (OSError, ValueError, KeyError, AttributeError, TypeError, getpass.GetPassWarning):
-        sys.exit("OpenAI did not verify the original issuance, active project key and model in the second organization. Nothing was stored.")
-    observed = inventory.collect(all_settings["openai"])
-    if not observed["complete"]:
-        sys.exit("No complete conventional inventory: " + observed["problem"] + " Nothing was stored.")
-    if inventory.fingerprint(credential) in observed["fingerprints"]:
-        sys.exit("This key is also registered in a conventional store. Remove it there first. Nothing was stored.")
+    except Refusal as refusal:
+        sys.exit(f"{refusal} Nothing was stored.")
+    except OSError:
+        sys.exit("Run this command in an interactive terminal. Nothing was stored.")
     json.dump({
         "model": model, "localApiKey": (root / "runtime/client.key").read_text().strip(), "provider": "openai",
         "strategy": "priority_order", "allowColdStart": True,
