@@ -66,12 +66,43 @@ def local_gateway():
     return peer
 
 
-def listen_private(name, connect):
+def listen_private(name, start):
     Path(name).unlink(missing_ok=True)
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(name)
-    serve(listener, connect)
+    start(listener)
     return listener
+
+
+def answer_summary(client, busy=threading.Lock()):
+    """One request: a UTC day. The answer has the Collector rows that ./manage summary reads."""
+    import json
+    import summary
+    with client:
+        try:
+            client.settimeout(5)
+            text = b""
+            while not text.endswith(b"\n") and len(text) < 16 and (data := client.recv(16)):
+                text += data
+            start = summary.day_start(text.decode("ascii").strip() or "missing", time.time())
+            with busy:
+                openai = json.loads(Path("settings.json").read_text()).get("openai") or {}
+                rows = summary.collect({"conventionalStores": openai.get("conventionalStores") or []}, start)
+            client.settimeout(30)
+            client.sendall(json.dumps(rows).encode())
+        except (OSError, ValueError):
+            pass  # The gateway reports an answer that is not complete JSON as unavailable.
+
+
+def serve_summary(listener):
+    listener.listen(4)
+
+    def accept():
+        while True:
+            client, _ = listener.accept()
+            threading.Thread(target=answer_summary, args=(client,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
 
 
 def main():
@@ -108,9 +139,10 @@ def main():
             Path("conventional-inventory.json").unlink(missing_ok=True)
         threading.Thread(target=refresh, daemon=True).start()
     Path("ingress.sock").unlink(missing_ok=True)
-    sockets = [listen_private("egress.sock", lambda: connect_provider(DESTINATION))]
+    sockets = [listen_private("egress.sock", lambda listener: serve(listener, lambda: connect_provider(DESTINATION)))]
     if dogfood:
-        sockets.append(listen_private("openrouter-egress.sock", lambda: connect_provider(OPENROUTER_DESTINATION)))
+        sockets.append(listen_private("openrouter-egress.sock", lambda listener: serve(listener, lambda: connect_provider(OPENROUTER_DESTINATION))))
+        sockets.append(listen_private("summary.sock", serve_summary))
     ingress = socket.socket()
     ingress.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     ingress.bind(("127.0.0.1", int(port)))

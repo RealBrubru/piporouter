@@ -37,7 +37,8 @@ async function inventoryStatus(inventory, required, rows, at) {
 const bodyLimitProblem = async settings => (await import("../src/lib/routing/operationalGateway.js")).validBodyLimit(settings.bodyBytes)
   ? null : "lane_body_limit_invalid";
 
-export async function createOpenAiLane({ root, inventoryFile, admissionFile, settings }) {
+/** `readSettings` lets an approved change take effect when the lane opens again. */
+export async function createOpenAiLane({ root, inventoryFile, admissionFile, settings: initial, readSettings = () => initial }) {
   const { createRetryingLane } = await import("../src/lib/routing/operationalGateway.js");
   const { protectedGatewayFile } = await import("../src/lib/routing/protectedGatewayStore.js");
   const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
@@ -46,11 +47,12 @@ export async function createOpenAiLane({ root, inventoryFile, admissionFile, set
     closedCode: OPENAI_CLOSED,
     onChange: recordAdmission(admissionFile, "OpenAI"),
     async open() {
+      const settings = readSettings();
       const db = await openQuotaPilotWriter(protectedGatewayFile(root), { manageSignals: false });
       try {
         const fleet = JSON.parse(db.get("SELECT value FROM kv WHERE scope='quotaGuardPilot' AND key='routerFleet'")?.value ?? "null");
         const policy = JSON.parse(db.get("SELECT settings FROM quotaGuardPolicies LIMIT 1")?.settings ?? "null");
-        if (fleet?.connectionIds.length !== 1 || "openai/" + fleet.profile.model !== settings.model || !fleet.credentialInventory ||
+        if (settings.model !== initial.model || fleet?.connectionIds.length !== 1 || "openai/" + fleet.profile.model !== settings.model || !fleet.credentialInventory ||
             fleet.profile.maxCompletionTokens !== settings.maxCompletionTokens || policy?.localCap !== String(settings.localCap)) {
           throw new Error("settings_do_not_match_provisioning");
         }
@@ -63,7 +65,7 @@ export async function createOpenAiLane({ root, inventoryFile, admissionFile, set
       }
     },
   });
-  return { ...lane, model: settings.model, maxBodyBytes: settings.bodyBytes };
+  return { ...lane, model: initial.model, maxBodyBytes: initial.bodyBytes };
 }
 
 /** Room left today under each limit, by the ledger's own rules. The shortest turn with a full-size answer must fit. */
@@ -108,11 +110,12 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
     const bodyProblem = await bodyLimitProblem(settings);
     const prior = receipt?.priorUsage;
     const capacity = await guardCapacity(db, { priorUsage: prior, at });
-    let currentSharedUsage = true;
+    let currentSharedUsage = true, usageReportedAt = prior?.observedAt ?? null;
     if (capacity.separate) {
       const { reportedGuardUsage, recordSharedUsage } = await import("../src/lib/quota/quotaGuardCoverage.js");
       const observation = reportedGuardUsage(db, fleet, inventory, at);
       const { organizationId } = db.get("SELECT organizationId FROM quotaGuardPolicies LIMIT 1");
+      usageReportedAt = observation?.observedAt ?? null;
       currentSharedUsage = Boolean(observation && recordSharedUsage(db, organizationId, today, observation, { persist: false }));
     }
     return { ...output,
@@ -132,6 +135,7 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
       capacity: { policy: capacity.separate ? "local cap and organization allowance counted separately"
         : "one cap; usage by other keys counts only if admission opened during the day",
         localTokens: capacity.local, organizationTokens: capacity.organization, basis: "local estimate over nominal limits, after the margin" },
+      usageReportedAt,
       today: { reportedBeforeAdmissionTokens: receipt?.priorUsage ? String(BigInt(receipt.priorUsage.externalTokens) + BigInt(receipt.priorUsage.credentialTokens)) : null, measuredTokens: sum("measured", row => row.measured),
         unresolvedEstimatedTokens: sum("dispatch_possible", row => JSON.parse(row.submission).estimate.tokens), submissions: rows.length },
       unresolvedAllTime: unresolved };

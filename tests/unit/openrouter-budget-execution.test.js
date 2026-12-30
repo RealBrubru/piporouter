@@ -604,6 +604,33 @@ it("relays fragmented UTF-8, reasoning, comments and exact usage before completi
   expect(JSON.parse(terminalReceipts()[0].receipt)).toMatchObject({ generationId:sseId, reportedCostUsd:"0", attributable:true });
 });
 
+it("drains a started stream for a policy change without releasing its barrier or admitting new work", async () => {
+  await start({ variant: free, timeoutMs: 1000 });
+  let finish;
+  reply = res => {
+    streamHeaders(res);
+    res.write(event(streamFrame({ content: "OK" })));
+    finish = () => res.end(event(streamFrame({}, "stop")) + event(streamUsage()) + terminated);
+  };
+  const response = await invoke({ stream: true });
+  const reader = response.body.getReader();
+  expect((await reader.read()).done).toBe(false);
+  const drained = runtime.close({ drain: true });
+  expect((await invoke()).status).toBe(503);
+  expect(records()).toMatchObject([{ state: "dispatch_possible", barrierEventId: expect.any(String) }]);
+  finish();
+  const tail = [];
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) break;
+    tail.push(next.value);
+  }
+  expect(Buffer.concat(tail).toString()).toContain(terminated);
+  await drained;
+  expect(sent).toHaveLength(1);
+  expect(records()).toMatchObject([{ state: "measured", measured: "0" }]);
+});
+
 it.each([
   ["missing usage", res => res.end(event(streamFrame({ content:"OK" }, "stop")) + terminated), "closed", "completed"],
   ["truncated after usage", res => res.end(event(streamUsage())), "uncertain", "transport_error"],

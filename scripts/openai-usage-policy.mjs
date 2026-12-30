@@ -1,6 +1,7 @@
 // Offline choice of how the OpenAI lane counts usage by other keys of the organization.
 // Usage: openai-usage-policy.mjs STORE separate|combined [--approve]
 import { registerHooks } from "node:module";
+import { dirname } from "node:path";
 
 registerHooks({ resolve(specifier, context, next) {
   const alias = specifier.startsWith("@/") ? "../src/" + specifier.slice(2)
@@ -25,44 +26,16 @@ const TERMS = {
 
 try {
   if (!Object.hasOwn(TERMS, choice ?? "") || ![undefined, "--approve"].includes(approve)) throw new Error("invalid_choice");
-  const { protectedGatewayFile } = await import("../src/lib/routing/protectedGatewayStore.js");
-  const { claimGuardPilotOwner } = await import("../src/lib/quota/guardPilotFiles.js");
-  const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
-  const { createQuotaEnforcementRepository } = await import("../src/lib/db/repos/quotaEnforcementRepo.js");
-  const { createQuotaRepository } = await import("../src/lib/db/repos/quotaRepo.js");
-  const { guardCapAfterMargin, guardRiskVersion } = await import("../src/lib/quota/quotaGuard.js");
-  const file = protectedGatewayFile(root);
-  const release = claimGuardPilotOwner(file);
-  let db;
-  try {
-    db = await openQuotaPilotWriter(file, { manageSignals: false });
-    const rows = db.all("SELECT * FROM quotaGuardPolicies");
-    const settings = rows.length === 1 ? JSON.parse(rows[0].settings) : null;
-    if (settings?.source !== "local_only") throw new Error("policy_unsupported");
-    const [{ organizationId, groupId, revision, acceptance }] = rows, separate = choice === "separate";
-    const { config } = createQuotaRepository(db).getOrganization(organizationId);
-    const { limit } = config.groups.find(group => group.id === groupId);
-    const usable = value => String(guardCapAfterMargin(BigInt(value), String(config.safetyMargin)));
-    if (Boolean(settings.sharedAllowance) === separate && acceptance) {
-      console.log("This policy is already in force. Nothing was changed.");
-    } else {
-      console.log(TERMS[choice]({ cap: settings.localCap, usableCap: usable(settings.localCap), allowance: limit, usableAllowance: usable(limit) }));
-      if (!approve) {
-        console.log("Nothing was changed. Repeat the command with --approve to accept.");
-      } else {
-        const repository = createQuotaEnforcementRepository(db, { mode: "quota_guard" });
-        const { sharedAllowance: _previous, ...kept } = settings;
-        const next = { ...kept, ...(separate ? { sharedAllowance: true } : {}) };
-        db.run("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardPolicyHistory',?,?) ON CONFLICT DO NOTHING",
-          [revision, JSON.stringify({ settings, acceptance: JSON.parse(acceptance), replacedAt: Date.now() })]);
-        // Until the acceptance is stored the lane has no accepted policy and stays closed.
-        const accepted = repository.setGuardPolicy({ organizationId, groupId, ...next, expectedRevision: revision });
-        repository.acceptGuardRisk({ organizationId, groupId, revision: accepted, version: guardRiskVersion(next), accepted: true, externalUnknownAccepted: true });
-        console.log("Approved. The ledger, the limits and the earlier policy were kept.");
-      }
-    }
-  } finally {
-    try { db?.close(); } finally { release(); }
+  const { applyChange, describeChange } = await import("./hermes-dogfood-changes.mjs");
+  const state = dirname(root), change = { type: "openai_policy", usage: choice };
+  const { basis, unchanged, proposed, allowance } = await describeChange(state, change);
+  if (unchanged) console.log("This policy is already in force. Nothing was changed.");
+  else {
+    console.log(TERMS[choice]({ cap: proposed.localCap, usableCap: proposed.usableCap, allowance: allowance.nominal, usableAllowance: allowance.usable }));
+    if (approve) {
+      await applyChange(state, change, basis);
+      console.log("Approved. The ledger, the limits and the earlier policy were kept.");
+    } else console.log("Nothing was changed. Repeat the command with --approve to accept.");
   }
 } catch (error) {
   console.error("Usage policy not changed: " + (/^[a-z_]{1,80}$/.test(error?.message) ? error.message : "check the private store") + ".");

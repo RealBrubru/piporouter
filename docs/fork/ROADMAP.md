@@ -92,7 +92,8 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | OpenAI Daily Use v1 | Persistent text-only Hermes route for one personal OpenAI model under Quota Guard, with resume after idle and daily window renewal | Implemented and verified in loopback with Hermes; no real inference. Every dispatch requires all earlier submissions settled, a current conventional credential inventory and verified project key metadata at provisioning. Awaiting final review. Estimative control with residual charge risk. [Runbook and limits](OPENAI-DAILY-USE.md) · [Backlog](#openai-daily-use-backlog). |
 | Unified gateway v1 — OpenAI and OpenRouter | Serve both protected providers from the Hermes instance's single port, key and client, with separate ledgers and explicit choice of provider | Implemented and verified in loopback with Hermes and simulated providers. Includes admission inside the current UTC day. Homologated by the owner on 2026-12-29 with one real request per provider. The OpenAI incentive tier is confirmed. The [reported charge](#current-functional-priorities) is still unknown. [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway). |
 | Second OpenAI organization — API credits | Spend another organization's API credits from the same gateway, with an independent store, budget and approval per credit grant | Issue #35. Implemented and verified in loopback; no real inference and not provisioned. Balance, expiry and renewal are owner declarations; provider balance and charge stay unknown. [Runbook](HERMES-DOGFOODING.md#api-credits-of-a-second-openai-organization) · [Contract](BUDGET-MANAGER-EXECUTION.md#api-credits-of-one-organization). |
-| Operational Smart Router — unified gateway | Choose among approved text resources by the owner's order, and count the organization's shared allowance apart from the local cap | Issue #37. Implemented and verified in loopback with Hermes and simulated providers; no real inference and not deployed. Both the new usage policy and automatic selection need the owner's explicit approval. [Runbook](HERMES-DOGFOODING.md#let-the-gateway-choose) · [Contract](PROTECTED-GATEWAY.md#automatic-selection). |
+| Operational Smart Router — unified gateway | Choose among approved text resources by the owner's order, and count the organization's shared allowance apart from the local cap | Issue #37, merged in PR #42. Homologated in operation by the owner on 2026-12-30 with one real automatic selection, answered by OpenRouter. An automatic selection answered by OpenAI is not homologated yet. [Runbook](HERMES-DOGFOODING.md#let-the-gateway-choose) · [Contract](PROTECTED-GATEWAY.md#automatic-selection). |
+| Protected resources on the Dashboard | See every protected resource, approve limits and the automatic order, and update the daily summary in Budgets | Issue #38. Implemented and verified in loopback with simulated providers, in English and Portuguese and both themes; not deployed. Setup, recovery and unknown outcomes still need the server. [Runbook](HERMES-DOGFOODING.md#dashboard) · [Contract](PROTECTED-GATEWAY.md#control-socket). |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
 | Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
 | 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
@@ -139,10 +140,24 @@ provisioned. The OpenRouter Hermes instance is the target.
    financial scope. Implemented, verified in loopback and merged in PR #40. It waits for
    the original issuance of an existing project key and an Admin key of that
    organization, and for one authorized real request.
-5. **Operational Smart Router** (issue #37). Implemented; waits for review, the update of
-   the existing Hermes instance, two owner approvals (`openai-usage separate` and
-   `automatic`) and one authorized real request in automatic mode.
+5. **Operational Smart Router** (issue #37). Accepted in operation on 2026-12-30: a real
+   automatic selection chose OpenRouter, the answer was correct, the submission settled
+   and the provider reported zero charge. The policy with separate limits is in force and
+   the personal OpenAI route is available. Merged in PR #42. Not covered: an automatic
+   conversation answered by OpenAI, and the second organization, which is not provisioned.
    [How usage counts](HERMES-DOGFOODING.md#how-usage-by-other-keys-counts)
+6. **Protected resources on the Dashboard** (issue #38). Implemented; waits for review and
+   for the update of the existing gateway and Dashboard.
+   [Runbook](HERMES-DOGFOODING.md#dashboard)
+
+### Protected Dashboard backlog
+
+- Setup and credential rotation without the terminal, once keys can be entered without
+  passing through the Dashboard process.
+- Resolve a submission with an unknown outcome, and recover after an abrupt exit, without
+  the server.
+- Change the limits of the second organization. They are fixed once provisioned.
+- A versioned installer for the Dashboard process, which is still set up by hand.
 
 ### Unified gateway backlog
 
@@ -152,7 +167,6 @@ provisioned. The OpenRouter Hermes instance is the target.
   refusal ends the turn.
 - Tools and reasoning effort in automatic conversations.
 - Attribute the organization's usage by allowance group. Today every model counts.
-- Show both OpenAI lanes on the Dashboard.
 - Read the credit balance and the reported charge of the second organization, if OpenAI
   exposes them to an administrative key, and settle a definitive
   `credit_balance_exhausted` refusal without leaving the lane closed.
@@ -165,7 +179,6 @@ provisioned. The OpenRouter Hermes instance is the target.
 - Collector coverage of providers other than OpenAI. OpenRouter appears through the
   gateway ledger and the charge in each response. Gemini, Copilot and Anthropic evidence
   stays in its own views.
-- Refresh the Dashboard card without running the command on the host.
 - Assign the GPT-6 models to an incentive group in the Collector configuration, once the
   provider's group list is confirmed. Until then they appear as unclassified.
 
@@ -175,7 +188,7 @@ provisioned. The OpenRouter Hermes instance is the target.
 - A completude da lista de bancos convencionais é declaração do proprietário. Um host sem nenhum banco convencional não pode usar esta versão. Avaliar descoberta verificável.
 - Reassess detection of credential revocation and concurrent conventional store edits. Project key metadata is checked at provisioning. Dispatch rechecks local binding and inventory snapshots.
 - **Recovery by verified economic scope.** Preserve submission records, unresolved commitments, and window consumption under the verified OpenAI organization and incentive group across credential or project changes, backups, and stores. Keep one admission owner and keep admission closed until prior exposure is enforced or reconciled with independently attributable provider evidence. Release only reservations proven to precede submission. Keep aggregate provider reports and estimates separate from attempt-level settlement.
-- Rotate credentials and change the local cap while preserving the same ledger and coverage history.
+- Rotate credentials while preserving the same ledger and coverage history.
 - Ferramentas, streaming e saídas maiores, após confirmar o tratamento de chamadas de função no programa de franquia.
 - Conventional inventory: the unified instance reads each container's store from inside that container, so no ACL is needed. A declared container that is stopped closes OpenAI admission.
 
@@ -235,6 +248,8 @@ Propostas futuras para o [PipoRouter](PROJECT.md#direção-para-um-projeto-indep
 - **Node runtime warnings.** Investigate `MODULE_TYPELESS_PACKAGE_JSON` from source-based ESM entry points and the `node:sqlite` experimental warning. Keep module compatibility and SQLite diagnostics in scope for that review.
 
 ## Operational backlog
+
+- **Protected Dashboard control recovery.** Make abandoned settings writes diagnosable in the existing status view. Evaluate stronger separation of the Dashboard process from the local control socket before supporting deployment beyond the dedicated loopback setup.
 
 - **Dashboard API Error Handling.** Distinguish authentication failures, relay restrictions, backend errors, and genuinely empty data. Surface an actionable status and retry option for read-only views.
 - **Administrative Relay Route Coverage.** Inventory navigation and each method it calls. Validate local reads, JavaScript chunks, authentication, server-sent events, and expected denials against the supported dashboard versions.

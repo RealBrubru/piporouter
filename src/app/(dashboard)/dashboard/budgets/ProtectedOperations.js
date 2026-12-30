@@ -6,6 +6,7 @@ import { formatUsd } from "@/lib/budget/formatUsd.js";
 import Button from "@/shared/components/Button";
 import Card from "@/shared/components/Card";
 import DailySummary from "./DailySummary";
+import ProtectedResources from "./ProtectedResources";
 
 const states = {
   measured: "Measured and settled", dispatch_possible: "Possible submission",
@@ -60,7 +61,19 @@ export default function ProtectedOperations() {
   const locale = useSyncExternalStore(onLocaleChange, getCurrentLocale, () => "en");
   const submissionUsageLabel = useId();
   const [response, setResponse] = useState({});
+  const [resources, setResources] = useState({});
   const [version, setVersion] = useState(0);
+  useEffect(() => {
+    const abort = new AbortController();
+    const load = () => fetch("/api/budgets/resources", { signal: abort.signal, cache: "no-store" })
+      .then(async result => {
+        const body = await result.json();
+        setResources(result.ok ? { data: body } : { error: body.code });
+      }).catch(() => { if (!abort.signal.aborted) setResources({ error: "gateway_unavailable" }); });
+    load();
+    const timer = setInterval(() => { if (!document.hidden) load(); }, 30_000);
+    return () => { abort.abort(); clearInterval(timer); };
+  }, [version]);
   useEffect(() => {
     const abort = new AbortController();
     fetch("/api/budgets/protected", { signal: abort.signal, cache: "no-store" })
@@ -78,9 +91,10 @@ export default function ProtectedOperations() {
   const { data, error } = response;
   const submissions = data?.submissions;
   return <section aria-label={t("Protected operations")} className="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-5">
-    <Card title={t("Protected operations")} icon="account_balance_wallet">
-      <p className="mb-3 text-sm text-text-muted">{t("Read-only view of the dedicated OpenRouter gateway.")}</p>
-      <Button variant="secondary" onClick={() => { setResponse({}); setVersion(version + 1); }}>{t("Refresh")}</Button>
+    <div className="flex justify-end"><Button variant="secondary" icon="refresh" onClick={() => setVersion(version + 1)}>{t("Refresh")}</Button></div>
+    <ProtectedResources state={resources} locale={locale} onChanged={() => setVersion(version + 1)} />
+    <DailySummary locale={locale} canUpdate={Boolean(resources.data)} />
+    <Card title={t("OpenRouter details")} icon="account_balance_wallet">
       {error && <p role="alert" className="mt-3">{t(error === "authentication" ? "Sign in with an administrative session." : "Protected operational data is unavailable.")}</p>}
       {!error && !data && <p role="status" className="mt-3">{t("Loading budgets…")}</p>}
       {data && <div className="mt-4 space-y-4">
@@ -102,7 +116,6 @@ export default function ProtectedOperations() {
         ]} />
       </div>}
     </Card>
-    <DailySummary locale={locale} />
     {data && <>
       <Card title={t("Route and evidence")}>
         <Fields fields={[

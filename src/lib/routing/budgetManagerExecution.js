@@ -161,9 +161,9 @@ export function createBudgetManagerExecution({ db, proofKey, expectedKeyId, conn
     finally { pending.delete(operation); }
   }
 
-  function close() {
+  function close({ drain = false } = {}) {
     if (!closing) closing = (async () => {
-      shutdownStreams.abort();
+      if (!drain) shutdownStreams.abort();
       await Promise.allSettled(pending);
       await Promise.allSettled(streaming);
       engine.close();

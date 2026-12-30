@@ -15,8 +15,10 @@ import {
 } from "./lib/mimoLoginSession";
 
 const protectedReadPages = new Set(["/", "/login", "/dashboard/budgets", "/api/health",
-  "/api/auth/status", "/api/settings/require-login", "/api/budgets/protected", "/api/budgets/summary"]);
+  "/api/auth/status", "/api/settings/require-login", "/api/budgets/protected", "/api/budgets/summary", "/api/budgets/resources"]);
 const protectedOperationsPosts = new Set(["/api/auth/login", "/api/auth/logout", "/api/locale"]);
+// Fixed operations over the gateway's private socket. Without it they are refused like any other write.
+const protectedControlPosts = new Set(["/api/budgets/summary", "/api/budgets/resources"]);
 
 export default async function proxy(request) {
   const { pathname } = request.nextUrl;
@@ -25,7 +27,8 @@ export default async function proxy(request) {
     if (read && pathname === "/dashboard") return NextResponse.redirect(new URL("/dashboard/budgets", request.url));
     if ((read && (protectedReadPages.has(pathname) || pathname.startsWith("/i18n/literals/") ||
          pathname === "/favicon.svg")) ||
-        (request.method === "POST" && protectedOperationsPosts.has(pathname))) {
+        (request.method === "POST" && (protectedOperationsPosts.has(pathname) ||
+         (process.env.PIPOROUTER_PROTECTED_CONTROL_SOCKET && protectedControlPosts.has(pathname))))) {
       return dashboardProxy(request);
     }
     return NextResponse.json({ code: "protected_operations_read_only" }, { status: 404 });

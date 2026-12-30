@@ -6,6 +6,8 @@ import { formatUsd } from "@/lib/budget/formatUsd.js";
 import Button from "@/shared/components/Button";
 import Card from "@/shared/components/Card";
 import Select from "@/shared/components/Select";
+import { sendOperation } from "./ChangeDialog";
+import { errorText } from "./resourceText";
 
 const labels = {
   closed: "Closed UTC day", open: "Day still open, preliminary", outside_gateway: "Outside this gateway",
@@ -39,11 +41,15 @@ function Rows({ rows }) {
   </div>)}</div>;
 }
 
-/** The summary saved by ./manage summary. Unknown values stay unknown. */
-export default function DailySummary({ locale }) {
+const utcDay = offset => new Date(Date.now() - offset * 86_400_000).toISOString().slice(0, 10);
+
+/** The last saved summary of a day. Unknown values stay unknown. */
+export default function DailySummary({ locale, canUpdate = false }) {
   const [day, setDay] = useState("");
   const [version, setVersion] = useState(0);
   const [response, setResponse] = useState({});
+  const [updating, setUpdating] = useState(false);
+  const [updateError, setUpdateError] = useState(null);
   useEffect(() => {
     const abort = new AbortController();
     fetch("/api/budgets/summary" + (day ? "?day=" + day : ""), { signal: abort.signal, cache: "no-store" })
@@ -60,20 +66,35 @@ export default function DailySummary({ locale }) {
     : new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(value) + " UTC";
   const { data, error } = response;
   const summary = data?.summary;
+  const selected = day || summary?.day || utcDay(1);
+  const days = [...new Set([...(canUpdate ? [utcDay(0), utcDay(1)] : []), ...(data?.days ?? [])])].sort().reverse();
+  async function update() {
+    setUpdating(true);
+    setUpdateError(null);
+    try {
+      await sendOperation({ day: selected }, "/api/budgets/summary");
+      setDay(selected);
+      setVersion(value => value + 1);
+    } catch (failure) { setUpdateError(failure.message); }
+    setUpdating(false);
+  }
   const join = (...parts) => parts.filter(Boolean).join(" · ");
   return <Card title={t("Daily resource summary")} icon="event_available">
-    <p className="mb-3 text-sm text-text-muted">{t("Run ./manage summary on the gateway host to update it. Aggregated provider data never settles a submission.")}</p>
+    <p className="mb-3 text-sm text-text-muted">{t(canUpdate ? "Updating reads the ledgers and the last Collector results. It never settles a submission."
+      : "Run ./manage summary on the gateway host to update it. Aggregated provider data never settles a submission.")}</p>
     <div className="flex flex-wrap items-end gap-3">
-      {data?.days.length > 0 && <div>
+      {days.length > 0 && <div>
         <label htmlFor="summary-day" className="mb-1.5 block text-sm font-medium">{t("UTC day")}</label>
-        <Select id="summary-day" value={summary?.day ?? ""} onChange={event => setDay(event.target.value)}
-          options={data.days.map(value => ({ value, label: value }))} />
+        <Select id="summary-day" value={selected} disabled={updating} onChange={event => { setUpdateError(null); setDay(event.target.value); }}
+          options={days.map(value => ({ value, label: value }))} />
       </div>}
-      <Button variant="secondary" onClick={() => setVersion(version + 1)}>{t("Refresh")}</Button>
+      {canUpdate ? <Button variant="secondary" icon="sync" loading={updating} onClick={update}>{t("Update this day")}</Button>
+        : <Button variant="secondary" onClick={() => setVersion(version + 1)}>{t("Refresh")}</Button>}
     </div>
+    {updateError && <p role="alert" className="mt-3">{t(errorText(updateError))}</p>}
     {error && <p role="alert" className="mt-3">{t("The daily summary is unavailable.")}</p>}
     {!error && !data && <p role="status" className="mt-3">{t("Loading the daily summary…")}</p>}
-    {data && !summary && <p className="mt-3">{t("No daily summary was saved yet.")}</p>}
+    {data && !summary && <p className="mt-3">{t(day ? "No summary was saved for this day yet." : "No daily summary was saved yet.")}</p>}
     {summary && <div className="mt-4 space-y-4">
       <p className="text-sm">{label(summary.window.status)} · {t("Read at")} {date(summary.generatedAt)}</p>
       {summary.comparisons.map(item => <p key={join(item.lane, item.organization)} className="text-sm font-medium">{join(item.lane, item.organization)}: {label(item.status)}</p>)}

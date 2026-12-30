@@ -12,8 +12,12 @@ export function writeReservation(db, callback) {
   return writeImmediate(db, callback);
 }
 
+const immediateWriters = new WeakSet();
+
 export function writeImmediate(db, callback) {
+  if (immediateWriters.has(db)) return db.transaction(callback);
   db.exec("BEGIN IMMEDIATE");
+  immediateWriters.add(db);
   try {
     const result = callback();
     db.exec("COMMIT");
@@ -21,5 +25,7 @@ export function writeImmediate(db, callback) {
   } catch (error) {
     if (db.raw.inTransaction ?? db.raw.isTransaction ?? true) db.exec("ROLLBACK");
     throw error;
+  } finally {
+    immediateWriters.delete(db);
   }
 }

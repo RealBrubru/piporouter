@@ -60,7 +60,8 @@ This policy needs its own acceptance, `quota-guard-risk-v2`. A
 `quota-guard-risk-v1` acceptance never covers it, and the reverse also holds. Existing
 policies keep their rule. `scripts/openai-usage-policy.mjs` shows the terms, requires
 `--approve`, works only with the owner stopped and keeps the replaced policy in the
-store. The Dashboard cannot accept this policy.
+store. The quota Dashboard's own Guard API cannot accept this policy. The control socket
+below can, with the same terms.
 
 ## One listener for several protected stores
 
@@ -88,6 +89,35 @@ admission. A refusal or failure after that is returned as is.
   without submitting a request. Manual requests without a binding keep their own policy.
 - Lanes are not compared by price or quality: they have different models, currencies and
   evidence. The order is the policy.
+
+### Control socket
+
+The Hermes gateway also listens on `runtime/control/admin.sock` (directory 0700, socket
+0600) for the Dashboard. It accepts four operations and nothing else:
+
+| Operation | Effect |
+| --- | --- |
+| `GET /resources` | State of every lane, with no credential or provider identifier |
+| `POST /preview` | Describes one change over the current state and returns its confirmation |
+| `POST /apply` | Applies that exact change, once accepted |
+| `POST /summary` | Builds and saves the daily summary of one UTC day |
+
+The changes are the automatic order, the OpenAI cap and usage rule, the OpenRouter
+limits, and opening one lane again. They use the same code and acceptances as `./manage`.
+A confirmation is bound to the running process, the change and the reviewed state. It
+expires after five minutes and can be used once. For reopening, the gateway also checks
+that the lane still has the reviewed failure state. The lane refuses new requests and
+drains accepted work before releasing its store. Financial changes commit together in
+SQLite before settings are published. A mismatch blocks the affected lane at startup.
+
+The connected Dashboard enforces local administrative authentication, same-origin JSON
+writes and password re-entry for policy changes. The socket trusts the Dashboard process
+that mounts it. Keep that process on loopback with a dedicated password and mount only the
+control directory read-only. The summary operation reads accounting data and saves a
+report without changing policies or ledgers.
+
+For the summary, the host relay answers one socket with the Collector rows of a given UTC
+day. It accepts only a date. Neither socket carries a command, a path or a credential.
 
 ## Shutdown, recovery and accounting
 
