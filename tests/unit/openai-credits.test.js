@@ -325,6 +325,35 @@ print(json.dumps([verify(issued), verify({"redacted_value": "syn...ret"}), verif
       .toEqual(["key_1", "ValueError", "ValueError", "ValueError", "ValueError", "ValueError"]);
   });
 
+  it("prepares a key only in an existing project of the other organization, and stores it before verifying", () => {
+    expect(python(`
+import contextlib, os, tempfile
+import credits_key as c
+personal, sent = {"organization": "org_personal", "project": "proj_personal"}, []
+issued = {"object": "organization.project.service_account", "id": "svc_1",
+          "api_key": {"object": "organization.project.service_account.api_key", "id": "key_1", "created_at": 11, "value": "synthetic-issued-value"}}
+def send(path, bearer, body=None, org="org_second"):
+    sent.append([path.split("?")[0], body])
+    if body is not None: return issued, org
+    if "after=proj_1" in path: return {"object": "list", "data": [{"id": "proj_2", "status": "archived"}]}, org
+    return {"object": "list", "data": [{"id": "proj_1", "status": "active"}, {"id": "proj_personal", "status": "active"}], "has_more": True, "last_id": "proj_1"}, org
+meta = {"object": "organization.project.api_key", "id": "key_1", "status": "active", "owner_project_access": "active", "created_at": 11,
+        "owner": {"type": "service_account", "service_account": {"id": "svc_1"}}, "expires_at": None}
+read = lambda path, bearer, *, expected_organization: meta
+organization, projects = c.inspect("admin", personal, send)
+refused = outcome(lambda: c.inspect("admin", personal, lambda *a, **k: send(*a, **k, org="org_personal")))
+mixed = outcome(lambda: c.keys_of("admin", "org_second", "proj_1", lambda *a: send(*a, org="org_third")))
+reads_only = all(body is None for _, body in sent)
+folder = tempfile.mkdtemp()
+with contextlib.redirect_stderr(io.StringIO()) as shown:
+    target = c.issue("admin", organization, "proj_1", folder, send, read)
+    unverified = outcome(lambda: c.issue("admin", organization, "proj_1", folder, send, lambda *a, **k: {**meta, "status": "inactive"}))
+print(json.dumps([organization, [p["id"] for p in projects], refused, mixed, reads_only, sent[-1], oct(os.stat(target).st_mode & 0o777),
+  json.load(open(target)) == issued, unverified, len(os.listdir(folder)), "synthetic-issued-value" in shown.getvalue()]))`))
+      .toEqual(["org_second", ["proj_1"], "PermissionError", "ValueError", true,
+        ["/organization/projects/proj_1/service_accounts", { name: "piporouter-credits" }], "0o600", true, "ValueError", 2, false]);
+  });
+
   it("ends an approval at the declared expiry, or after 31 days when unknown", () => {
     expect(python(`
 day = 86400000

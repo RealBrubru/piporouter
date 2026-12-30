@@ -319,13 +319,34 @@ expire at the end of the subscription's billing cycle, not of the calendar month
 ### Provision
 
 Have ready, all from the second organization: the issuance file, the organization and
-project IDs, an Admin key, and the reference, balance and dates shown in Billing. From
-the instance directory, with REPO as the reviewed checkout:
+project IDs, an Admin key, and the reference, balance and dates shown in Billing.
+
+With REPO as the reviewed checkout, and the gateway still running, read the two IDs and
+confirm that the Admin key can read project keys. This changes nothing:
+
+```bash
+python3 -B REPO/scripts/openai-daily/credits_key.py check "$PWD"
+```
+
+**No issuance file?** OpenAI returns the ID of a key together with its value only when the
+key is created. Later listings show a masked value, and no documented endpoint turns a value
+into its ID. An existing key without that file therefore cannot be tied to its project,
+expiry and revocation state. The owner can approve one dedicated service account in the
+existing project. Run it once, and do not repeat it if the result is uncertain:
+
+```bash
+python3 -B REPO/scripts/openai-daily/credits_key.py issue "$PWD"
+```
+
+It saves the private response, checks it against the project and shows its path. It creates
+no project and does not change other keys.
+
+Then provision, from the instance directory. If `runtime/source-checkpoint` is older than
+commit `12b2f59`, update the stopped instance first, as in
+[Update an existing instance](#update-an-existing-instance).
 
 ```bash
 ./manage stop
-REPO/scripts/hermes-dogfood/update --root "$PWD"
-systemctl --user daemon-reload
 ./manage provision-openai-credits
 ./manage start
 ./manage status
