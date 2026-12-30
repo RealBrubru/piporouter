@@ -124,10 +124,11 @@ export function createOperationalGateway(lanes, fallbackLane, { readAutomatic = 
  * closed, never throws, and does not influence the process that hosts it.
  */
 export function createRetryingLane({ open, closedCode, onChange = () => {}, intervalMs = 30_000 }) {
-  let gateway, reason = "starting", timer, working, stopped = false;
+  let gateway, reason = "starting", timer, working, stopped = false, changing = false;
   const describe = error => /^[a-z_]{1,80}$/.test(error?.message) ? error.message
     : /unrecovered owner/.test(error?.message) ? "unrecovered_owner_epoch" : "startup_failed";
   const set = next => { reason = next; onChange({ reason, admission: gateway?.admission() ?? null }); };
+  const settled = async () => { while (working) await working; };
 
   async function work() {
     if (stopped) return;
@@ -142,12 +143,32 @@ export function createRetryingLane({ open, closedCode, onChange = () => {}, inte
   return {
     async start() { await tick(); timer = setInterval(tick, intervalMs); timer.unref?.(); },
     tick,
+    reason: () => reason,
     handle: (request, isApproved) => gateway && !stopped ? gateway.handle(request, isApproved) : protectedGatewayError(503, closedCode),
     inspect: request => gateway && !stopped ? gateway.inspect(request) : protectedGatewayError(503, closedCode),
+    /**
+     * Runs an approved change while this lane has no owner. New requests are refused, accepted ones
+     * finish first, and the lane then opens again by the same checks as a restart.
+     */
+    async suspend(change) {
+      if (stopped || changing) throw new Error("lane_busy");
+      changing = true;
+      try {
+        await settled();
+        if (stopped) throw new Error("lane_busy");
+        const current = gateway;
+        gateway = undefined;
+        set("changing");
+        const result = (async () => { await current?.close(); return change(); })();
+        working = result.catch(() => {}).finally(() => { working = undefined; });
+        try { return await result; }
+        finally { await settled(); await tick(); }
+      } finally { changing = false; }
+    },
     async close() {
       stopped = true;
       clearInterval(timer);
-      await working;
+      await settled();
       const current = gateway;
       try { await current?.close(); }
       finally {

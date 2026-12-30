@@ -149,4 +149,32 @@ grep -Fq 'continuing with openrouter/' "$work/auto-two.log"
 test "$(stat -c %a "$deployment/conversation-auto.json")" = 600
 test "$(wc -l < "$deployment/runtime/submissions.log")" = 6
 printf '%s\n' 'Verified: automatic selection only after approval, with the conversation kept on its resource.'
+# The Dashboard's private socket: an approved limit change on the running gateway keeps the ledger and ends the automatic approval.
+test "$(stat -c %a "$deployment/runtime/control")" = 700
+# The Dashboard mounts only this folder, read-only.
+docker run --rm -i --network none --read-only --cap-drop ALL --user "$(id -u):$(id -g)" --entrypoint node \
+  --mount "type=bind,src=$deployment/runtime/control,dst=/control,readonly" "$image" --input-type=module - <<'JS'
+import { request } from "node:http";
+const call = (path, body) => new Promise((resolve, reject) => {
+  const req = request({ socketPath: "/control/admin.sock", path, method: body ? "POST" : "GET" }, res => {
+    let text = "";
+    res.on("data", chunk => { text += chunk; }).on("end", () => resolve(JSON.parse(text)));
+  });
+  req.on("error", reject).end(body && JSON.stringify(body));
+});
+const change = { type: "openrouter_limits", maxCompletionTokens: 512, dailySubmissionLimit: 25 };
+const { confirmation, endsAutomaticApproval } = await call("/preview", { change });
+const refused = await call("/apply", { change, confirmation: "0".repeat(64), accepted: true });
+const applied = await call("/apply", { change, confirmation, accepted: true });
+const { resources: [router], automatic } = await call("/resources");
+if (!endsAutomaticApproval || refused.code !== "state_changed" || !applied.applied || !router.available || router.submissions.limit !== 25 ||
+    router.submissions.used !== 6 || router.limits.maxCompletionTokens !== 512 || automatic.state !== "approval_required") {
+  console.error(JSON.stringify({ endsAutomaticApproval, refused, applied, router, automatic }));
+  process.exit(1);
+}
+JS
+"$deployment/manage" status | tail -1 | jq -e '.maxCompletionTokens == 512 and .dailySubmissionLimit == 25 and .openEpochs == 1
+  and ([.latest[] | select(.settlement == "measured")] | length) == 6' >/dev/null
+test "$(wc -l < "$deployment/runtime/submissions.log")" = 6
+printf '%s\n' 'Verified: a limit change over the Dashboard socket, with the ledger kept and the route open again.'
 printf '%s\n' 'Verified: locked setup, mandatory cap, periodic discovery, persisted history, local tool, and restart with no replay.'

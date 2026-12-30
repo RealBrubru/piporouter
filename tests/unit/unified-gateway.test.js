@@ -49,7 +49,7 @@ beforeAll(async () => {
 afterAll(() => { peer.closeAllConnections(); return new Promise(done => peer.close(done)); });
 
 async function open() {
-  db ??= await openQuotaPilotWriter(protectedGatewayFile(join(directory, "store")), { manageSignals: false });
+  db ??= await openQuotaPilotWriter(protectedGatewayFile(join(directory, "openai")), { manageSignals: false });
   gateway = await createProtectedGateway({ db, mode: "quota_guard", expectedKeyId: "pilot-local", now: () => clock, drainMarginMs: 10 * MINUTE,
     conventionalCredentialInventory: () => ({ observedAt: clock, complete: true, stores: 1, storeDigests: [store], fingerprints: [], usage: usage() }) });
 }
@@ -65,6 +65,7 @@ const day = () => gateway.admission()?.start;
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), "unified-gateway-"));
   calls = 0; respond = ok; clock = START; gateway = db = null; usage = () => reported(1000);
+  writeFileSync(join(directory, "settings.json"), JSON.stringify({ openai: { model: "openai/" + model, localCap: 100_000 } }));
   const input = { model, localApiKey: localKey, inputPaddingPercent: 150, maxBodyBytes: 65536, maxCompletionTokens: 1024, previousUsage: { windowStart: today, tokens: "120" },
     conversation: true, reasoningEffort: "low", resumeAfterIdle: true, sameDayAdmission: true, strategy: "priority_order", allowColdStart: true,
     credentialInventory: { storeDigests: [store] },
@@ -74,7 +75,7 @@ beforeEach(() => {
       issuance: { object: "organization.project.service_account", api_key: { object: "organization.project.service_account.api_key",
         id: "key_fixture", value: "fixture-transport-credential", created_at: Math.floor(START / 1000) - 60 } } }] };
   execFileSync(process.execPath, ["--import", `data:text/javascript,Date.now=()=>${START}`,
-    resolve("..", "scripts/quota-guard-pilot.mjs"), "init", join(directory, "store"), "--smart-router-multi"],
+    resolve("..", "scripts/quota-guard-pilot.mjs"), "init", join(directory, "openai"), "--smart-router-multi"],
   { input: JSON.stringify(input), stdio: ["pipe", "ignore", "pipe"] });
   clock += MINUTE;
 });
@@ -182,7 +183,7 @@ describe("admission during the running UTC day", () => {
   it("does not reopen today after an owner crashed, only the next day", async () => {
     await open();
     expect((await ask()).status).toBe(200);
-    const file = join(directory, "store/db/.quota-guard-owner");
+    const file = join(directory, "openai/db/.quota-guard-owner");
     db.close(); db = gateway = null;
     rmSync(file); // the owner vanished without closing its epoch
     await expect(open()).rejects.toThrow(/unrecovered owner/);
@@ -212,7 +213,7 @@ describe("local cap and organization allowance counted separately", () => {
   const body = { model, messages: [{ role: "user", content: "hello" }], max_completion_tokens: 1024, stream: false, n: 1, reasoning_effort: "low" };
   const TURN = Math.ceil(Buffer.byteLength(JSON.stringify(body)) * 1.5) + 1024;
   const usagePolicy = (...args) => spawnSync(process.execPath, ["--no-warnings", "--import", `data:text/javascript,Date.now=()=>${clock}`,
-    resolve("..", "scripts/openai-usage-policy.mjs"), join(directory, "store"), ...args], { encoding: "utf8" });
+    resolve("..", "scripts/openai-usage-policy.mjs"), join(directory, "openai"), ...args], { encoding: "utf8" });
   const separate = () => { expect(usagePolicy("separate", "--approve").status).toBe(0); clock += MINUTE; };
   async function restart(change = () => {}) {
     await gateway?.close(); db?.close(); gateway = db = null; clock += MINUTE;
@@ -224,7 +225,7 @@ describe("local cap and organization allowance counted separately", () => {
     writeFileSync(inventoryFile, JSON.stringify({ observedAt: clock, complete: true, stores: 1, storeDigests: [store],
       fingerprints: [], usage: usage() }));
     writeFileSync(admissionFile, JSON.stringify({ reason: null, admission: gateway.admission() }));
-    return readOpenAiStatus({ root: join(directory, "store"), inventoryFile, admissionFile,
+    return readOpenAiStatus({ root: join(directory, "openai"), inventoryFile, admissionFile,
       settings: { model: `openai/${model}`, localCap: 100_000, safetyMargin: 0.2, bodyBytes: 65536 } }, clock);
   }
 
@@ -402,7 +403,7 @@ print(json.dumps({"found": len(found), "usage": inventory.reported_usage(usage, 
     const check = () => python(`
 import sqlite3, sys, provision
 try: provision.check_previous_store(sys.argv[1], sys.argv[2]); print("settled")
-except (ValueError, sqlite3.Error): print("refused")`, join(directory, "store/db/data.sqlite"), "fixture-transport-credential").trim();
+except (ValueError, sqlite3.Error): print("refused")`, join(directory, "openai/db/data.sqlite"), "fixture-transport-credential").trim();
     expect(check()).toBe("refused"); // in use
     await gateway.close(); gateway = null;
     expect(check()).toBe("settled");
@@ -566,11 +567,11 @@ describe("automatic selection", () => {
   });
 
   it("pins the actual credential, project and policy without including financial or availability observations", () => {
-    const file = join(directory, "openai/db/data.sqlite"), original = join(directory, "store/db/data.sqlite");
+    const state = join(directory, "revisions"), file = join(state, "openai/db/data.sqlite"), original = join(directory, "openai/db/data.sqlite");
     const settings = { openai: { model: "openai/" + model } };
-    mkdirSync(join(directory, "openai/db"), { recursive: true });
+    mkdirSync(join(state, "openai/db"), { recursive: true });
     copyFileSync(original, file);
-    const baseline = automaticResourceRevision(directory, "openai", settings);
+    const baseline = automaticResourceRevision(state, "openai", settings);
     for (const change of [
       "UPDATE providerConnections SET data=json_set(data,'$.apiKey','another-fixture')",
       "UPDATE quotaConnectionBindings SET projectId='proj_other'",
@@ -580,19 +581,19 @@ describe("automatic selection", () => {
       const writer = new DatabaseSync(file);
       writer.exec(change);
       writer.close();
-      expect(automaticResourceRevision(directory, "openai", settings)).not.toBe(baseline);
+      expect(automaticResourceRevision(state, "openai", settings)).not.toBe(baseline);
     }
     copyFileSync(original, file);
     const writer = new DatabaseSync(file);
     writer.exec("INSERT INTO kv(scope,key,value) VALUES ('quotaGuardSharedUsage','fixture','{}')");
     writer.close();
-    expect(automaticResourceRevision(directory, "openai", settings)).toBe(baseline);
+    expect(automaticResourceRevision(state, "openai", settings)).toBe(baseline);
   });
 
   it("records an approval only for provisioned resources and removes it without touching other settings", () => {
     const state = join(directory, "state"), settings = { bodyBytes: 1, openai: { model: models.openai } };
     mkdirSync(join(state, "protected/db"), { recursive: true });
-    copyFileSync(join(directory, "store/db/data.sqlite"), join(state, "protected/db/data.sqlite"));
+    copyFileSync(join(directory, "openai/db/data.sqlite"), join(state, "protected/db/data.sqlite"));
     writeFileSync(join(state, "settings.json"), JSON.stringify(settings));
     const run = (...args) => spawnSync(process.execPath, [resolve("..", "scripts/hermes-dogfood-automatic.mjs"), ...args],
       { env: { ...process.env, DOGFOOD_STATE: state }, encoding: "utf8" });
@@ -601,7 +602,7 @@ describe("automatic selection", () => {
     expect(run("openrouter").stdout).toContain("Nothing was changed");
     expect(saved()).toEqual(settings);
     mkdirSync(join(state, "openai/db"), { recursive: true });
-    copyFileSync(join(directory, "store/db/data.sqlite"), join(state, "openai/db/data.sqlite"));
+    copyFileSync(join(directory, "openai/db/data.sqlite"), join(state, "openai/db/data.sqlite"));
     expect(run("openai,openrouter", "--approve").status).toBe(0);
     expect(saved()).toMatchObject({ ...settings, automatic: { version: AUTOMATIC_POLICY_VERSION, order: ["openai", "openrouter"], models: { openai: models.openai } } });
     expect(run("off").status).toBe(0);

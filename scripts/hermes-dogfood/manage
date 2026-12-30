@@ -161,11 +161,8 @@ PY_USD
     exec 9>"$root/owner.lock"; flock -n 9
     assert_stopped
     exec 8>"$root/runtime/settings.lock"; flock -n 8
-    pending=$(mktemp "$root/runtime/.settings.XXXXXXXX")
-    trap 'rm -f -- "$pending"' EXIT
-    jq --argjson output "$2" --argjson daily "$3"       '.maxCompletionTokens=$output | .dailySubmissionLimit=$daily' runtime/settings.json > "$pending"
+    # Also stores both values in runtime/settings.json.
     docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/hermes-dogfood-capacity.mjs "$2" "$3"
-    mv -T -- "$pending" runtime/settings.json
     ;;
   continuations)
     test "$#" = 2

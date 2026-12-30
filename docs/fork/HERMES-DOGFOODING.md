@@ -405,33 +405,77 @@ by default. To refresh, run it again.
   Later summaries of a day repeat its last observation and show when it was collected.
 
 After provisioning, each run saves a report without credentials or provider identifiers in
-`runtime/protected/daily-summary/`. The read-only Dashboard below shows it in Budgets,
-under **Daily resource summary**, after its image is updated. No new mount is needed.
+`runtime/protected/daily-summary/`. The Dashboard below shows it in Budgets, under
+**Daily resource summary**. When connected to the gateway, it can also update a day.
 
-## Administrative view
+## Dashboard
 
-The optional installer provisions the gateway and CLI. Use
-`./manage status` and `./manage operations` on a new deployment.
-The read-only browser dashboard is a separate manual deployment. It
-requires its own authentication secrets, read-only store mount and
-restricted relay. Existing dashboard installations can continue to use
-the following procedure.
+The Dashboard is a separate process with its own state, local administrative password
+and JWT secret. It has no provider egress and no access to Docker, the host or a
+credential. It shows and does one of two things:
 
-Run a separate Dashboard process without provider egress or protected execution.
-Set `PIPOROUTER_PROTECTED_READ_DIR` to the dedicated OpenRouter protected store
-mounted read-only. Give this process its own Dashboard state, local administrative
-password and JWT secret. The protected store must remain separately owned by
-the executing gateway. Route authorization and observations use the existing
-credential-scoped evidence. The administrative process requires access to the
-private store for verification and exposes only the sanitized projection.
+| Mode | What it needs | What it does |
+| --- | --- | --- |
+| Read-only | `PIPOROUTER_PROTECTED_READ_DIR`, with `runtime/protected` mounted read-only | OpenRouter details and saved summaries |
+| Connected | Also `PIPOROUTER_PROTECTED_CONTROL_SOCKET`, with `runtime/control` mounted | Every resource, approved changes and summary updates |
+
+### Connect an existing Dashboard
+
+1. Update the gateway first, as in [Update an existing instance](#update-an-existing-instance),
+   and start it. It creates `runtime/control/admin.sock`.
+2. In the Dashboard's `docker run`, add the folder, not the socket, so a gateway restart
+   does not break it:
+
+   ```sh
+   --mount "type=bind,src=INSTANCE/runtime/control,dst=/control,readonly"
+   ```
+
+3. Add this line to the Dashboard's environment file and restart only the Dashboard, with
+   an image of the same commit:
+
+   ```text
+   PIPOROUTER_PROTECTED_CONTROL_SOCKET=/control/admin.sock
+   ```
+
+To go back to read-only, remove both. The Dashboard must run as the same user as the gateway.
+
+### What you can do in Budgets
+
+- **See each resource:** available or blocked, why, and what to do next. OpenAI shows the
+  local cap and the shared allowance apart, each after its margin, with the age of the
+  usage report. Unknown values appear as unknown.
+- **Change limits:** the OpenAI cap and how usage by other keys counts; the OpenRouter
+  budgets, daily submissions and output tokens. The route, price, model and nominal
+  allowance cannot be changed here.
+- **Automatic selection:** choose the resources and their order, approve, or turn it off.
+- **Try again:** closes and opens one resource, with the same checks as a restart.
+- **Update a daily summary.** It never settles a submission.
+- **Set up a resource:** a checklist and the exact command. Keys are typed only in the
+  server terminal, never in the Dashboard.
+
+Each change shows the values before and after and the terms. It needs your confirmation
+and the Dashboard password, and is refused if anything changed since the review. Only the
+affected resource pauses, after finishing an accepted message. The ledger, pending
+submissions and earlier policies are kept. Changing the limits of a resource ends its
+automatic approval, so approve the order again. The same changes remain available in
+`./manage`.
+
+Recovery after an abrupt exit, provisioning and a pending submission with an unknown
+outcome still need the server. The Dashboard shows the command when there is one.
+
+**Security:** whoever controls the Dashboard process can ask the gateway for these
+operations without the password, because the password is checked by the Dashboard. They
+stay inside the approved route, price and nominal allowance, cannot read a credential,
+and cannot send an inference. Keep the Dashboard on loopback.
+
+### Access
 
 Bind the Dashboard relay to IPv4 loopback. Open an SSH tunnel such as
 `ssh -NT -L 24148:127.0.0.1:24148 USER@HOST` and visit
 `http://127.0.0.1:24148/dashboard/budgets`. Sign in with the dedicated
-Dashboard password. This mode allows the login, Budgets and read API, and
-rejects inference and settings writes. Its status covers the single protected
-OpenRouter model and does not import the dogfood data into Usage & Analytics or
-Cost & Savings. Those views have different scope and coverage.
+Dashboard password. Inference and every other settings write are rejected. The
+OpenRouter details do not enter Usage & Analytics or Cost & Savings, which have a
+different scope and coverage.
 
 The Budgets view distinguishes a possible dispatch, a provider response,
 measurement and settlement. A provider charge is shown only when attributed.
@@ -440,12 +484,8 @@ local submission count separate from provider capacity. Planning refusal
 history starts when capture is enabled and retains the 50 latest entries per
 model. Authentication and relay failures are outside this history.
 
-Keep live writes on the validated maintenance path. Output and count changes
-require the service to be stopped and a profile capacity update. Budget changes
-require a new policy revision and explicit acceptance. Changes to approved
-routes and tariffs require separate authorization, regardless of discoveries.
-To suspend execution, stop the dedicated gateway service. The Dashboard cannot
-approve or refresh a route, change a ledger, or resume execution.
+A change to the approved route or tariff requires a separate authorization on the
+server, regardless of discoveries. To suspend execution, stop the gateway service.
 
 ## Recovery
 
