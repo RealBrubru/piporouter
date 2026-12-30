@@ -352,9 +352,9 @@ describe("a full agent on the protected resources", () => {
 });
 
 it.each([
-  { role: "assistant", content: null, tool_calls: "invalid" },
-  "invalid",
-  [{ role: "assistant", content: "invalid" }],
+  [{ role: "assistant", content: null, tool_calls: "invalid" }],
+  ["invalid"],
+  [[{ role: "assistant", content: "invalid" }]],
 ])("refuses a malformed response envelope without inviting another dispatch", async message => {
   const lanes = { openai: { model: MODELS.openai, maxCompletionTokens: 4096 } };
   const operational = { handle: async () => {
