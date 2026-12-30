@@ -380,51 +380,88 @@ def outcome(run):
     except Exception as error: return type(error).__name__
 ${code}`], { cwd: resolve("..", "scripts/openai-daily"), encoding: "utf8" }));
 
-  it("requires original service-account issuance and organization-scoped active metadata", () => {
-    expect(python(`
-common = p.provisioning()
-issued = {"object": "organization.project.service_account", "id": "svc_fixture",
-          "api_key": {"object": "organization.project.service_account.api_key", "id": "key_1", "created_at": 11, "value": "synthetic-original-secret"}}
-meta = {"object": "organization.project.api_key", "id": "key_1", "status": "active", "owner_project_access": "active",
-        "created_at": 11, "owner": {"type": "service_account", "service_account": {"id": "svc_fixture"}}, "expires_at": None}
-def verify(source, extra=None, org="org_fixture"):
-    def read(path, bearer, *, expected_organization):
-        assert path == "/organization/projects/proj/api_keys/key_1" and bearer == "admin"
-        if org != expected_organization: raise ValueError("unexpected organization")
-        return {**meta, **(extra or {})}
-    return outcome(lambda: p.verify_issued_key(source, "org_fixture", "proj", "admin", read, common.verify_project_key)["id"])
-print(json.dumps([verify(issued), verify({"redacted_value": "syn...ret"}), verify(issued, {"status": "inactive"}),
-  verify(issued, {"created_at": 10}), verify(issued, {"owner": {"type":"user"}}), verify(issued, org=None)]))`))
-      .toEqual(["key_1", "ValueError", "ValueError", "ValueError", "ValueError", "ValueError"]);
+  // OpenAI as observed on 2026-12-30: answers name the organization by a short name, never by its ID, and
+  // the ID and project sent in a request are enforced with HTTP 401.
+  const provider = `
+import copy, urllib.parse
+SVC = {"object": "organization.project.service_account", "id": "svc_1", "api_key": {"object": "organization.project.service_account.api_key",
+       "id": "key_1", "created_at": 11, "value": "synthetic-issued-value"}}
+META = {"object": "organization.project.api_key", "id": "key_1", "status": "active", "owner_project_access": "active", "created_at": 11,
+        "owner": {"type": "service_account", "service_account": {"id": "svc_1"}}, "expires_at": None}
+PERSONAL = {"organization": "org-personal", "project": "proj_personal", "credential": "personal-secret"}
+KEYS = {"personal-secret": ("org-personal", "proj_personal"), "synthetic-issued-value": ("org-second", "proj_b"),
+        "admin-secret": ("org-second", None), "personal-admin": ("org-personal", None)}
+world, sent = {"meta": META, "models": ["${model}"], "me": ["org-second"], "fail": {}}, []
+class Answer(io.BytesIO):
+    headers = {"openai-organization": "short-name"}
+class Opener:
+    def open(self, request, timeout):
+        url, headers = urllib.parse.urlsplit(request.full_url), {name.lower(): value for name, value in request.header_items()}
+        path, body = url.path.removeprefix("/v1"), request.data and json.loads(request.data)
+        sent.append([request.get_method(), path, body])
+        def refuse(status, code): raise urllib.error.HTTPError(request.full_url, status, "", {}, io.BytesIO(json.dumps({"error": {"code": code}}).encode()))
+        organization, project = KEYS.get(headers["authorization"].removeprefix("Bearer "), (None, None))
+        if path in world["fail"]:
+            if world["fail"][path] is None: raise urllib.error.URLError("offline")
+            refuse(*world["fail"][path])
+        if organization is None: refuse(401, "invalid_api_key")
+        if headers.get("openai-organization", organization) != organization: refuse(401, "mismatched_organization")
+        if headers.get("openai-project", project) != project: refuse(401, "mismatched_project")
+        page = lambda rows, **extra: Answer(json.dumps({"object": "list", "data": rows, **extra}).encode())
+        if path == "/me": return Answer(json.dumps({"orgs": {"data": [{"id": item} for item in world["me"]]}}).encode())
+        if path == "/models": return page([])
+        if path.startswith("/models/"):
+            return Answer(json.dumps({"id": path[8:]}).encode()) if path[8:] in world["models"] else refuse(404, "model_not_found")
+        if project is not None: refuse(403, None)
+        if body is not None: return Answer(json.dumps(SVC).encode())
+        if path == "/organization/projects":
+            if "after=proj_a" in url.query: return page([{"id": "proj_b", "status": "active"}, {"id": "proj_old", "status": "archived"}])
+            return page([{"id": "proj_a", "status": "active"}, {"id": "proj_personal", "status": "active"}], has_more=True, last_id="proj_a")
+        if path.endswith("/api_keys"): return page([{"id": "key_1" if "/proj_b/" in path else "key_other"}])
+        return Answer(json.dumps(world["meta"]).encode())
+p.urllib.request.build_opener = lambda *_handlers: Opener()
+def why(run):
+    try: return run()
+    except p.Refusal as refusal: return str(refusal)
+`;
+
+  it("lets OpenAI confirm the organization, project, key and model, and names each refusal", () => {
+    expect(python(provider + `
+organization = lambda key="synthetic-issued-value", typed="": why(lambda: p.organization_of(key, PERSONAL, lambda: typed))
+key = lambda project="proj_b", **meta: (world.update(meta={**META, **meta}), why(lambda: p.verify_issued_key(SVC, "org-second", project, "admin-secret")["id"]))[1]
+good = [organization(), p.locate("admin-secret", SVC, PERSONAL, "org-second"), key(), why(lambda: p.verify_model("synthetic-issued-value", "org-second", "${model}"))]
+bad = [organization("personal-secret"), organization("revoked"), why(lambda: p.locate("personal-admin", SVC, PERSONAL, "org-second")),
+       why(lambda: p.inspect("personal-admin", PERSONAL)), why(lambda: p.locate("synthetic-issued-value", SVC, PERSONAL, "org-second")),
+       key(status="inactive"), key(created_at=10), key(owner={"type": "user"}), key("proj_a"),
+       why(lambda: p.locate("admin-secret", {"api_key": {"id": "key_gone"}}, PERSONAL, "org-second")),
+       why(lambda: p.verify_model("synthetic-issued-value", "org-second", "other"))]
+world["me"] = []
+asked = [organization(typed="org-second"), organization(typed="org-other"), organization(typed="my-company")]
+world["fail"] = {"/models": None}; offline = organization()
+world["fail"] = {"/models": (500, "Not <a> code")}; broken = organization()
+print(json.dumps([good, bad, asked, offline, broken, all(method == "GET" for method, *_ in sent)]))`)).toEqual([
+      ["org-second", "proj_b", "key_1", null],
+      ["belongs to the personal organization", "HTTP 401 (invalid_api_key)", "Admin key does not belong to organization org-second", "Admin key belongs to the personal",
+        "HTTP 403 while reading the projects with the Admin key", ...Array(3).fill("does not match the issuance file"), "(mismatched_project)", "No active project",
+        "cannot use the model other"].map(text => expect.stringContaining(text)),
+      ["org-second", expect.stringContaining("does not belong to organization org-other"), expect.stringContaining("starts with org-")],
+      expect.stringContaining("could not be reached"), expect.stringMatching(/HTTP 500 while.*Try again/), true]);
   });
 
   it("prepares a key only in an existing project of the other organization, and stores it before verifying", () => {
-    expect(python(`
+    expect(python(provider + `
 import contextlib, os, tempfile
 import credits_key as c
-personal, sent = {"organization": "org_personal", "project": "proj_personal"}, []
-issued = {"object": "organization.project.service_account", "id": "svc_1",
-          "api_key": {"object": "organization.project.service_account.api_key", "id": "key_1", "created_at": 11, "value": "synthetic-issued-value"}}
-def send(path, bearer, body=None, org="org_second"):
-    sent.append([path.split("?")[0], body])
-    if body is not None: return issued, org
-    if "after=proj_1" in path: return {"object": "list", "data": [{"id": "proj_2", "status": "archived"}]}, org
-    return {"object": "list", "data": [{"id": "proj_1", "status": "active"}, {"id": "proj_personal", "status": "active"}], "has_more": True, "last_id": "proj_1"}, org
-meta = {"object": "organization.project.api_key", "id": "key_1", "status": "active", "owner_project_access": "active", "created_at": 11,
-        "owner": {"type": "service_account", "service_account": {"id": "svc_1"}}, "expires_at": None}
-read = lambda path, bearer, *, expected_organization: meta
-organization, projects = p.inspect("admin", personal, send)
-refused = outcome(lambda: p.inspect("admin", personal, lambda *a, **k: send(*a, **k, org="org_personal")))
-mixed = outcome(lambda: p.keys_of("admin", "org_second", "proj_1", lambda *a: send(*a, org="org_third")))
-reads_only = all(body is None for _, body in sent)
-folder = tempfile.mkdtemp()
+projects = [item["id"] for item in p.inspect("admin-secret", PERSONAL)]
+reads_only, folder = all(body is None for *_, body in sent), tempfile.mkdtemp()
 with contextlib.redirect_stderr(io.StringIO()) as shown:
-    target = c.issue("admin", organization, "proj_1", folder, send, read)
-    unverified = outcome(lambda: c.issue("admin", organization, "proj_1", folder, send, lambda *a, **k: {**meta, "status": "inactive"}))
-print(json.dumps([organization, [p["id"] for p in projects], refused, mixed, reads_only, sent[-1], oct(os.stat(target).st_mode & 0o777),
-  json.load(open(target)) == issued, unverified, len(os.listdir(folder)), "synthetic-issued-value" in shown.getvalue()]))`))
-      .toEqual(["org_second", ["proj_1"], "PermissionError", "ValueError", true,
-        ["/organization/projects/proj_1/service_accounts", { name: "piporouter-credits" }], "0o600", true, "ValueError", 2, false]);
+    target = c.issue("admin-secret", PERSONAL, "proj_b", folder)
+    world["meta"] = {**META, "status": "inactive"}
+    unverified = why(lambda: c.issue("admin-secret", PERSONAL, "proj_b", folder))
+print(json.dumps([projects, reads_only, [item for item in sent if item[2]][0], oct(os.stat(target).st_mode & 0o777), json.load(open(target)) == SVC,
+  unverified, len(os.listdir(folder)), "synthetic-issued-value" in shown.getvalue()]))`))
+      .toEqual([["proj_a", "proj_b"], true, ["POST", "/organization/projects/proj_b/service_accounts", { name: "piporouter-credits" }],
+        "0o600", true, expect.stringContaining("inactive or expired"), 2, false]);
   });
 
   it("asks only for the Admin key and the approval of a local budget", () => {
@@ -433,13 +470,11 @@ print(json.dumps([organization, [p["id"] for p in projects], refused, mixed, rea
     try {
       const issuance = join(home, "piporouter-credits-issuance.x"), instance = join(home, "instance");
       for (const path of [issuance, join(instance, "runtime")]) mkdirSync(path, { recursive: true });
-      const issued = { object: "organization.project.service_account", id: "svc_1", api_key: { object: "organization.project.service_account.api_key",
-        id: "key_1", created_at: 11, value: "synthetic-issued-value" } };
-      writeFileSync(join(issuance, "service-account.json"), JSON.stringify(issued), { mode: 0o600 });
+      writeFileSync(join(issuance, "service-account.json"), JSON.stringify(python(provider + "print(json.dumps(SVC))")), { mode: 0o600 });
       const { openai, openaiCredits } = JSON.parse(readFileSync(resolve("..", "scripts/hermes-dogfood/templates/settings.json"), "utf8"));
       writeFileSync(join(instance, "runtime/settings.json"), JSON.stringify({ openai, openaiCredits }));
       writeFileSync(join(instance, "runtime/client.key"), localKey);
-      const run = (daily, monthly, days, admin = "admin-secret") => python(`
+      const run = (daily, monthly, days, admin = "admin-secret", models = [model]) => python(provider + `
 import os, pty, sys, time
 from pathlib import Path
 end = time.strftime("%Y-%m-%d", time.gmtime(time.time() + ${days} * 86400))
@@ -448,20 +483,9 @@ pid, tty = pty.fork()
 if pid == 0:
     code = 1
     try:
-        common, scope = p.provisioning(), {"organization": "org_personal", "project": "proj_personal", "credential": "personal-secret"}
-        meta = {"object": "organization.project.api_key", "id": "key_1", "status": "active", "owner_project_access": "active", "created_at": 11,
-                "owner": {"type": "service_account", "service_account": {"id": "svc_1"}}, "expires_at": None}
-        def read(path, bearer, *, expected_organization=None):
-            assert expected_organization == ("org_personal" if bearer == "personal-secret" else "org_second")
-            return {"id": "${model}"} if path.startswith("/models/") else meta
-        common.read_object = read
-        def send(path, bearer, body=None):
-            assert body is None
-            rows = [{"id": "proj_a", "status": "active"}, {"id": "proj_b", "status": "active"}] if path.startswith("/organization/projects?") else \\
-                [{"id": "key_1"}] if "/proj_b/" in path else [{"id": "key_other"}]
-            return {"object": "list", "data": rows}, "org_personal" if bearer == "personal-admin" else "org_second"
-        p.provisioning, p.personal_scope = lambda: common, lambda _store: scope
-        p.locate.__defaults__ = (send,)
+        world["models"] = ${JSON.stringify(models)}
+        common = p.provisioning()
+        p.provisioning, p.personal_scope = lambda: common, lambda _store: PERSONAL
         p.inventory.collect = lambda _settings: {"complete": True, "fingerprints": [], "storeDigests": ["a" * 64]}
         p.__file__, sys.argv = ${JSON.stringify(join(instance, "provision_credits.py"))}, ["provision", "${daily}", "${monthly}", end]
         os.environ["HOME"], sys.stdout = ${JSON.stringify(home)}, open(output, "w")
@@ -486,15 +510,18 @@ status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
 print(json.dumps([status, screen, json.load(open(output)) if status == 0 else None, end]))`);
       const [status, screen, document, end] = run("5", "90", 17);
       expect([status, screen]).toEqual([0, expect.stringContaining("up to USD 5 a day, USD 90 a month")]);
-      expect(screen).toContain("organization org_second, project proj_b");
+      expect(screen).toContain("Project confirmed by OpenAI: proj_b");
       expect(screen).not.toMatch(/admin-secret|synthetic-issued-value|personal-secret/);
       expect(document.policy).toMatchObject({ dailyLimit: "5000000000", monthlyLimit: "90000000000" });
-      expect(document.credits.identity).toMatchObject({ organizationId: "org_second", projectId: "proj_b", apiKeyId: "key_1", serviceAccountId: "svc_1" });
+      expect(document.credits.identity).toMatchObject({ organizationId: "org-second", projectId: "proj_b", apiKeyId: "key_1", serviceAccountId: "svc_1" });
       expect(document.credits.authorization).toMatchObject({ source: "local_budget", limitNanoUsd: "90000000000", validUntil: Date.parse(end) });
       expect(validCreditAuthorization(document.credits.authorization)).toBe(true);
       for (const [args, message] of [[["90", "5", 17], "not above the monthly"], [["5", "90", 40], "at most 31 days"], [["5", "90", 0], "future UTC day"],
-        [["5", "90", 17, "personal-admin"], "belongs to the personal organization"]]) {
-        expect(run(...args)).toEqual([1, expect.stringContaining(message), null, expect.anything()]);
+        [["5", "90", 17, "personal-admin"], "Admin key does not belong to organization org-second"], [["5", "90", 17, "admin-secret", []], "cannot use the model"]]) {
+        const [code, shown, stored] = run(...args);
+        expect([code, shown, stored]).toEqual([1, expect.stringContaining(message), null]);
+        // Nothing is asked for approval before every check has passed.
+        expect(shown.includes("(type YES)")).toBe(false);
       }
     } finally { rmSync(home, { recursive: true, force: true }); }
   });

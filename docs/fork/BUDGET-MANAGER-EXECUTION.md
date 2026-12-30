@@ -24,8 +24,9 @@ conversation text at a server-owned reasoning effort. Stores without `credits` b
 as before.
 
 - Require the original service-account issuance and verify active project key
-  metadata, owner and organization using the official API. The issued key
-  must independently identify the same organization on a Models GET. A
+  metadata, owner and organization using the official API. OpenAI must accept the
+  issued key and the Admin key for the same organization ID, sent in the
+  `OpenAI-Organization` request header, and refuse the issued key for the personal one. A
   masked key listing cannot establish identity. Dispatch validates the stored
   credential digest and recorded expiry.
 - Approval records the owner-declared grant reference and UTC window, kind,

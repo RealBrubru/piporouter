@@ -22,12 +22,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def read_object(path, bearer, *, expected_organization=None):
+def read_object(path, bearer):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     request = urllib.request.Request(ORIGIN + path, headers={"Authorization": "Bearer " + bearer})
     with opener.open(request, timeout=20) as response:
-        if expected_organization is not None and response.headers.get("openai-organization") != expected_organization:
-            raise ValueError("Provider organization could not be verified.")
         result = json.load(response)
     if not isinstance(result, dict):
         raise ValueError("Expected an API object.")

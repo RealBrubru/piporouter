@@ -306,8 +306,8 @@ loopback only. No real request has been made.**
 | How much this gateway may spend, and until when | Your approval |
 | Current provider balance and actual charge | Always reported as `unknown` |
 | Project key, project and service account | The original private issuance response must match the active key metadata of that project |
-| Organization ID | The documented `openai-organization` response header must match on the project key metadata query and on a Models GET using the issued key |
-| Separate from the personal organization | The personal Models GET must confirm its own organization. The organization IDs, projects and keys must be distinct |
+| Organization ID | Sent in the `OpenAI-Organization` request header, which OpenAI enforces: it answers `mismatched_organization` for a key of any other organization. Checked with the issued key and with the Admin key. The response header of the same name is not used, because it carries a short name instead of the ID |
+| Separate from the personal organization | OpenAI must refuse the dedicated key for the personal organization ID, and accept the personal key for it. Projects and keys must be distinct |
 | Cost of each turn | Calculated from measured tokens at the approved prices |
 
 **This route can cost money.** Its limits are local estimates and do not see other use
@@ -346,7 +346,8 @@ needs no grant reference, date or balance, and those stay `unknown`.
 
 The command finds the issuance file saved by `credits_key.py` in your home folder, or asks
 for its path. OpenAI itself must confirm the organization, the project that holds the key,
-the key's state and the model. The command shows both IDs before you approve. The lane
+the key's state and the model. The command shows both IDs, and asks for your approval only
+after every check has passed. A refusal names the check that failed. The lane
 explicitly requests the standard service tier and counts every input token at the cache
 write price.
 
