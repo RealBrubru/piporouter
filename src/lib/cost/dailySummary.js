@@ -83,18 +83,24 @@ export function readLedgerDay(db, { lane, provider, control }, dayStart, at) {
     const measured = items.filter(row => row.kind === "measured");
     const pending = items.filter(row => row.kind === "pending");
     const estimated = items.filter(row => row.kind !== "measured" && row.usage?.quality === "estimated");
-    const side = (list, field) => total(list.map(row => count(row.usage?.[field]))).value;
-    const input = side(measured, "inputTokens"), output = side(measured, "outputTokens");
+    // Known subtotals always travel with the number of submissions left out of them.
+    const tokens = list => {
+      const input = total(list.map(row => count(row.usage?.inputTokens))), output = total(list.map(row => count(row.usage?.outputTokens)));
+      return { submissions: list.length, inputTokens: input.value, inputTokensUnknown: input.unknown,
+        outputTokens: output.value, outputTokensUnknown: output.unknown,
+        totalTokens: !list.length || input.unknown || output.unknown ? null : String(BigInt(input.value) + BigInt(output.value)) };
+    };
     const calculated = total(measured.map(row => nano(row.budgetMeasured)), decimal);
     const reported = total(measured.map(row => units(row.reportedUsd)), decimal);
     const estimate = total(pending.map(row => count(row.estimatedTokens)));
     const reserve = total(pending.map(row => nano(row.reserved)), decimal);
     return {
       model: items[0].model, tier: null, submissions: items.length,
-      measured: { submissions: measured.length, inputTokens: input, outputTokens: output,
-        totalTokens: input === null || output === null ? null : String(BigInt(input) + BigInt(output)) },
-      estimated: { submissions: estimated.length, inputTokens: side(estimated, "inputTokens"), outputTokens: side(estimated, "outputTokens") },
-      pending: { submissions: pending.length, estimatedTokens: estimate.value, reservedUsd: reserve.value },
+      measured: tokens(measured), estimated: tokens(estimated),
+      // Each lane reserves in one unit: tokens under Quota Guard, dollars under the Budget Manager.
+      pending: { submissions: pending.length, ...(control === "quota_guard"
+        ? { estimatedTokens: estimate.value, estimatedTokensUnknown: estimate.unknown }
+        : { reservedUsd: reserve.value, reservedUsdUnknown: reserve.unknown }) },
       releasedOrRejected: items.length - measured.length - pending.length,
       calculatedCostUsd: calculated.value, calculatedCostUnknown: calculated.unknown,
       reportedChargeUsd: reported.value, reportedChargeUnknown: reported.unknown,
@@ -134,11 +140,13 @@ export function readLedgerDay(db, { lane, provider, control }, dayStart, at) {
   return { state: "read", rows, pendingBefore: open, coverageGaps: gaps, allowances, bindings };
 }
 
+const coversDay = (window, dayStart) => Boolean(window) && window.start * 1000 < dayStart + SUMMARY_DAY_MS && window.end * 1000 > dayStart;
+
 function evidence(source, organization, dayStart, at) {
   const item = organization[source];
   const end = dayStart + SUMMARY_DAY_MS;
   const attempt = item?.lastAttempt, success = item?.lastSuccess;
-  const covers = window => window && window.start * 1000 < end && window.end * 1000 > dayStart;
+  const covers = window => coversDay(window, dayStart);
   const reasons = [];
   let data = null;
   try { data = item?.data == null ? null : JSON.parse(item.data); } catch { reasons.push("observation_invalid"); }
@@ -160,11 +168,32 @@ function evidence(source, organization, dayStart, at) {
     providerCompleteness: "unknown", reasons } };
 }
 
-function newest(organizations) {
+/**
+ * One view per organization when several Collectors read it. The store that last collected this day decides,
+ * even when that collection omitted the bucket: an older bucket elsewhere must not replace it.
+ */
+function newest(organizations, dayStart) {
   return group(organizations, row => row.externalId).map(items => {
-    const latest = source => items.reduce((best, row) => (row[source]?.collectedAt ?? -1) > (best[source]?.collectedAt ?? -1) ? row : best)[source];
+    const latest = source => {
+      const stores = items.map(row => row[source]).filter(Boolean);
+      const collected = item => Math.max(item.collectedAt ?? -1, coversDay(item.lastSuccess?.window, dayStart) ? item.lastSuccess.collectedAt : -1);
+      const attempted = item => item.lastAttempt?.finishedAt ?? item.lastAttempt?.startedAt ?? -1;
+      if (!stores.length) return undefined;
+      const chosen = stores.reduce((best, item) => collected(item) > collected(best) ? item : best);
+      // A later failure in any store is still reported, without discarding the last successful observation.
+      const attempt = stores.filter(item => coversDay(item.lastAttempt?.window, dayStart))
+        .reduce((best, item) => attempted(item) > attempted(best) ? item : best, chosen);
+      return { ...chosen, lastAttempt: attempt.lastAttempt };
+    };
     return { ...items[0], usage: latest("usage"), costs: latest("costs") };
   });
+}
+
+/** No evidence, no rows and a reported zero are three different answers. */
+function incentivized(rows) {
+  const sum = total((rows ?? []).map(row => count(row.totalTokens)));
+  return { observedIncentivizedTokens: sum.value, observedIncentivizedUnknown: sum.unknown,
+    observation: !rows ? "not_collected" : rows.length ? "reported" : "no_rows" };
 }
 
 /** Provider rows by resource, group, model and tier, with charges kept apart because Costs has no tier or key. */
@@ -217,12 +246,17 @@ function providerDay(organization, ledgers, dayStart, at) {
     allowances: [...configured, ...approved].map(item => {
       const observed = usageRows.filter(row => row.incentive === "incentivized" && groupOf(row.model)?.id === item.id);
       return { kind: "token_allowance", organization: label, group: text(item.id), nominalTokens: String(item.limit), source: item.source,
-        observedIncentivizedTokens: usage.rows ? total(observed.map(row => count(row.totalTokens))).value : null };
+        ...incentivized(usage.rows && observed) };
     }) };
 }
 
 function comparison(ledger, organization) {
-  const sum = field => total(ledger.rows.map(row => count(row.measured[field]))).value;
+  // The ledger was read, so a lane without measured submissions has a known zero. An unknown part has no total.
+  const sum = field => {
+    const measured = ledger.rows.filter(row => row.measured.submissions);
+    return measured.some(row => row.measured[field + "Unknown"]) ? null
+      : String(measured.reduce((value, row) => value + BigInt(row.measured[field]), 0n));
+  };
   const local = { requests: String(ledger.rows.reduce((value, row) => value + row.measured.submissions, 0)),
     inputTokens: sum("inputTokens"), outputTokens: sum("outputTokens") };
   const pending = ledger.rows.reduce((value, row) => value + row.pending.submissions, 0);
@@ -231,14 +265,14 @@ function comparison(ledger, organization) {
   if (!organization.usageRows) return { ...base, status: "provider_usage_missing" };
   const rows = organization.usageRows.filter(row => row.resource === ledger.lane);
   if (!rows.length) {
-    return { ...base, status: local.requests === "0" && !pending ? "no_usage_on_either_side" : "provider_usage_missing" };
+    return { ...base, status: local.requests === "0" && !pending ? "no_rows_on_either_side" : "provider_reported_no_rows" };
   }
   const reported = field => { const result = total(rows.map(row => count(row[field]))); return result.unknown ? null : result.value; };
   const provider = { requests: reported("requests"), inputTokens: reported("inputTokens"), outputTokens: reported("outputTokens") };
   const difference = Object.fromEntries(Object.keys(local).map(field =>
-    [field, provider[field] === null ? null : String(BigInt(provider[field]) - BigInt(local[field] ?? 0))]));
+    [field, provider[field] === null || local[field] === null ? null : String(BigInt(provider[field]) - BigInt(local[field]))]));
   const values = Object.values(difference);
-  return { ...base, provider, difference, status: values.includes(null) ? "provider_usage_incomplete"
+  return { ...base, provider, difference, status: Object.values(local).includes(null) ? "ledger_usage_incomplete" : values.includes(null) ? "provider_usage_incomplete"
     : values.every(value => value === "0") ? "matched" : pending ? "differs_with_pending_submissions" : "differs" };
 }
 
@@ -249,7 +283,7 @@ export function buildDailySummary({ dayStart, at, collected, ledgers }) {
   }
   const end = dayStart + SUMMARY_DAY_MS;
   const available = ledgers.filter(ledger => ledger.state === "read");
-  const organizations = newest(collected.organizations ?? []).map(item => providerDay(item, available, dayStart, at));
+  const organizations = newest(collected.organizations ?? [], dayStart).map(item => providerDay(item, available, dayStart, at));
   const owner = lane => organizations.find(item => item.lanes.some(row => row.lane === lane)) ?? null;
   const notices = [];
   const notice = (code, subject = null) => notices.push({ code, subject });
@@ -262,7 +296,7 @@ export function buildDailySummary({ dayStart, at, collected, ledgers }) {
     if (ledger.rows?.some(row => row.pending.submissions)) notice("submissions_unresolved", ledger.lane);
   }
   const comparisons = available.filter(ledger => ledger.provider === "openai").map(ledger => comparison(ledger, owner(ledger.lane)));
-  for (const item of comparisons) if (!["matched", "no_usage_on_either_side"].includes(item.status)) notice("usage_" + item.status, item.lane);
+  for (const item of comparisons) if (!["matched", "no_rows_on_either_side"].includes(item.status)) notice("usage_" + item.status, item.lane);
   for (const item of organizations) {
     if (item.idle) { notice("no_evidence_for_day", item.id); continue; }
     for (const view of item.evidence) for (const reason of view.reasons) notice(view.source + "_" + reason, item.id);

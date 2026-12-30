@@ -1881,7 +1881,6 @@
   "Provider usage is missing": "Consumo do provedor ausente",
   "Provider usage is incomplete": "Consumo do provedor incompleto",
   "This organization is not collected": "Esta organização não é coletada",
-  "No usage on either side": "Sem consumo em ambos os lados",
   "A Collector store could not be read.": "Um banco do Collector não pôde ser lido.",
   "No organization is collected.": "Nenhuma organização é coletada.",
   "A gateway ledger could not be read.": "Um registro do gateway não pôde ser lido.",
@@ -1909,7 +1908,6 @@
   "Unresolved submissions": "Envios não resolvidos",
   "Measured input tokens": "Tokens de entrada medidos",
   "Measured output tokens": "Tokens de saída medidos",
-  "Estimated tokens, not measured": "Tokens estimados, não medidos",
   "Still reserved, not usage": "Ainda reservado, não é consumo",
   "Not applicable": "Não se aplica",
   "Charge in the response": "Cobrança na resposta",
@@ -1941,5 +1939,13 @@
   "Local daily cap (estimated tokens)": "Teto diário local (tokens estimados)",
   "Nominal daily tokens": "Tokens diários nominais",
   "Reported incentivized tokens": "Tokens incentivados reportados",
-  "Attention": "Atenção"
+  "Attention": "Atenção",
+  "No submissions, and no usage rows reported": "Sem envios e sem linhas de consumo reportadas",
+  "The provider reported no usage rows": "O provedor não reportou linhas de consumo",
+  "Ledger usage is incomplete": "Consumo do registro local incompleto",
+  "Not collected": "Não coletado",
+  "No rows reported": "Nenhuma linha reportada",
+  "Reported usage": "Consumo reportado",
+  "Estimated input tokens, not measured": "Tokens de entrada estimados, não medidos",
+  "Estimated output tokens, not measured": "Tokens de saída estimados, não medidos"
 }

@@ -2,7 +2,12 @@ const tokens = value => value === null || value === undefined ? "unknown" : Stri
 const usd = value => value === null || value === undefined ? "unknown" : "USD " + value;
 const time = value => value === null ? "never" : new Date(value).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 const words = value => String(value).replaceAll("_", " ");
-const partial = (value, unknown) => usd(value) + (value !== null && unknown ? ` (partial, ${unknown} unknown)` : "");
+const part = unknown => unknown ? ` (partial, ${unknown} unknown)` : "";
+const partial = (value, unknown) => usd(value) + (value !== null ? part(unknown) : "");
+const known = (value, unknown) => tokens(value) + (value !== null ? part(unknown) : "");
+const sides = item => `${known(item.inputTokens, item.inputTokensUnknown)} in + ${known(item.outputTokens, item.outputTokensUnknown)} out`;
+const observed = item => item.observation === "not_collected" ? "usage not collected" : item.observation === "no_rows" ? "no usage rows reported"
+  : "reported incentivized " + known(item.observedIncentivizedTokens, item.observedIncentivizedUnknown);
 
 /** Plain text for ./manage summary. Unknown values are always written as unknown. */
 export function formatDailySummary(summary) {
@@ -16,13 +21,13 @@ export function formatDailySummary(summary) {
       lines.push(`${title} · ${row.model ?? "unknown model"}`,
         `    submissions ${row.submissions}, measured ${row.measured.submissions}, unresolved ${row.pending.submissions}, released or rejected ${row.releasedOrRejected}`);
       if (row.measured.submissions) {
-        lines.push(`    measured tokens: ${tokens(row.measured.inputTokens)} in + ${tokens(row.measured.outputTokens)} out`,
+        lines.push(`    measured tokens: ${sides(row.measured)}`,
           `    calculated cost: ${ledger.control === "quota_guard" ? "not calculated (token quota)" : partial(row.calculatedCostUsd, row.calculatedCostUnknown)}`,
           `    charge in the response: ${partial(row.reportedChargeUsd, row.reportedChargeUnknown)}`);
       }
-      if (row.estimated.submissions) lines.push(`    estimated usage, not measured: ${tokens(row.estimated.inputTokens)} in + ${tokens(row.estimated.outputTokens)} out`);
+      if (row.estimated.submissions) lines.push(`    estimated usage, not measured: ${sides(row.estimated)}`);
       if (row.pending.submissions) {
-        lines.push(`    still reserved, not usage: ${ledger.control === "quota_guard" ? tokens(row.pending.estimatedTokens) + " estimated tokens" : usd(row.pending.reservedUsd)}`);
+        lines.push(`    still reserved, not usage: ${ledger.control === "quota_guard" ? known(row.pending.estimatedTokens, row.pending.estimatedTokensUnknown) + " estimated tokens" : partial(row.pending.reservedUsd, row.pending.reservedUsdUnknown)}`);
       }
     }
     if (ledger.pendingBefore) lines.push(`    unresolved from earlier days: ${ledger.pendingBefore}`);
@@ -54,7 +59,7 @@ export function formatDailySummary(summary) {
       lines.push(`  ${item.lane}: declared ${usd(item.declaredBalanceUsd)}, approved ${usd(item.approvedLimitUsd)}, used or reserved now ${usd(item.usedOrReservedUsd)}, ` +
         `expiry ${item.declaredExpiry ?? "unknown"}, provider balance unknown`);
     } else if (item.localCapTokens) lines.push(`  ${item.lane}: local daily cap ${tokens(item.localCapTokens)} estimated tokens`);
-    else lines.push(`  ${item.organization} · ${item.group} (${item.source}): nominal ${tokens(item.nominalTokens)} tokens, ${item.observedIncentivizedTokens === null ? "no incentivized usage reported" : "reported incentivized " + tokens(item.observedIncentivizedTokens)}`);
+    else lines.push(`  ${item.organization} · ${item.group} (${item.source}): nominal ${tokens(item.nominalTokens)} tokens, ${observed(item)}`);
   }
   lines.push("", "RECONCILIATION");
   for (const item of summary.comparisons) {

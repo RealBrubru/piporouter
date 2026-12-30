@@ -14,7 +14,8 @@ const labels = {
   matched: "Ledger and provider usage match", differs: "Ledger and provider usage differ",
   differs_with_pending_submissions: "Differs, with unresolved submissions", provider_usage_missing: "Provider usage is missing",
   provider_usage_incomplete: "Provider usage is incomplete", organization_not_collected: "This organization is not collected",
-  no_usage_on_either_side: "No usage on either side",
+  no_rows_on_either_side: "No submissions, and no usage rows reported", provider_reported_no_rows: "The provider reported no usage rows",
+  ledger_usage_incomplete: "Ledger usage is incomplete", not_collected: "Not collected", no_rows: "No rows reported",
   collector_store_unavailable: "A Collector store could not be read.", no_collected_organization: "No organization is collected.",
   ledger_unavailable: "A gateway ledger could not be read.", earlier_submissions_unresolved: "Submissions of earlier days are unresolved.",
   submissions_unresolved: "Submissions of this day are unresolved.", ledger_coverage_gap: "The ledger has a coverage gap.",
@@ -52,6 +53,7 @@ export default function DailySummary({ locale }) {
   }, [day, version]);
 
   const number = value => value == null ? null : new Intl.NumberFormat(locale).format(BigInt(value));
+  const partial = (value, unknown) => value == null ? null : number(value) + (unknown ? " · " + t("Partial") : "");
   const usd = (value, unknown = 0) => value == null ? null : (formatUsd(value, locale) ?? t("Unknown")) + (unknown ? " · " + t("Partial") : "");
   const date = value => value == null ? null
     : new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }).format(value) + " UTC";
@@ -78,11 +80,13 @@ export default function DailySummary({ locale }) {
       <Rows rows={summary.ledger.flatMap(ledger => ledger.rows?.length ? ledger.rows.map(row => ({
         title: join(ledger.lane, ledger.organization, row.model ?? t("Unknown")),
         fields: [["Submissions", number(row.submissions)], ["Unresolved submissions", number(row.pending.submissions)],
-          ["Measured input tokens", number(row.measured.inputTokens)], ["Measured output tokens", number(row.measured.outputTokens)],
-          ...(row.estimated.submissions ? [["Estimated tokens, not measured", join(number(row.estimated.inputTokens), number(row.estimated.outputTokens)) || null]] : []),
-          ...(row.pending.submissions ? [["Still reserved, not usage", ledger.control === "quota_guard" ? number(row.pending.estimatedTokens) : usd(row.pending.reservedUsd)]] : []),
-          ["Calculated cost", ledger.control === "quota_guard" ? t("Not applicable") : usd(row.calculatedCostUsd, row.calculatedCostUnknown)],
-          ["Charge in the response", usd(row.reportedChargeUsd, row.reportedChargeUnknown)]],
+          ...(row.measured.submissions ? [["Measured input tokens", partial(row.measured.inputTokens, row.measured.inputTokensUnknown)],
+            ["Measured output tokens", partial(row.measured.outputTokens, row.measured.outputTokensUnknown)]] : []),
+          ...(row.estimated.submissions ? [["Estimated input tokens, not measured", partial(row.estimated.inputTokens, row.estimated.inputTokensUnknown)],
+            ["Estimated output tokens, not measured", partial(row.estimated.outputTokens, row.estimated.outputTokensUnknown)]] : []),
+          ...(row.pending.submissions ? [["Still reserved, not usage", ledger.control === "quota_guard" ? partial(row.pending.estimatedTokens, row.pending.estimatedTokensUnknown) : usd(row.pending.reservedUsd, row.pending.reservedUsdUnknown)]] : []),
+          ...(row.measured.submissions ? [["Calculated cost", ledger.control === "quota_guard" ? t("Not applicable") : usd(row.calculatedCostUsd, row.calculatedCostUnknown)],
+            ["Charge in the response", usd(row.reportedChargeUsd, row.reportedChargeUnknown)]] : [])],
       })) : [{ title: ledger.lane, fields: [["Status", ledger.state === "read" ? t("No submissions") : label(ledger.state)]] }])} />
       <h2 className="text-sm font-semibold">{t("Reported by the provider")}</h2>
       {summary.provider.filter(item => !item.idle).map(item => <div key={item.organization} className="space-y-2">
@@ -94,7 +98,9 @@ export default function DailySummary({ locale }) {
             fields: [["Amount", usd(row.chargeUsd, row.unknownLines)], ["Explicit zero", t(row.explicitZero ? "Yes" : "No")],
               ["Attribution", t(row.basis === "project_used_only_by_gateway" ? "Project used only by the gateway" : "Project total")],
               ["Charged tokens", number(row.chargedQuantityTokens)]] })),
-          { title: join(item.organization, t("Evidence")), fields: [["Total reported charge", usd(item.totalChargeUsd, item.unknownChargeLines)],
+          { title: join(item.organization, t("Evidence")), fields: [
+            ...(item.usage?.length === 0 ? [["Reported usage", label("no_rows")]] : []),
+            ["Total reported charge", item.charges?.length === 0 ? label("no_rows") : usd(item.totalChargeUsd, item.unknownChargeLines)],
             ...item.evidence.flatMap(view => [[view.source === "usage" ? "Usage evidence" : "Charge evidence", label(view.state)],
               [view.source === "usage" ? "Usage collected" : "Charges collected", date(view.collectedAt)]]),
             ["Provider completeness", t("Unknown")]] },
@@ -108,7 +114,7 @@ export default function DailySummary({ locale }) {
           ["Used or reserved now", usd(item.usedOrReservedUsd)], ["Declared expiry", item.declaredExpiry], ["Provider balance", null],
         ] } : { title: join(item.organization ?? item.lane, item.group), fields: item.localCapTokens
           ? [["Local daily cap (estimated tokens)", number(item.localCapTokens)]]
-          : [["Nominal daily tokens", number(item.nominalTokens)], ["Reported incentivized tokens", number(item.observedIncentivizedTokens)]] })} />
+          : [["Nominal daily tokens", number(item.nominalTokens)], ["Reported incentivized tokens", item.observation === "reported" ? partial(item.observedIncentivizedTokens, item.observedIncentivizedUnknown) : label(item.observation)]] })} />
       </>}
       {summary.notices.length > 0 && <>
         <h2 className="text-sm font-semibold">{t("Attention")}</h2>

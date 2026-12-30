@@ -137,7 +137,7 @@ describe("daily summary", () => {
       { state: "dispatch_possible", receipt: { attributable: true, reportedCostUsd: "0.5" } }, { state: "released" }]);
     const summary = build([]);
     expect(lane(summary, "openrouter").rows).toEqual([expect.objectContaining({ submissions: 4, releasedOrRejected: 1, calculatedCostUsd: "0.000004",
-      reportedChargeUsd: "0.00000001239", reportedChargeUnknown: 1, pending: { submissions: 1, estimatedTokens: null, reservedUsd: "0.002" } })]);
+      reportedChargeUsd: "0.00000001239", reportedChargeUnknown: 1, pending: { submissions: 1, reservedUsd: "0.002", reservedUsdUnknown: 0 } })]);
     expect(lane(summary, "openai").state).toBe("not_provisioned");
     expect(codes(summary)).toContain("no_collected_organization");
   });
@@ -164,6 +164,67 @@ describe("daily summary", () => {
       { state: "missing", collectedAt: null, reasons: ["observation_invalid"] }]);
     const closed = build([organization(observed([usageRow()], { last: "later" }), observed([]))]);
     expect(closed.provider[0].evidence[0]).toMatchObject({ state: "missing", reasons: ["omitted_by_later_collection"] });
+  });
+
+  it("lets the latest collection of the day decide between stores, even when it omitted or broke the bucket", () => {
+    guardStore([{ usage: measured(702, 12) }]);
+    const early = { ...seconds, end: seconds.end - 1800 };
+    const old = organization(observed([usageRow()], { window: early }), observed([costRow("input", 714)], { window: early }));
+    const usageOf = (...stores) => build(stores).provider[0];
+    const outcomes = [
+      [observed([usageRow({ input_tokens: 1 })], { collectedAt: early.end * 1000 - 1, last: "later" }), "omitted_by_later_collection"],
+      [observed(null), "day_not_reported"],
+      [{ ...observed([]), data: "{broken" }, "observation_invalid"],
+    ].map(([usage, reason]) => [{ ...usage, lastSuccess: { ...usage.lastSuccess, collectedAt: seconds.end * 1000 } }, reason]);
+    for (const [usage, reason] of outcomes) {
+      for (const stores of [[old, organization(usage)], [organization(usage), old]]) {
+        const provider = usageOf(...stores);
+        expect(provider).toMatchObject({ usage: null, evidence: [{ state: "missing", reasons: [reason] }, { state: "collected_after_close" }] });
+      }
+    }
+    // A later success that does not cover this day says nothing about it.
+    const nextDay = { start: seconds.end, end: seconds.end + 60 };
+    const elsewhere = organization({ ...observed(null, { window: nextDay }) });
+    expect(usageOf(old, elsewhere).usage[0]).toMatchObject({ inputTokens: "702" });
+    // A later failure keeps the last successful observation and is reported.
+    const failed = observed(null, { outcome: "error" });
+    const attempt = { ...failed.lastAttempt, finishedAt: seconds.end * 1000 };
+    const provider = usageOf(old, organization({ ...failed, lastAttempt: attempt, lastSuccess: null }));
+    expect(provider).toMatchObject({ usage: [{ inputTokens: "702" }], evidence: [{ reasons: ["last_collection_failed"] }, {}] });
+  });
+
+  it("flags partial tokens and reservations, and compares only complete ledger usage", () => {
+    guardStore([{ usage: measured(702, 12) }, { usage: { quality: "measured", completeness: "complete", inputTokens: "100" } },
+      { state: "dispatch_possible" }, { state: "dispatch_possible", estimate: null },
+      { state: "dispatch_possible", usage: { quality: "estimated", inputTokens: "9" }, estimate: "7" }]);
+    budgetStore("protected", "openrouter", [{ state: "dispatch_possible" }, { state: "dispatch_possible", reserved: "invalid" }]);
+    const summary = build([organization(observed([usageRow({ input_tokens: 802, num_model_requests: 2 })]), observed(null))]);
+    expect(lane(summary, "openai").rows[0]).toMatchObject({
+      measured: { inputTokens: "802", inputTokensUnknown: 0, outputTokens: "12", outputTokensUnknown: 1, totalTokens: null },
+      estimated: { inputTokens: "9", outputTokens: null, outputTokensUnknown: 1 },
+      pending: { submissions: 3, estimatedTokens: "5007", estimatedTokensUnknown: 1 } });
+    expect(lane(summary, "openrouter").rows[0].pending).toEqual({ submissions: 2, reservedUsd: "0.002", reservedUsdUnknown: 1 });
+    expect(summary.comparisons[0]).toMatchObject({ status: "ledger_usage_incomplete", ledger: { outputTokens: null }, difference: { outputTokens: null } });
+    const text = formatDailySummary(summary);
+    for (const line of ["802 in + 12 (partial, 1 unknown) out", "5,007 (partial, 1 unknown) estimated tokens", "USD 0.002 (partial, 1 unknown)"]) expect(text).toContain(line);
+  });
+
+  it("tells apart missing evidence, no reported rows and a reported zero", () => {
+    guardStore([]);
+    const zero = usageRow({ input_tokens: 0, output_tokens: 0, num_model_requests: 0 });
+    const cases = [[observed(null), null, "not_collected", null, "provider_usage_missing", "usage not collected"],
+      [observed([]), [], "no_rows", null, "no_rows_on_either_side", "no usage rows reported"],
+      [observed([zero]), [expect.objectContaining({ totalTokens: "0" })], "reported", "0", "matched", "reported incentivized 0"]];
+    for (const [usage, rows, observation, tokens, status, text] of cases) {
+      const summary = build([organization(usage, observed([]))]);
+      expect(summary.provider[0].usage).toEqual(rows);
+      expect(summary.allowances[0]).toMatchObject({ observation, observedIncentivizedTokens: tokens });
+      expect(summary.comparisons[0]).toMatchObject({ status, ledger: { requests: "0", inputTokens: "0", outputTokens: "0" } });
+      expect(formatDailySummary(summary)).toContain(text);
+    }
+    rmSync(join(root, "openai"), { recursive: true });
+    guardStore([{ usage: measured(702, 12) }]);
+    expect(build([organization(observed([]), observed([]))]).comparisons[0].status).toBe("provider_reported_no_rows");
   });
 
   it("hides neither an unreadable ledger nor an unavailable Collector store", () => {
