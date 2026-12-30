@@ -115,6 +115,19 @@ case ${1:-status} in
     if [[ -e $marker ]]; then mv "$marker" "$backup/replaced-owner"; fi
     docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/protected-gateway-recovery.mjs "/state/$store" --confirmed-owner-stopped
     ;;
+  openai-usage)
+    # How usage by other keys of the organization counts. Without --approve it only shows the terms.
+    [[ ${2:-} == separate || ${2:-} == combined ]] && [[ $# == 2 || ( $# == 3 && $3 == --approve ) ]] || exit 2
+    exec 9>"$root/owner.lock"; flock -n 9 || { echo "Stop the dedicated service first." >&2; exit 1; }
+    assert_stopped
+    test -f runtime/openai/db/data.sqlite || { echo "Run ./manage provision-openai first." >&2; exit 1; }
+    docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/openai-usage-policy.mjs /state/openai "${@:2}"
+    ;;
+  automatic)
+    # Which resources ./chat --auto may choose, in order. Works while the gateway runs.
+    exec 8>"$root/runtime/settings.lock"; flock -n 8
+    docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/hermes-dogfood-automatic.mjs "${@:2}"
+    ;;
   budgets)
     test "$#" = 4 && test "$4" = --approve
     values=$(python3 - "$2" "$3" <<'PY_USD'
@@ -164,7 +177,7 @@ PY_USD
     mv -T -- "$pending" runtime/settings.json
     ;;
   *)
-    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|provision|provision-openai|provision-openai-credits|renew-openai-credits|recover [openai|openai-credits]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
+    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|provision|provision-openai|provision-openai-credits|renew-openai-credits|recover [openai|openai-credits]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
     exit 2
     ;;
 esac

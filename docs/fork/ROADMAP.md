@@ -92,6 +92,7 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | OpenAI Daily Use v1 | Persistent text-only Hermes route for one personal OpenAI model under Quota Guard, with resume after idle and daily window renewal | Implemented and verified in loopback with Hermes; no real inference. Every dispatch requires all earlier submissions settled, a current conventional credential inventory and verified project key metadata at provisioning. Awaiting final review. Estimative control with residual charge risk. [Runbook and limits](OPENAI-DAILY-USE.md) · [Backlog](#openai-daily-use-backlog). |
 | Unified gateway v1 — OpenAI and OpenRouter | Serve both protected providers from the Hermes instance's single port, key and client, with separate ledgers and explicit choice of provider | Implemented and verified in loopback with Hermes and simulated providers. Includes admission inside the current UTC day. Homologated by the owner on 2026-12-29 with one real request per provider. The OpenAI incentive tier is confirmed. The [reported charge](#current-functional-priorities) is still unknown. [Runbook](HERMES-DOGFOODING.md#openai-in-the-same-gateway). |
 | Second OpenAI organization — API credits | Spend another organization's API credits from the same gateway, with an independent store, budget and approval per credit grant | Issue #35. Implemented and verified in loopback; no real inference and not provisioned. Balance, expiry and renewal are owner declarations; provider balance and charge stay unknown. [Runbook](HERMES-DOGFOODING.md#api-credits-of-a-second-openai-organization) · [Contract](BUDGET-MANAGER-EXECUTION.md#api-credits-of-one-organization). |
+| Operational Smart Router — unified gateway | Choose among approved text resources by the owner's order, and count the organization's shared allowance apart from the local cap | Issue #37. Implemented and verified in loopback with Hermes and simulated providers; no real inference and not deployed. Both the new usage policy and automatic selection need the owner's explicit approval. [Runbook](HERMES-DOGFOODING.md#let-the-gateway-choose) · [Contract](PROTECTED-GATEWAY.md#automatic-selection). |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
 | Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
 | 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
@@ -132,19 +133,25 @@ provisioned. The OpenRouter Hermes instance is the target.
 3. **Daily resource reconciliation and end-of-day summary** (issue #36). Accepted in
    operation on 2026-12-30: `./manage summary` and the Budgets card run in the existing
    Hermes instance and its read-only Dashboard, over the existing Collector and ledgers.
-   A closed day and the current day were read, with no new inference. The merge of PR #41
-   is pending.
+   A closed day and the current day were read, with no new inference. Merged in PR #41.
    [Usage and meaning](HERMES-DOGFOODING.md#daily-resource-summary)
 4. **Credits of the second authorized organization** (issue #35), as an independent
    financial scope. Implemented, verified in loopback and merged in PR #40. It waits for
    the original issuance of an existing project key and an Admin key of that
    organization, and for one authorized real request.
+5. **Operational Smart Router** (issue #37). Implemented; waits for review, the update of
+   the existing Hermes instance, two owner approvals (`openai-usage separate` and
+   `automatic`) and one authorized real request in automatic mode.
+   [How usage counts](HERMES-DOGFOODING.md#how-usage-by-other-keys-counts)
 
 ### Unified gateway backlog
 
-- Automatic selection between providers. Unified and Multi-Provider Routing require
-  one shared store and a common logical model. OpenAI also shares conversations with
-  the provider, so moving a conversation there needs explicit consent.
+- Automatic selection by quality, price or remaining allowance. It follows the owner's
+  order today, because the lanes have different models, currencies and evidence.
+- Try the next approved resource after a certified refusal before dispatch. Today that
+  refusal ends the turn.
+- Tools and reasoning effort in automatic conversations.
+- Attribute the organization's usage by allowance group. Today every model counts.
 - Show both OpenAI lanes on the Dashboard.
 - Read the credit balance and the reported charge of the second organization, if OpenAI
   exposes them to an administrative key, and settle a definitive
@@ -155,14 +162,6 @@ provisioned. The OpenRouter Hermes instance is the target.
 
 ### Daily summary backlog
 
-- **External usage and the local cap.** A window sealed before midnight counts only this
-  gateway's submissions. After a restart during the day, the same window also counts what
-  other keys of the organization already used, so the lane can lose its capacity until
-  the next UTC day although nothing was sent through it. Decide on one rule for both cases.
-- **Admission status without capacity.** `./manage status` reports `open` when the evidence
-  is valid, even if the local cap has no room and every request is refused before dispatch.
-  Show the exhausted capacity. Right after `./manage start`, the status can also still show
-  the previous `closed: stopped` for a few seconds.
 - Collector coverage of providers other than OpenAI. OpenRouter appears through the
   gateway ledger and the charge in each response. Gemini, Copilot and Anthropic evidence
   stays in its own views.

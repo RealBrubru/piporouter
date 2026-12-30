@@ -39,11 +39,55 @@ or a remaining provider allowance.
 With this option the gateway also seals the next window in the same process before
 midnight.
 
+## Local cap and shared allowance
+
+A `local_only` Guard policy may set `sharedAllowance: true`. It then has two limits, each
+with the configured margin:
+
+- **Local cap:** measured usage and open reservations of this gateway only.
+- **Nominal allowance:** the local usage once, plus verified usage from earlier
+  stores and usage reported for the organization's other keys.
+
+The gateway stores the latest attributable report of the day in its own store and checks
+both limits when planning, reserving and at the dispatch barrier. How the window was
+sealed and restarts preserve the usage floor. Missing, incomplete, unattributable,
+conflicting, regressive or expired reports refuse. They cannot extend the freshness
+of an earlier report. The inspection endpoint never publishes an observation.
+All models of the organization count, which is conservative when they belong to different
+allowance groups.
+
+This policy needs its own acceptance, `quota-guard-risk-v2`. A
+`quota-guard-risk-v1` acceptance never covers it, and the reverse also holds. Existing
+policies keep their rule. `scripts/openai-usage-policy.mjs` shows the terms, requires
+`--approve`, works only with the owner stopped and keeps the replaced policy in the
+store. The Dashboard cannot accept this policy.
+
 ## One listener for several protected stores
 
 `operationalGateway.js` serves one Quota Guard and one Budget Manager store on one
-listener. The canonical model selects the store. There is no planning or fallback
-between them, and each opens, closes and recovers independently.
+listener. The canonical model selects the store. There is no fallback between them, and
+each opens, closes and recovers independently. Responses name the lane in
+`x-piporouter-resource` and `x-piporouter-model`.
+
+### Automatic selection
+
+`piporouter/auto` selects among the lanes the owner approved, in the owner's order. Each
+lane runs its own gates and Smart Router planning on the exact request, without reserving,
+recording or sending. The first that would plan it receives it and applies its normal
+admission. A refusal or failure after that is returned as is.
+
+- Approval pins the model and revisions of the resource's credential, scope and policy.
+  A changed resource requires new consent. Ordinary usage and availability updates do
+  not invalidate approval.
+- A request with an assistant or tool message is refused on `piporouter/auto` with
+  `automatic_conversation_bound`. The client keeps the selected model and its opaque
+  approval binding. Every explicit-model turn in that automatic conversation sends
+  the binding in `x-piporouter-automatic-binding`. Revocation or a new approval closes
+  the old binding, including at the dispatch barrier. The binding stays local.
+- `POST /v1/routing/select` returns the resource, model, approval binding and refusals
+  without submitting a request. Manual requests without a binding keep their own policy.
+- Lanes are not compared by price or quality: they have different models, currencies and
+  evidence. The order is the policy.
 
 ## Shutdown, recovery and accounting
 

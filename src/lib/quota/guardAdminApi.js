@@ -6,7 +6,7 @@ import { createQuotaRepository } from "../db/repos/quotaRepo.js";
 import { createQuotaEnforcementRepository } from "../db/repos/quotaEnforcementRepo.js";
 import { readOpenAiGuardBinding } from "./openAiGuardBinding.js";
 import { OPENAI_GUARD_ESTIMATE_METHOD } from "./openAiGuardEstimate.js";
-import { QUOTA_GUARD_RISK_VERSION } from "./quotaGuard.js";
+import { guardRiskVersion, QUOTA_GUARD_RISK_VERSION } from "./quotaGuard.js";
 
 const ID = /^[A-Za-z0-9_-]{1,160}$/;
 const MAX_BODY_BYTES = 4096;
@@ -74,7 +74,7 @@ function guardView(db, organizationId, groupId, now) {
   const acceptance = saved?.acceptance ? JSON.parse(saved.acceptance) : null;
   const currentPolicy = Boolean(saved) && saved.basePolicyDigest === repository.getPolicyRevision({ organizationId, groupId });
   const accepted = Boolean(currentPolicy && acceptance?.accepted === true &&
-    acceptance.version === QUOTA_GUARD_RISK_VERSION && acceptance.scope?.policyRevision === saved.revision);
+    acceptance.version === guardRiskVersion(settings) && acceptance.scope?.policyRevision === saved.revision);
   const connections = db.all(`SELECT c.id,c.name,c.isActive,COALESCE(q.mode,'observation') AS mode
     FROM providerConnections c JOIN quotaConnectionBindings b ON b.connectionId=c.id
     LEFT JOIN quotaEnforcementConnections q ON q.connectionId=c.id
@@ -96,7 +96,7 @@ function guardView(db, organizationId, groupId, now) {
       source: settings.source, localCap: settings.localCap, maxCollectionAgeMs: settings.maxCollectionAgeMs,
       maxObservationTailMs: settings.maxObservationTailMs, maxReportingLagMs: settings.maxReportingLagMs,
       zeroAdditionalChargesRequired: settings.zeroAdditionalChargesRequired, estimator: publicEstimator ?? null } : null,
-    risk: { version: QUOTA_GUARD_RISK_VERSION, accepted, acceptedAt: accepted ? acceptance.acceptedAt : null,
+    risk: { version: guardRiskVersion(settings), accepted, acceptedAt: accepted ? acceptance.acceptedAt : null,
       externalUnknownAccepted: accepted && acceptance.externalUnknownAccepted === true },
     connections: connections.filter(row => validId(row.id)).map(row => ({
       id: row.id, label: typeof row.name === "string" && !/(?:sk-|bearer\s)/i.test(row.name) ? row.name.slice(0, 120) : null,
@@ -119,7 +119,8 @@ function updateGuard(db, organizationId, groupId, input, now) {
       input.estimator && typeof input.nominalLimit === "number" && typeof input.safetyMargin === "number") {
     const { action: _action, ...policy } = input;
     guard.setGuardPolicy({ ...context, ...policy });
-  } else if (input?.action === "accept_risk" && hasOnly(input, ["action", "revision", "version", "accepted", "externalUnknownAccepted"])) {
+  // This page shows the first version's terms, so it cannot accept a shared-allowance policy.
+  } else if (input?.action === "accept_risk" && input.version === QUOTA_GUARD_RISK_VERSION && hasOnly(input, ["action", "revision", "version", "accepted", "externalUnknownAccepted"])) {
     const { action: _action, ...consent } = input;
     guard.acceptGuardRisk({ ...context, ...consent });
   } else if (input?.action === "revoke_risk" && hasOnly(input, ["action", "revision"])) {

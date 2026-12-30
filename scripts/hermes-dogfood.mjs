@@ -1,3 +1,4 @@
+import { automaticResourceRevision } from "./hermes-dogfood-automatic-policy.mjs";
 import { startDogfoodEgress } from "./hermes-dogfood-relay.mjs";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -22,11 +23,31 @@ const creditFiles = { root: join(state, "openai-credits"), inventoryFile: openAi
 const file = join(root, "db/data.sqlite");
 const expectedKeyId = "budget-pilot-local";
 const reply = (status, code) => Response.json({ error: { code } }, { status });
+/** A lane that only answers with its own refusal. */
+const closedLane = (code, lane) => ({ ...lane, handle: () => reply(503, code), inspect: () => reply(503, code) });
+
+/** What can be used now and what automatic selection would do, from the same evidence as each lane's status. */
+async function summarizeResources(settings, reasons) {
+  const { automaticOrder } = await import("../src/lib/routing/operationalGateway.js");
+  const models = { openrouter: "openrouter/" + model, ...(settings.openai ? { openai: settings.openai.model } : {}),
+    ...(settings.openaiCredits ? { "openai-credits": settings.openaiCredits.model } : {}) };
+  const resources = Object.entries(models).map(([resource, name]) => ({ resource, model: name,
+    available: reasons[resource] === null, reason: reasons[resource] }));
+  const approved = automaticOrder(settings.automatic, Object.fromEntries(resources.map(item => [item.resource, item])));
+  const order = approved?.filter(name => {
+    try { return automaticResourceRevision(state, name, settings) === settings.automatic.revisions[name]; }
+    catch { return false; }
+  });
+  const current = order?.length ? order : null;
+  return { resources, automatic: { state: current ? "approved" : settings.automatic ? "approval_required" : "off", order: current,
+    next: current?.find(name => reasons[name] === null) ?? null } };
+}
+const laneReason = status => status.admission === "open" ? null : status.admission.replace(/^closed: /, "");
 
 async function main() {
   const { createGuardPilotListener } = await import("../src/lib/quota/guardPilotListener.js");
   const settings = JSON.parse(readFileSync(manifestName, "utf8"));
-  const { openai, openaiCredits, ...openRouterSettings } = settings;
+  const { openai, openaiCredits, automatic: _automatic, ...openRouterSettings } = settings;
   const command = process.argv[2] ?? "serve";
   if (command === "status") {
     const { readOpenAiCreditsStatus, readOpenAiStatus } = await import("./hermes-dogfood-openai.mjs");
@@ -35,8 +56,12 @@ async function main() {
       .catch(() => ({ model: openai.model, admission: "closed: status unavailable" })) } : {};
     if (openaiCredits) openAiStatus.openaiCredits = await readOpenAiCreditsStatus({ ...creditFiles, settings: openaiCredits })
       .catch(() => ({ model: openaiCredits.model, admission: "closed: status unavailable" }));
+    const summarize = openrouter => summarizeResources(settings, { openrouter,
+      ...(openai ? { openai: laneReason(openAiStatus.openai) } : {}),
+      ...(openaiCredits ? { "openai-credits": laneReason(openAiStatus.openaiCredits) } : {}) });
     if (!existsSync(file)) {
-      console.log(JSON.stringify({ state:"provisioning_required", model, endpoint, ...openRouterSettings, ...openAiStatus }));
+      console.log(JSON.stringify({ state:"provisioning_required", ...await summarize("provisioning_required"),
+        model, endpoint, ...openRouterSettings, ...openAiStatus }));
       return;
     }
     const { DatabaseSync } = await import("node:sqlite");
@@ -63,10 +88,16 @@ async function main() {
           AND json_extract(details,'$.providerReceipt.generationId') IS NOT NULL ORDER BY version DESC LIMIT 1)
         LEFT JOIN inferenceAttemptEvents used ON used.rowid=(SELECT rowid FROM inferenceAttemptEvents WHERE attemptId=a.id AND kind='usage' ORDER BY version DESC LIMIT 1)
         ORDER BY b.createdAt DESC LIMIT 10`);
-      console.log(JSON.stringify({ model, endpoint, ...openRouterSettings, ...openAiStatus, policy: policy ? JSON.parse(policy.configuration) : null,
-        ownerMarker:existsSync(join(root,"db/.quota-guard-owner")),
+      const ownerMarker = existsSync(join(root,"db/.quota-guard-owner"));
+      const { count: unsettled } = all("SELECT COUNT(*) AS count FROM budgetCommitments WHERE state='dispatch_possible'")[0];
+      const current = evidence.length > 0 && evidence.every(row => row.validUntil > Date.now());
+      const reason = !ownerMarker ? "not_running" : unsettled ? "unresolved_submission"
+        : submissions.limit === null || submissions.used >= submissions.limit ? "daily_submission_limit_reached"
+        : refresh[0]?.state === "rate_limited" && !current ? "openrouter_rate_limited" : !current ? "openrouter_evidence_expired" : null;
+      console.log(JSON.stringify({ ...await summarize(reason), model, endpoint, ...openRouterSettings, ...openAiStatus, policy: policy ? JSON.parse(policy.configuration) : null,
+        ownerMarker,
         openEpochs:all("SELECT COUNT(*) AS count FROM inferenceCoverageEpochs WHERE closedAt IS NULL")[0].count,
-        unsettled:all("SELECT COUNT(*) AS count FROM budgetCommitments WHERE state='dispatch_possible'")[0].count,
+        unsettled,
         catalog:collections, executionEvidence:evidence, executionRefresh:refresh, submissions, latest }));
     } finally { reader.close(); }
     return;
@@ -150,31 +181,36 @@ async function main() {
       console.warn("Dogfood protected ingress is closed. Check the private store or recover it offline.");
     }
   }
-  const { createOperationalGateway, misconfiguredLane, validBodyLimit } = await import("../src/lib/routing/operationalGateway.js");
-  const lanes = { openrouter: { maxBodyBytes: settings.bodyBytes,
-    handle: request => gateway ? gateway.handle(request) : reply(503,ready) } };
+  const { createOperationalGateway, misconfiguredLane, SELECTION_PATH, validBodyLimit } = await import("../src/lib/routing/operationalGateway.js");
+  const lanes = { openrouter: { model: "openrouter/" + model, maxBodyBytes: settings.bodyBytes,
+    handle: (request, isApproved) => gateway ? gateway.handle(request, isApproved) : reply(503,ready),
+    inspect: request => gateway ? gateway.inspect(request) : reply(503,ready) } };
   let openAiLane;
-  if (openai && !validBodyLimit(openai.bodyBytes)) lanes.openai = misconfiguredLane();
+  if (openai && !validBodyLimit(openai.bodyBytes)) lanes.openai = misconfiguredLane({ model: openai.model });
   else if (openai) {
     // Without a provisioned store the lane only answers with its own refusal.
     const provisioned = existsSync(join(openAiFiles.root, "db/data.sqlite"));
     const { createOpenAiLane } = await import("./hermes-dogfood-openai.mjs");
     openAiLane = provisioned ? await createOpenAiLane({ ...openAiFiles, settings: openai }) : null;
-    lanes.openai = openAiLane ?? { maxBodyBytes: openai.bodyBytes, handle: () => reply(503,"openai_daily_provisioning_required") };
+    lanes.openai = openAiLane ?? closedLane("openai_daily_provisioning_required", { model: openai.model, maxBodyBytes: openai.bodyBytes });
   }
   let creditsLane;
-  if (openaiCredits && !validBodyLimit(openaiCredits.bodyBytes)) lanes["openai-credits"] = misconfiguredLane({ forwardAs: "openai" });
+  if (openaiCredits && !validBodyLimit(openaiCredits.bodyBytes)) lanes["openai-credits"] = misconfiguredLane({ model: openaiCredits.model, forwardAs: "openai" });
   else if (openaiCredits) {
     const provisioned = existsSync(join(creditFiles.root, "db/data.sqlite"));
     const { createOpenAiCreditsLane } = await import("./hermes-dogfood-openai.mjs");
     creditsLane = provisioned ? await createOpenAiCreditsLane({ ...creditFiles, personalRoot: openAiFiles.root, settings: openaiCredits }) : null;
-    lanes["openai-credits"] = creditsLane ?? { maxBodyBytes: openaiCredits.bodyBytes, forwardAs: "openai",
-      handle: () => reply(503,"openai_credits_provisioning_required") };
+    lanes["openai-credits"] = creditsLane ?? closedLane("openai_credits_provisioning_required",
+      { model: openaiCredits.model, maxBodyBytes: openaiCredits.bodyBytes, forwardAs: "openai" });
   }
-  const operational = createOperationalGateway(lanes, "openrouter");
+  const operational = createOperationalGateway(lanes, "openrouter", {
+    // Read at each automatic request, so turning it off needs no restart.
+    readAutomatic: () => { try { return JSON.parse(readFileSync(manifestName, "utf8")).automatic ?? null; } catch { return null; } },
+    readRevision: name => automaticResourceRevision(state, name, JSON.parse(readFileSync(manifestName, "utf8"))),
+  });
   const listener = createGuardPilotListener({
     handle: request => stopping ? reply(503,"dogfood_stopped") : operational.handle(request),
-  }, { maxBodyBytes:Math.max(...Object.values(lanes).map(lane => lane.maxBodyBytes)) });
+  }, { paths:["/v1/chat/completions", SELECTION_PATH], maxBodyBytes:Math.max(...Object.values(lanes).map(lane => lane.maxBodyBytes)) });
   if (process.env.DOGFOOD_RELAY === "1") {
     const socket = join(state, "ingress.sock");
     rmSync(socket, { force: true });

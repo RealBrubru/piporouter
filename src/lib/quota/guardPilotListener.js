@@ -5,13 +5,13 @@ import { pipeline } from "node:stream/promises";
 const PATH = "/v1/chat/completions";
 
 /** The isolated pilot has no Dashboard, relay, admin, legacy or fallback endpoints. */
-export function createGuardPilotListener(controller, { maxBodyBytes }) {
+export function createGuardPilotListener(controller, { maxBodyBytes, paths = [PATH] }) {
   return createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, async (req, res) => {
     const fail = (status, code) => {
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" });
       res.end(JSON.stringify({ error: { code } }));
     };
-    if (req.method !== "POST" || req.url !== PATH) return fail(404, "guard_pilot_route_unavailable");
+    if (req.method !== "POST" || !paths.includes(req.url)) return fail(404, "guard_pilot_route_unavailable");
     if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
       return fail(415, "guard_pilot_requires_json");
     }
@@ -29,7 +29,7 @@ export function createGuardPilotListener(controller, { maxBodyBytes }) {
         }
         chunks.push(chunk);
       }
-      const response = await controller.handle(new Request("http://127.0.0.1" + PATH, {
+      const response = await controller.handle(new Request("http://127.0.0.1" + req.url, {
         method: "POST", headers: req.headers, body: Buffer.concat(chunks), signal: cancel.signal,
       }));
       if (cancel.signal.aborted) {
@@ -37,8 +37,11 @@ export function createGuardPilotListener(controller, { maxBodyBytes }) {
         return;
       }
       const type = response.headers.get("content-type") ?? "";
+      // Only the operational gateway names these.
+      const selected = Object.fromEntries(["x-piporouter-resource", "x-piporouter-model"]
+        .flatMap(name => response.headers.has(name) ? [[name, response.headers.get(name)]] : []));
       if (response.body && /^text\/event-stream(?:\s*;|$)/i.test(type)) {
-        const headers = { "content-type": type, "cache-control": "no-store", "x-accel-buffering": "no" };
+        const headers = { "content-type": type, "cache-control": "no-store", "x-accel-buffering": "no", ...selected };
         const generationId = response.headers.get("x-generation-id");
         if (generationId) headers["x-generation-id"] = generationId;
         res.writeHead(response.status, headers);
@@ -47,7 +50,7 @@ export function createGuardPilotListener(controller, { maxBodyBytes }) {
         return;
       }
       const body = Buffer.from(await response.arrayBuffer());
-      res.writeHead(response.status, { "content-type": "application/json", "cache-control": "no-store" });
+      res.writeHead(response.status, { "content-type": "application/json", "cache-control": "no-store", ...selected });
       res.end(body);
     } catch {
       if (!res.headersSent && !res.destroyed) fail(503, "guard_pilot_unavailable");

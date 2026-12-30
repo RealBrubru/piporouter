@@ -285,7 +285,7 @@ export function createQuotaEnforcementRepository(db, { now = Date.now, isSubmiss
     if (!policy) return { window, capacity: null, ledger: null, blockers: ["unclassified_scope"], coverage: "unknown" };
     const ctx = { scope: [organizationId, groupId, "tokens", start], policy };
     const ledger = readLedger(ctx);
-    const diagnostics = guard.evaluate(ctx, null, at, { used: ledger.used ?? 0n, identities: ledger.identities ?? new Set() }, 0n, true);
+    const diagnostics = guard.evaluate(ctx, null, at, { used: 0n, pending: 0n, identities: new Set(), ...ledger }, 0n, true);
     return {
       window, capacity: ledger.reason ? null : diagnostics.capacity ?? null,
       ledger: ledger.reason ? null : {
@@ -296,6 +296,16 @@ export function createQuotaEnforcementRepository(db, { now = Date.now, isSubmiss
       blockers: [...new Set([ledger.reason, diagnostics.reason, ...(diagnostics.result?.blockers ?? [])].filter(Boolean))],
       coverage: diagnostics.result?.quality?.local?.status ?? "unknown",
     };
+  }
+
+  /** Read-only room for a status, from the same ledger and usage rules as admission. */
+  function inspectGuardCapacity({ organizationId, groupId, priorUsage = null }, at = now()) {
+    requireValue(mode === "quota_guard", "invalid_mode");
+    const policy = getPolicy(organizationId, groupId);
+    if (!policy) return { reason: "unclassified_scope" };
+    const ctx = { scope: [organizationId, groupId, "tokens", getDay(at)], policy };
+    const ledger = readLedger(ctx);
+    return ledger.reason ? { reason: ledger.reason } : guard.capacity(ctx, ledger, priorUsage, at);
   }
 
   // A policy may require every earlier submission of the organization to be
@@ -454,6 +464,6 @@ export function createQuotaEnforcementRepository(db, { now = Date.now, isSubmiss
     return event;
   }
 
-  return { protectConnection, inspectGuard, inspectGuardSubmission, getPolicyRevision, publishEvidence, reserve, arm, recordUsage, settle,
+  return { protectConnection, inspectGuard, inspectGuardCapacity, inspectGuardSubmission, getPolicyRevision, publishEvidence, reserve, arm, recordUsage, settle,
     setGuardPolicy: guard.setGuardPolicy, acceptGuardRisk: guard.acceptGuardRisk, revokeGuardRisk: guard.revokeGuardRisk };
 }

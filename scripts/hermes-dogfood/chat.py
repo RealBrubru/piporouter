@@ -7,6 +7,8 @@ import re
 import stat
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 
 root = Path(__file__).resolve().parent
 sys.path.insert(0, (root / "hermes-source").readlink().as_posix())
@@ -28,10 +30,27 @@ arguments = sys.argv[1:]
 # so text written for one provider is never sent to the other.
 lanes = {"--openai": ("openai", "conversation-openai.json", "openai"),
          "--openai-credits": ("openaiCredits", "conversation-openai-credits.json", "openai-credits")}
-chosen = [option for option in lanes if option in arguments]
+# In automatic mode the gateway names the resource for the first message of a conversation.
+AUTOMATIC = "piporouter/auto"
+automatic = "--auto" in arguments
+chosen = [option for option in (*lanes, "--auto") if option in arguments]
 if len(chosen) > 1:
-    raise SystemExit("Choose one provider.")
+    raise SystemExit("Choose one provider or --auto.")
 conversation_name, provider = "conversation.json", "openrouter"
+approved = {}
+if automatic:
+    arguments.remove("--auto")
+    chosen = []
+    conversation_name, provider = "conversation-auto.json", "piporouter"
+    policy = settings.get("automatic") or {}
+    approved = {name: policy.get("models", {}).get(name) for name in policy.get("order", [])}
+    if not approved and arguments != ["--check"]:
+        raise SystemExit("Automatic selection is not approved. See ./manage automatic openrouter,openai")
+    sections = [settings if name == "openrouter" else settings.get("openaiCredits" if name == "openai-credits" else name) or {}
+                for name in approved]
+    # The strictest limits of the approved resources fit whichever is chosen.
+    settings = {"model": AUTOMATIC, "maxCompletionTokens": min((item.get("maxCompletionTokens", 0) for item in sections), default=1),
+                "maxTextContinuations": 0}
 for option in chosen:
     arguments.remove(option)
     section, conversation_name, provider = lanes[option]
@@ -115,6 +134,12 @@ refusal_guidance = {
     "exceeds_monthly_capacity": "This turn does not fit the rest of the local USD monthly limit. Nothing was sent. Try /new for a shorter history.",
     "lane_body_limit_invalid": "bodyBytes for this provider is invalid in runtime/settings.json. Nothing was sent.",
     "credit_day_closing": "The UTC day is about to end. Nothing was sent. Try again in two minutes.",
+    "quota_exhausted": "The estimated local token cap cannot cover this turn. Nothing was sent. See ./manage status.",
+    "shared_allowance_exhausted": (
+        "The organization's estimated daily allowance, with usage by other keys, cannot cover this turn. Nothing was sent."),
+    "shared_usage_unavailable": (
+        "There is no recent usage report for the organization today. Nothing was sent. Try again in a few minutes."),
+    "automatic_routing_not_approved": "Automatic selection is not approved. Nothing was sent. See ./manage automatic.",
     "guard_pilot_body_too_large": "The conversation is larger than the approved request size. Use /new.",
 }
 
@@ -155,7 +180,45 @@ def stop_incomplete_tool(state, _kwargs):
     turn_truncation.close_interrupted_tool_sequence(state.messages, notice)
     return state.end_turn(notice, failure=("truncated", True))
 
+class NothingSelected(BaseException):
+    """Ends the turn before any request. Hermes handles Exception itself and could repeat the call."""
+
+
+binding = None
+bound = None  # the model that owns this automatic conversation
+
+
+def select_resource(kwargs):
+    """Ask the gateway which approved resource takes this request. Nothing is sent to a provider."""
+    body = {"model": AUTOMATIC, "messages": kwargs["messages"], "max_completion_tokens": kwargs["max_completion_tokens"]}
+    request = urllib.request.Request(endpoint + "/routing/select", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", "Authorization": "Bearer " + client_key})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=20) as response:
+            answer = json.load(response)
+    except urllib.error.HTTPError as error:
+        try:
+            refusal = json.load(error)["error"]
+        except (ValueError, KeyError, TypeError):
+            refusal = {}
+        lines = ["No approved resource can take this message now. Nothing was sent."
+                 if refusal.get("code") == "no_automatic_resource" else refusal_guidance.get(refusal.get("code"), "The gateway refused the selection. Nothing was sent.")]
+        for item in refusal.get("refusals", []):
+            lines.append(f"- {item['model']}: {refusal_guidance.get(item['reason'], item['reason'])}")
+        raise NothingSelected("\n".join(lines)) from None
+    except (OSError, ValueError):
+        raise NothingSelected("The gateway did not answer the selection. Nothing was sent. Run ./manage status.") from None
+    if (approved.get(answer.get("resource")) != answer.get("model") or
+            not isinstance(answer.get("binding"), str) or not re.fullmatch(r"[a-f0-9]{64}", answer["binding"])):
+        raise NothingSelected("The gateway chose a resource that is not approved here. Nothing was sent.")
+    for item in answer.get("refusals", []):
+        print(f"Not available: {item['model']} ({item['reason']}).")
+    print(f"Selected: {answer['model']}. This conversation stays with it.")
+    return answer["model"], answer["binding"]
+
+
 def limit_output(agent, messages, tools=None):
+    global bound, binding
     kwargs = original_kwargs(agent, messages, tools)
     for name in ("max_tokens", "max_completion_tokens"):
         if kwargs.get(name, 0) > output_limit:
@@ -165,6 +228,13 @@ def limit_output(agent, messages, tools=None):
         kwargs.pop("reasoning_effort", None)
         kwargs["messages"] = [{**message, "role": "system"} if message.get("role") == "developer" else message
                               for message in kwargs["messages"]]
+    if automatic:
+        # The same request must be valid for every approved resource.
+        kwargs["max_completion_tokens"] = min(kwargs.pop("max_tokens", output_limit), kwargs.get("max_completion_tokens", output_limit))
+        if not bound:
+            bound, binding = select_resource(kwargs)
+        kwargs["model"] = bound
+        kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}), "x-piporouter-automatic-binding": binding}
     return kwargs
 
 turn_truncation._continue_text = continue_text
@@ -186,8 +256,9 @@ if not text_only:
 tool_names = [] if text_only else ["local_sum"]
 create_custom_toolset("piporouter_local","Deterministic tools for the isolated PipoRouter profile",tool_names)
 key_file=Path(os.environ.get("DOGFOOD_TEST_KEY_FILE") or root/"runtime/client.key")
+client_key = key_file.read_text().strip()
 agent=AIAgent(model=model,provider="custom",api_mode="chat_completions",
-    base_url=endpoint,api_key=key_file.read_text().strip(),max_iterations=3,max_tokens=output_limit,run_budget_seconds=180 if text_only else 45,
+    base_url=endpoint,api_key=client_key,max_iterations=3,max_tokens=output_limit,run_budget_seconds=180 if text_only else 45,
     reasoning_config={"enabled":False} if text_only else {"enabled":True,"effort":"low"},enabled_toolsets=["piporouter_local"],disabled_toolsets=[],
     platform="cli",skip_context_files=True,skip_memory=True,skip_background_review=True,quiet_mode=True,
     fallback_model=None,save_trajectories=False)
@@ -225,9 +296,16 @@ def load_history(path):
             payload = json.load(stored)
     except FileNotFoundError:
         return []
-    if (not isinstance(payload, dict) or payload.get("model") != model or
+    owner = payload.get("model") if isinstance(payload, dict) else None
+    if ((owner not in approved.values() if automatic else owner != model) or
         not isinstance(payload.get("messages"), list) or not all(isinstance(row, dict) for row in payload["messages"])):
         raise ValueError("The saved conversation does not match the approved route.")
+    if automatic and payload["messages"]:
+        global bound, binding
+        binding = payload.get("binding")
+        if not isinstance(binding, str) or not re.fullmatch(r"[a-f0-9]{64}", binding):
+            raise ValueError("The saved automatic conversation has no current approval binding. Use --new.")
+        bound = owner
     return payload["messages"]
 
 
@@ -236,7 +314,8 @@ def save_history(path, messages):
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stored:
             temporary = Path(stored.name)
-            json.dump({"model": model, "messages": messages}, stored, ensure_ascii=False)
+            json.dump({"model": bound if automatic else model, "messages": messages,
+                       **({"binding": binding} if automatic else {})}, stored, ensure_ascii=False)
             stored.flush()
             os.fsync(stored.fileno())
         os.replace(temporary, path)
@@ -255,7 +334,7 @@ except (OSError, ValueError):
 if arguments == ["--new"]:
     history_path.unlink(missing_ok=True)
 elif arguments:
-    raise SystemExit("Usage: ./chat [--openai|--openai-credits] [--check|--new]")
+    raise SystemExit("Usage: ./chat [--openai|--openai-credits|--auto] [--check|--new]")
 
 try:
     history = load_history(history_path)
@@ -264,7 +343,8 @@ except (OSError, ValueError):
 
 if history:
     print("Resumed your saved conversation.")
-print(f"Hermes via PipoRouter, {model}. /quit keeps this conversation. /new clears it.")
+label = model if not automatic else f"automatic selection, continuing with {bound}" if bound else "automatic selection from " + ", ".join(approved)
+print(f"Hermes via PipoRouter, {label}. /quit keeps this conversation. /new clears it.")
 while True:
     try:
         prompt = input("You> ").strip()
@@ -280,11 +360,16 @@ while True:
             print("Could not clear the saved conversation. No change was made.")
             continue
         history = []
+        bound = binding = None
         print("Started a new conversation.")
         continue
     if not prompt:
         continue
-    result = agent.run_conversation(prompt, conversation_history=history)
+    try:
+        result = agent.run_conversation(prompt, conversation_history=history)
+    except NothingSelected as refusal:
+        print(refusal)
+        continue
     answer = result.get("final_response")
     if result.get("completed") and not result.get("failed") and answer:
         history = result.get("messages", history)
@@ -295,3 +380,5 @@ while True:
         print("Hermes> " + answer)
     else:
         print("Turn ended. Inspect the service and budget status before submitting another request.")
+        if automatic and bound:
+            print(f"This conversation stays with {bound}. Use /new to choose again.")

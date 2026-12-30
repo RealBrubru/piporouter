@@ -167,7 +167,7 @@ providers only.**
 | Store | `runtime/protected` | `runtime/openai` |
 | Tools | `local_sum` | None |
 
-The provider is always your choice. A refusal or failure never moves a request to
+With these commands the provider is your choice. A refusal or failure never moves a request to
 the other provider, and conversations are kept apart. A closed OpenAI lane does not
 affect OpenRouter.
 
@@ -236,6 +236,61 @@ still be missing. See
 
 After an abrupt exit run `./manage recover` and `./manage recover openai` with the
 service stopped. OpenAI then opens at the next UTC day.
+
+### How usage by other keys counts
+
+Two rules exist. An instance keeps the one it has until you approve the other.
+
+| | `combined` (every existing instance) | `separate` |
+| --- | --- | --- |
+| Local cap | This gateway, plus other keys when admission opened during the day | This gateway only |
+| Organization's nominal allowance | Not checked | This gateway once, plus other keys, always |
+| After a restart | The result can change | Same result |
+| No usage report for today in 30 minutes | Open if the window was sealed before midnight | Closed |
+
+Both limits keep the configured safety margin. With the service stopped:
+
+```sh
+./manage openai-usage separate            # shows the terms and your limits
+./manage openai-usage separate --approve
+```
+
+**`separate` can allow more spending:** the gateway may send while other keys have
+already used more than the local cap. The allowance is the value you declared, not a
+balance confirmed by OpenAI, and reports arrive late. OpenAI can still charge. The limits,
+the ledger and the earlier policy are kept, and `combined --approve` goes back.
+
+After midnight UTC the lane waits a minute or two for the first report of the new day.
+
+### Let the gateway choose
+
+```sh
+./manage automatic openrouter,openai            # shows what each resource implies
+./manage automatic openrouter,openai --approve  # your order; no restart
+./chat --auto
+```
+
+For the first message of a conversation, the gateway asks each approved resource, in your
+order, whether it would accept that exact message. It takes the first that would. The
+client shows the resource and model, and why the earlier ones were skipped.
+
+- The conversation stays with that resource, also after `/quit`. `/new` chooses again.
+- Once a resource was chosen, nothing is resent to another one, whatever the outcome.
+- Only the resources you list take part. Listing one approves sending conversations to
+  it. `openai-credits` spends API credits and must be provisioned first.
+- Changes to the model, credential, financial scope or policy require fresh
+  approval. `./manage automatic off` also stops further turns in an already
+  selected automatic conversation. After a new approval, use `/new` to open a
+  new automatic conversation. Manual launchers retain their own controls.
+- Automatic conversations are text only, in their own file. `./chat`, `./chat --openai`
+  and `./chat --openai-credits` work as before.
+
+### What is available now
+
+`./manage status` starts with `resources`: each one with `available` and the `reason`
+when it is not. `openai.capacity` shows the room under each limit. A lane without room for
+the shortest message with a full-size answer is `closed`, not `open`. `automatic.next` is
+the resource the next conversation would try first. A long message can still be refused.
 
 ## API credits of a second OpenAI organization
 

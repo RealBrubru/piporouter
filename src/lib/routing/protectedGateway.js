@@ -2,7 +2,7 @@ import { createAnthropicBudgetProvider } from "../anthropic/budgetProvider.js";
 import { createGeminiBudgetProvider } from "../gemini/budgetProvider.js";
 import { createOpenRouterBudgetProvider } from "../openrouter/budgetProvider.js";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { validPriorUsage } from "../quota/quotaGuardCoverage.js";
+import { recordSharedUsage, reportedGuardUsage, validPriorUsage } from "../quota/quotaGuardCoverage.js";
 import { hasProtectedOpenAiAuth, OPENAI_SCOPE_CHECK } from "../quota/openAiProtectedRequest.js";
 import { assertCreditIdentity, creditRefusal } from "../budget/openAiCredits.js";
 import { createBudgetManagerExecution } from "./budgetManagerExecution.js";
@@ -110,7 +110,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   const budgetHasUnsettled = () => budgetUnsettledScope !== undefined && Boolean(db.get(
     "SELECT 1 FROM budgetCommitments WHERE scopeId=? AND state='dispatch_possible' LIMIT 1", [budgetUnsettledScope]));
   const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs,
-    isGatewayCurrent: () => windowOpen() && allowed() && !budgetHasUnsettled() && creditsRefused() === null };
+    isGatewayCurrent: () => windowOpen() && allowed() && !budgetHasUnsettled() && creditsRefused() === null && refreshSharedUsage() };
   const providerAdapter = provider === "anthropic"
     ? createAnthropicBudgetProvider({ db, model: config.model, proofKey: budgetProofKey, now,
       connectionId: config.connectionIds[0], verify: verifyAnthropic, followupAttemptId: anthropicFollowupAttemptId, nativePilot: anthropicManualPilot && loopbackOrigin === undefined }) : provider === "openrouter"
@@ -130,31 +130,23 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   staged = Boolean(executor.stage);
 
   // Usage of the whole organization today, as last reported by the provider to a
-  // conventional store's collector. Absent evidence keeps the running day closed.
+  // conventional store's collector. Absent evidence is never read as zero.
+  const latestUsage = at => reportedGuardUsage(db, config, currentFingerprints()?.snapshot, at);
   const reportedUsage = at => {
     const start = Math.floor(at / DAY) * DAY;
-    if (config.sameDayAdmission !== true || at >= start + DAY - drainMarginMs || sameDayRefused === start) return null;
-    try {
-      const inventory = currentFingerprints()?.snapshot;
-      const { externalId, projectId, apiKeyId } = db.get(`SELECT o.externalId,b.projectId,b.apiKeyId
-        FROM quotaConnectionBindings b JOIN quotaOrganizations o ON o.id=b.organizationId
-        WHERE b.connectionId=? AND b.validTo IS NULL`, [config.connectionIds[0]]);
-      const digest = value => createHash("sha256").update(value).digest("hex");
-      const organization = digest(externalId), key = digest(JSON.stringify([projectId, apiKeyId]));
-      const previousTokens = config.previousUsage?.windowStart === start ? config.previousUsage.tokens : "0";
-      const candidates = inventory?.usage?.filter(item => item.organizationDigest === organization && item.windowStart === start)
-        .map(({ observedAt, counts }) => {
-          if (!counts || Object.entries(counts).some(([id, count]) => !/^[a-f0-9]{64}$/.test(id) ||
-              typeof count !== "string" || !/^(?:0|[1-9][0-9]{0,18})$/.test(count))) return null;
-          const external = Object.entries(counts).reduce((total, [id, count]) => id === key ? total : total + BigInt(count), 0n);
-          return { externalTokens: String(external), credentialTokens: counts[key] ?? "0", previousTokens, observedAt };
-        }).filter(item => validPriorUsage(item, { start, end: start + DAY }, at))
-        .sort((a, b) => b.observedAt - a.observedAt) ?? [];
-      const [latest] = candidates;
-      // Reports of the same instant must all agree.
-      if (candidates.some(item => item.observedAt === latest.observedAt && JSON.stringify(item) !== JSON.stringify(latest))) return null;
-      return latest ?? null;
-    } catch { return null; }
+    return config.sameDayAdmission !== true || at >= start + DAY - drainMarginMs || sameDayRefused === start ? null : latestUsage(at);
+  };
+
+  // A shared-allowance policy counts the organization's usage in every window, however it
+  // was sealed. The stored report is read again when reserving and at the dispatch barrier.
+  const sharedOrganization = mode === "quota_guard" && config.connectionIds.length === 1 ? db.get(`SELECT b.organizationId
+    FROM quotaConnectionBindings b JOIN quotaGuardPolicies p ON p.organizationId=b.organizationId
+    WHERE b.connectionId=? AND b.validTo IS NULL AND json_extract(p.settings,'$.sharedAllowance')=1`, [config.connectionIds[0]])?.organizationId : undefined;
+  const refreshSharedUsage = (persist = true) => {
+    if (!sharedOrganization) return true;
+    if (closing) return false;
+    const at = now(), usage = latestUsage(at);
+    return Boolean(usage && recordSharedUsage(db, sharedOrganization, Math.floor(at / DAY) * DAY, usage, { persist }));
   };
 
   async function admit() {
@@ -172,6 +164,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
   /** Keeps an admission in force: renews it for the next day and opens today once usage evidence exists. */
   async function maintain() {
     if (!staged || closing) return;
+    refreshSharedUsage();
     const at = now();
     if (window && at < window.end - drainMarginMs) {
       if (at >= window.start && (!activePrior || validPriorUsage(activePrior, window, at + 5 * 60_000))) return;
@@ -182,13 +175,15 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     await admitting;
   }
   try {
+    refreshSharedUsage();
     if (staged) await admit();
   } catch (error) {
     await executor.close();
     throw error;
   }
 
-  async function route(request) {
+  /** Null when the request may reach the planner. */
+  function gate(request, action) {
     if (!isProtectedGatewayChat(request)) return refuse(403, "protected_route_unsupported", mode);
     if (!hasProtectedOpenAiAuth(request)) return refuse(401, "protected_bearer_required", mode);
     const presented = request.headers.get("authorization").split(/[ \t]+/)[1];
@@ -205,10 +200,19 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     if (!windowOpen()) {
       return refuse(503, "protected_utc_admission_unavailable", mode);
     }
+    if (!refreshSharedUsage(action !== "inspect")) return refuse(403, "shared_usage_unavailable", mode);
+    return null;
+  }
+
+  async function route(request, action, isApproved) {
+    if (isApproved && !isApproved()) return refuse(403, "automatic_routing_not_approved", mode);
+    const refusal = gate(request, action);
+    if (refusal) return refusal;
+    if (!executor[action]) return refuse(501, "protected_inspection_unsupported", mode);
     const canonicalRequest = new Request("http://127.0.0.1/v1/chat/completions", {
       method: "POST", headers: request.headers, body: request.body, signal: request.signal, ...(request.body ? { duplex: "half" } : {}),
     });
-    const result = await executor.handle(canonicalRequest);
+    const result = await executor[action](canonicalRequest, isApproved);
     const headers = new Headers(result.headers);
     headers.set("x-piporouter-protected-mode", mode);
     headers.set("x-piporouter-protected-provider", provider);
@@ -216,15 +220,16 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     return new Response(result.body, { status: result.status, headers });
   }
 
-  async function handle(request) {
+  async function run(request, action, isApproved) {
     if (closing) return refuse(503, "protected_gateway_closed", mode);
-    const operation = route(request);
+    const operation = route(request, action, isApproved);
     pending.add(operation);
     try { return await operation; }
     catch { return refuse(503, "protected_gateway_unavailable", mode); }
     finally { pending.delete(operation); }
   }
-  return { handle, maintain, admission: () => window ? { ...window } : null, close() {
+  // `inspect` runs the same gates and planning, and answers 204 when a submission would be planned.
+  return { handle: (request, isApproved) => run(request, "handle", isApproved), inspect: request => run(request, "inspect"), maintain, admission: () => window ? { ...window } : null, close() {
     closing = true;
     shutdown ??= (async () => {
       await Promise.allSettled([admitting, ...pending]);

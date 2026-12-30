@@ -14,7 +14,7 @@ const readJson = path => JSON.parse(readFileSync(path, "utf8"));
 
 function recordAdmission(admissionFile, label) {
   let last;
-  return state => {
+  const record = state => {
     const text = JSON.stringify(state);
     if (text === last) return;
     last = text;
@@ -22,6 +22,9 @@ function recordAdmission(admissionFile, label) {
     console.log(label + " admission: " + (state.reason ? "closed, " + state.reason
       : state.admission ? "window " + new Date(state.admission.start).toISOString().slice(0, 10) : "open"));
   };
+  // Replaces what the previous process left, such as "stopped".
+  record({ reason: "starting", admission: null });
+  return record;
 }
 
 /** The same inventory rules as the gateway, for a status that never reports a refused lane as open. */
@@ -60,7 +63,22 @@ export async function createOpenAiLane({ root, inventoryFile, admissionFile, set
       }
     },
   });
-  return { ...lane, maxBodyBytes: settings.bodyBytes };
+  return { ...lane, model: settings.model, maxBodyBytes: settings.bodyBytes };
+}
+
+/** Room left today under each limit, by the ledger's own rules. The shortest turn with a full-size answer must fit. */
+async function guardCapacity(db, { priorUsage, at }) {
+  const { estimateOpenAiGuardSubmission } = await import("../src/lib/quota/openAiGuardEstimate.js");
+  const { createQuotaEnforcementRepository } = await import("../src/lib/db/repos/quotaEnforcementRepo.js");
+  const { organizationId, groupId, settings } = db.get("SELECT organizationId,groupId,settings FROM quotaGuardPolicies LIMIT 1");
+  const { estimator } = JSON.parse(settings);
+  const shortest = BigInt(estimateOpenAiGuardSubmission(JSON.stringify({ model: estimator.model, messages: [{ role: "user", content: "" }],
+    max_completion_tokens: estimator.maxCompletionTokens, stream: false, n: 1, reasoning_effort: estimator.reasoningEffort }), estimator, at).estimate.tokens);
+  const { reason, local = null, organization = null } = createQuotaEnforcementRepository(db, { now: () => at, mode: "quota_guard" })
+    .inspectGuardCapacity({ organizationId, groupId, priorUsage }, at);
+  const full = room => room !== null && BigInt(room.available) < shortest;
+  return { separate: JSON.parse(settings).sharedAllowance === true, local, organization,
+    reason: reason ?? (full(local) ? "quota_exhausted" : full(organization) ? "shared_allowance_exhausted" : null) };
 }
 
 export async function readOpenAiStatus({ root, inventoryFile, admissionFile, settings }, at = Date.now()) {
@@ -73,6 +91,7 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
   const { DatabaseSync } = await import("node:sqlite");
   const reader = new DatabaseSync(file, { readOnly: true });
   const all = (sql, ...params) => reader.prepare(sql).all(...params);
+  const db = { get: (sql, values = []) => reader.prepare(sql).get(...values), all: (sql, values = []) => reader.prepare(sql).all(...values) };
   try {
     const today = at - at % DAY, window = state?.admission;
     const rows = all(`SELECT state, submission, measured FROM quotaEnforcementDecisions
@@ -88,6 +107,14 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
       : issued.some(row => row.expiresAt !== null && row.expiresAt <= at) ? "credential_expired" : null;
     const bodyProblem = await bodyLimitProblem(settings);
     const prior = receipt?.priorUsage;
+    const capacity = await guardCapacity(db, { priorUsage: prior, at });
+    let currentSharedUsage = true;
+    if (capacity.separate) {
+      const { reportedGuardUsage, recordSharedUsage } = await import("../src/lib/quota/quotaGuardCoverage.js");
+      const observation = reportedGuardUsage(db, fleet, inventory, at);
+      const { organizationId } = db.get("SELECT organizationId FROM quotaGuardPolicies LIMIT 1");
+      currentSharedUsage = Boolean(observation && recordSharedUsage(db, organizationId, today, observation, { persist: false }));
+    }
     return { ...output,
       admission: unresolved ? "closed: unresolved submission" : state?.reason ? "closed: " + state.reason
         : bodyProblem || credentialProblem ? "closed: " + (bodyProblem ?? credentialProblem) : !window ? "closed: not started"
@@ -96,10 +123,15 @@ export async function readOpenAiStatus({ root, inventoryFile, admissionFile, set
         : observed.problem ? "closed: " + observed.problem
         : !receipt ? "closed: admission evidence missing"
         : prior && at - prior.observedAt > 30 * 60_000 ? "closed: prior usage expired"
-        : at < window.end - DRAIN_MARGIN_MS ? "open" : "closed until " + new Date(window.end).toISOString(),
+        : at >= window.end - DRAIN_MARGIN_MS ? "closed until " + new Date(window.end).toISOString()
+        : !currentSharedUsage ? "closed: shared_usage_unavailable"
+        : capacity.reason ? "closed: " + capacity.reason : "open",
       conventionalInventory: observed.current
         ? `current, ${inventory.stores} store(s)` : "unavailable",
       localCapTokens: String(settings.localCap), safetyMargin: settings.safetyMargin,
+      capacity: { policy: capacity.separate ? "local cap and organization allowance counted separately"
+        : "one cap; usage by other keys counts only if admission opened during the day",
+        localTokens: capacity.local, organizationTokens: capacity.organization, basis: "local estimate over nominal limits, after the margin" },
       today: { reportedBeforeAdmissionTokens: receipt?.priorUsage ? String(BigInt(receipt.priorUsage.externalTokens) + BigInt(receipt.priorUsage.credentialTokens)) : null, measuredTokens: sum("measured", row => row.measured),
         unresolvedEstimatedTokens: sum("dispatch_possible", row => JSON.parse(row.submission).estimate.tokens), submissions: rows.length },
       unresolvedAllTime: unresolved };
@@ -152,7 +184,7 @@ export async function createOpenAiCreditsLane({ root, personalRoot, inventoryFil
       }
     },
   });
-  return { ...lane, maxBodyBytes: settings.bodyBytes, forwardAs: "openai" };
+  return { ...lane, model: settings.model, maxBodyBytes: settings.bodyBytes, forwardAs: "openai" };
 }
 
 const usd = nano => {
@@ -178,14 +210,20 @@ export async function readOpenAiCreditsStatus({ root, inventoryFile, admissionFi
     const approval = readCreditAuthorization(db, connectionId);
     const { count: unresolved } = db.get("SELECT COUNT(*) AS count FROM budgetCommitments WHERE state='dispatch_possible'");
     const refusal = await bodyLimitProblem(settings) ?? creditRefusal(db, { connectionId, scopeId, at });
+    // Unlike the grant, a period limit is full once nothing is left of it.
+    const period = (column, value, limit) => db.all(`SELECT state,reserved,measured FROM budgetCommitments
+      WHERE ${column}=? AND state NOT IN ('released','provider_rejected')`, [value])
+      .reduce((sum, row) => sum + BigInt(row.state === "measured" ? row.measured : row.reserved), 0n) >= BigInt(limit);
     const { problem } = await inventoryStatus(inventory, credentialInventory, db.all("SELECT data FROM providerConnections"), at);
     const day = new Date(at).toISOString().slice(0, 10);
+    const full = period("day", day, settings.dailyNanoUsd) ? "daily_limit_reached"
+      : period("period", day.slice(0, 7), settings.monthlyNanoUsd) ? "monthly_limit_reached" : null;
     const total = rows => usd(rows.reduce((sum, row) => sum + BigInt(row.amount), 0n));
     const calculated = (column, value) => total(db.all(
       `SELECT measured AS amount FROM budgetCommitments WHERE state='measured' AND ${column}=?`, [value]));
     return { ...output,
       admission: unresolved ? "closed: unresolved submission" : !state ? "closed: not started" : state.reason ? "closed: " + state.reason
-        : refusal ?? problem ? "closed: " + (refusal ?? problem) : "open",
+        : refusal ?? problem ?? full ? "closed: " + (refusal ?? problem ?? full) : "open",
       limitsUsd: { daily: usd(settings.dailyNanoUsd), monthly: usd(settings.monthlyNanoUsd) },
       calculatedUsd: { today: calculated("day", day), month: calculated("period", day.slice(0, 7)) },
       unresolvedReservedUsd: total(db.all("SELECT reserved AS amount FROM budgetCommitments WHERE state='dispatch_possible'")),

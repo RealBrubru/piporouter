@@ -4,6 +4,8 @@ import { planSmartRoute } from "./smartRouter.js";
 import { createSmartRouterSnapshotAdapter } from "./smartRouterSnapshot.js";
 import { readSmartRouterPreferences } from "./smartRouterPreferences.js";
 
+// Refusals that explain what the operator can do. Others keep the planner's own state.
+const CAPACITY_ISSUES = new Set(["quota_exhausted", "shared_allowance_exhausted", "shared_usage_unavailable"]);
 const refuse = (status, code) => Response.json({ error: { code } }, { status });
 
 export function readFallbackPredecessor(db, requestId, connectionId, epochId) {
@@ -29,7 +31,51 @@ export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOr
     textProfile: guard.profile });
   const now = guard.now ?? Date.now;
 
-  async function handle(request) {
+  /** Plans one submission without reserving or sending anything. */
+  async function prepare(request, tried) {
+    let preferences;
+    try {
+      preferences = readSmartRouterPreferences(guard.db);
+    } catch {
+      return { refusal: refuse(503, "router_information_unavailable") };
+    }
+    const routing = {
+      strategy: strategy ?? (fleet ? preferences.strategy : "quota_first"),
+      priorityOrder: fixedOrder ?? (fleet ? preferences.priorityOrder : []),
+      allowedModes: !fleet || preferences.allowedModes.includes("quota_guard") ? ["quota_guard"] : [],
+      allowMonetarySpend: !fleet || preferences.allowMonetarySpend,
+      zeroAdditionalChargesRequired: Boolean(fleet) && preferences.zeroAdditionalChargesRequired,
+      allowColdStart: preferences.allowColdStart,
+      allowStaleResume: resumeAfterIdle === true,
+    };
+    const result = await adapter.read(request.clone(), routing, expectedKeyId);
+    if (!result.snapshot) {
+      const status = ["direct_local_key_required", "local_key_policy_unavailable"].includes(result.reason) ? 401
+        : result.reason === "unsupported_direct_request" ? 400 : 503;
+      return { refusal: refuse(status, result.reason) };
+    }
+    const candidates = result.snapshot.candidates.filter(candidate => !tried.has(candidate.connectionId) &&
+      (!fleet || (fleet.has(candidate.connectionId) && result.guardSelections.has(candidate.connectionId))));
+    const plan = planSmartRoute({ ...result.snapshot, candidates });
+    if (plan.state !== "planned") {
+      const issue = fleet?.size === 1 && result.diagnostics.find(item => fleet.has(item.connectionId))?.issue;
+      return { unplanned: refuse(403, CAPACITY_ISSUES.has(issue) ? issue : plan.state) };
+    }
+    const connectionId = plan.order[0];
+    const selection = result.guardSelections.get(connectionId);
+    if ((!fleet && connectionId !== guard.connectionId) || !selection || result.snapshot.request.model !== "openai/" + guard.model) {
+      return { refusal: refuse(403, "smart_router_execution_selection_unavailable") };
+    }
+    return { connectionId, selection, preferences };
+  }
+
+  /** Whether a submission would be planned now. Admission checks everything again. */
+  async function inspect(request) {
+    const { refusal, unplanned } = await prepare(request, new Set());
+    return refusal ?? unplanned ?? new Response(null, { status: 204 });
+  }
+
+  async function handle(request, isApproved) {
     if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/chat/completions") {
       return refuse(404, "smart_router_execution_route_unavailable");
     }
@@ -37,37 +83,10 @@ export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOr
     const tried = new Set();
     let previousResponse, firstEpoch;
     while (!request.signal.aborted) {
-      let preferences;
-      try {
-        preferences = readSmartRouterPreferences(guard.db);
-      } catch {
-        return refuse(503, "router_information_unavailable");
-      }
-      const routing = {
-        strategy: strategy ?? (fleet ? preferences.strategy : "quota_first"),
-        priorityOrder: fixedOrder ?? (fleet ? preferences.priorityOrder : []),
-        allowedModes: !fleet || preferences.allowedModes.includes("quota_guard") ? ["quota_guard"] : [],
-        allowMonetarySpend: !fleet || preferences.allowMonetarySpend,
-        zeroAdditionalChargesRequired: Boolean(fleet) && preferences.zeroAdditionalChargesRequired,
-        allowColdStart: preferences.allowColdStart,
-        allowStaleResume: resumeAfterIdle === true,
-      };
-      const result = await adapter.read(request.clone(), routing, expectedKeyId);
-      if (!result.snapshot) {
-        const status = ["direct_local_key_required", "local_key_policy_unavailable"].includes(result.reason) ? 401
-          : result.reason === "unsupported_direct_request" ? 400 : 503;
-        return refuse(status, result.reason);
-      }
-      const candidates = result.snapshot.candidates.filter(candidate => !tried.has(candidate.connectionId) &&
-        (!fleet || (fleet.has(candidate.connectionId) && result.guardSelections.has(candidate.connectionId))));
-      const plan = planSmartRoute({ ...result.snapshot, candidates });
-      if (plan.state !== "planned") return previousResponse ?? refuse(403, plan.state);
-      const connectionId = plan.order[0];
-      const selection = result.guardSelections.get(connectionId);
-      if ((!fleet && connectionId !== guard.connectionId) || !selection ||
-          result.snapshot.request.model !== "openai/" + guard.model || (firstEpoch && firstEpoch !== selection.epochId)) {
-        return refuse(403, "smart_router_execution_selection_unavailable");
-      }
+      const { refusal, unplanned, connectionId, selection, preferences } = await prepare(request, tried);
+      if (refusal) return refusal;
+      if (unplanned) return previousResponse ?? unplanned;
+      if (firstEpoch && firstEpoch !== selection.epochId) return refuse(403, "smart_router_execution_selection_unavailable");
 
       firstEpoch = selection.epochId;
       const response = await controller.handle(request.clone(), {
@@ -75,6 +94,7 @@ export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOr
         isCurrent(body) {
           try {
             // The barrier calls this inside the transaction that marks dispatch possible.
+            if (isApproved && !isApproved()) return "automatic_routing_not_approved";
             const current = readSmartRouterPreferences(guard.db);
             return isGatewayCurrent() && current.revision === preferences.revision && current.allowColdStart === preferences.allowColdStart &&
               selection.isCurrent(body);
@@ -97,5 +117,5 @@ export function createSmartRouterExecution({ expectedKeyId, strategy, priorityOr
     return previousResponse ?? refuse(499, "smart_router_execution_cancelled");
   }
 
-  return { stage: controller.stage, close: controller.close, handle };
+  return { stage: controller.stage, close: controller.close, handle, inspect };
 }
