@@ -132,11 +132,19 @@ export function createAgentIngress(operational, lanes, { conversations, isApprov
     const headers = new Headers({ "cache-control": "no-store", [ADJUSTED_HEADER]: adjusted.join(",") });
     for (const name of ["x-piporouter-resource", "x-piporouter-model"]) if (response?.headers.has(name)) headers.set(name, response.headers.get(name));
     const json = await response?.json().catch(() => null);
-    if (response?.ok && json?.choices?.length === 1 && json.choices[0]?.message) {
-      const named = { ...json, model };
-      if (!stream) return Response.json(named, { headers });
-      headers.set("content-type", "text/event-stream");
-      return new Response(asEventStream(named), { headers });
+    const message = Array.isArray(json?.choices) && json.choices.length === 1 ? json.choices[0]?.message : null;
+    if (response?.ok && message && typeof message === "object" && !Array.isArray(message) &&
+        (message.tool_calls == null || Array.isArray(message.tool_calls))) {
+      try {
+        const named = { ...json, model };
+        if (!stream) return Response.json(named, { headers });
+        const events = asEventStream(named);
+        headers.set("content-type", "text/event-stream");
+        return new Response(events, { headers });
+      } catch {
+        // Accounting already ran. A conversion failure must not become a retryable 5xx.
+        headers.delete("content-type");
+      }
     }
     // Without a dispatch, every response was written by the gateway.
     const code = json?.error?.code ?? "gateway_unavailable", status = response?.status;
