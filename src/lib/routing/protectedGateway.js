@@ -3,6 +3,7 @@ import { createGeminiBudgetProvider } from "../gemini/budgetProvider.js";
 import { createOpenRouterBudgetProvider } from "../openrouter/budgetProvider.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { recordSharedUsage, reportedGuardUsage, validPriorUsage } from "../quota/quotaGuardCoverage.js";
+import { retainedSql } from "../quota/retainedExposure.js";
 import { hasProtectedOpenAiAuth, OPENAI_SCOPE_CHECK } from "../quota/openAiProtectedRequest.js";
 import { assertCreditIdentity, creditRefusal } from "../budget/openAiCredits.js";
 import { createBudgetManagerExecution } from "./budgetManagerExecution.js";
@@ -108,7 +109,7 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     return evidence && { ...evidence, validUntil: Math.min(evidence.validUntil, initial.observedAt + 60_000) };
   } : verifyAnthropicConsole;
   const budgetHasUnsettled = () => budgetUnsettledScope !== undefined && Boolean(db.get(
-    "SELECT 1 FROM budgetCommitments WHERE scopeId=? AND state='dispatch_possible' LIMIT 1", [budgetUnsettledScope]));
+    `SELECT 1 FROM budgetCommitments WHERE scopeId=? AND state='dispatch_possible' AND NOT ${retainedSql("budgetCommitments.attemptId")} LIMIT 1`, [budgetUnsettledScope]));
   const options = { db, expectedKeyId, now, loopbackOrigin, timeoutMs,
     isGatewayCurrent: () => windowOpen() && allowed() && !budgetHasUnsettled() && creditsRefused() === null && refreshSharedUsage() };
   const providerAdapter = provider === "anthropic"

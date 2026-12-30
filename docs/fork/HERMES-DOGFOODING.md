@@ -173,8 +173,8 @@ affect OpenRouter.
 
 **Before using OpenAI:** the cap is an estimate, not the official balance, and OpenAI
 can still charge. The complimentary token program shares your conversations with
-OpenAI. One submission with an unknown outcome closes the OpenAI lane, with no
-recovery in this version.
+OpenAI. One submission with an unknown outcome closes the OpenAI lane until you
+[review it](#a-submission-with-an-unknown-result).
 
 ### Update an existing instance
 
@@ -329,7 +329,7 @@ turn after such an error, outside PipoRouter.
 - Each step of a task is one submission. The OpenRouter daily submission limit and the
   local OpenAI token cap were sized for short conversations. Review them in Budgets.
 - An uncertain result, such as a timeout or a provider error, still pauses that OpenAI
-  resource until it is resolved. The others continue.
+  resource until you [review it](#a-submission-with-an-unknown-result). The others continue.
 - An automatic conversation stays with its resource, also after a restart. Only a hash of
   the conversation id is stored, in `runtime/agent-conversations.json`.
 - If you choose a resource by name in the middle of a conversation, Hermes sends it the
@@ -442,8 +442,8 @@ because usage would stop counting.
 ### When it closes
 
 One submission with an unknown outcome closes this lane, and only this lane. That
-includes any HTTP error, such as `credit_balance_exhausted`. This version has no way
-to settle it, and nothing new can be approved over it. The lane also refuses new
+includes any HTTP error, such as `credit_balance_exhausted`.
+[Review it](#a-submission-with-an-unknown-result) to open the lane again. The lane also refuses new
 turns in the last two minutes of the UTC day. After an abrupt exit, run
 `./manage recover openai-credits` with the service stopped.
 
@@ -522,6 +522,8 @@ To go back to read-only, remove both. The Dashboard must run as the same user as
   budgets, daily submissions and output tokens. The route, price, model and nominal
   allowance cannot be changed here.
 - **Automatic selection:** choose the resources and their order, approve, or turn it off.
+- **Review unknown result:** keeps the reservation of a submission whose result is unknown,
+  so that OpenAI resource can open again. See [Recovery](#a-submission-with-an-unknown-result).
 - **Try again:** closes and opens one resource, with the same checks as a restart.
 - **Update a daily summary.** It never settles a submission.
 - **Set up a resource:** a checklist and the exact command. Keys are typed only in the
@@ -536,8 +538,7 @@ submissions and earlier policies are kept. Changing the limits of a resource end
 automatic approval, so approve the order again. The same changes remain available in
 `./manage`.
 
-Recovery after an abrupt exit, provisioning and a pending submission with an unknown
-outcome still need the server. The Dashboard shows the command when there is one.
+Recovery after an abrupt exit and provisioning still need the server. The Dashboard shows the command when there is one.
 
 Dashboard and CLI settings changes share an exclusive pending file. The financial
 changes commit together in SQLite before publishing the settings file. If a crash
@@ -606,8 +607,37 @@ The same code covers a configuration mismatch. If you edited
 Recovery backs up the database and WAL and preserves the stale marker before
 calling the existing offline recovery utility. Possible submissions remain
 indeterminate and retain their financial commitments. A second recovery does
-not release them or replay requests. Keep the operational gateway and existing
+not release them or replay requests. Review them next, as below. Keep the operational gateway and existing
 Hermes profiles outside these procedures.
+
+### A submission with an unknown result
+
+After a timeout, a provider error or an answer without complete usage, that OpenAI resource
+shows `unresolved_submission`. Nobody knows whether OpenAI counted or charged the message. The
+other resources continue. In the Dashboard, open Budgets and choose **Review unknown result**.
+Or use the terminal, with the gateway running:
+
+```sh
+./manage resolve openai             # or openai-credits. Shows the effect and changes nothing
+./manage resolve openai --approve
+```
+
+You approve keeping the full reservation as estimated exposure. The resource then pauses for a
+moment and opens again only if its limits still have room.
+
+- The reservation counts in its own day, and for credits also in its month and approval. It is
+  never shown as measured usage or as a charge.
+- Nothing is released, no limit changes and no message is sent again.
+- The next submission with an unknown result pauses the resource again.
+- `unresolvedAllTime` in the status counts what waits for you, and `retainedAllTime` what you
+  approved to keep.
+
+The command refuses when the reservation is not a safe limit: another model answered, the counts
+exceed the estimate, the terms of the answer differ, or the message left too close to midnight
+UTC. The resource then stays blocked. After an abrupt exit, run `./manage recover` for the
+resource first. The personal resource still opens only at the next UTC day in that case.
+
+This does not apply to OpenRouter, which reports each charge.
 
 **Backups:** do not restore `runtime/protected` from a copy taken before any
 later submission. The restored ledger would forget that spend and those daily

@@ -125,7 +125,7 @@ describe("daily summary", () => {
     // The aggregate would explain the pending submission. It still does not settle it.
     const summary = build([organization(observed([usageRow({ input_tokens: 1702, num_model_requests: 2 })]), observed(null))]);
     expect(lane(summary, "openai")).toMatchObject({ pendingBefore: 1, rows: [{ submissions: 2, measured: { submissions: 1, totalTokens: "714" },
-      pending: { submissions: 1, estimatedTokens: "5000" } }] });
+      pending: { submissions: 1, retained: 0, estimatedTokens: "5000" } }] });
     expect(summary.comparisons[0]).toMatchObject({ status: "differs_with_pending_submissions", difference: { requests: "1", inputTokens: "1000", outputTokens: "0" } });
     expect(codes(summary)).toEqual(expect.arrayContaining(["submissions_unresolved", "earlier_submissions_unresolved"]));
     expect(readFileSync(file).equals(before)).toBe(true);
@@ -138,7 +138,7 @@ describe("daily summary", () => {
       { state: "dispatch_possible", receipt: { attributable: true, reportedCostUsd: "0.5" } }, { state: "released" }]);
     const summary = build([]);
     expect(lane(summary, "openrouter").rows).toEqual([expect.objectContaining({ submissions: 4, settled: 2, releasedOrRejected: 1, calculatedCostUsd: "0.000004", calculatedCostUnknown: 1,
-      reportedChargeUsd: "0.50000001239", reportedChargeUnknown: 1, pending: { submissions: 1, reservedUsd: "0.002", reservedUsdUnknown: 0 } })]);
+      reportedChargeUsd: "0.50000001239", reportedChargeUnknown: 1, pending: { submissions: 1, retained: 0, reservedUsd: "0.002", reservedUsdUnknown: 0 } })]);
     expect(lane(summary, "openai").state).toBe("not_provisioned");
     expect(codes(summary)).toContain("no_collected_organization");
   });
@@ -218,8 +218,8 @@ describe("daily summary", () => {
     expect(lane(summary, "openai").rows[0]).toMatchObject({
       measured: { inputTokens: "802", inputTokensUnknown: 0, outputTokens: "12", outputTokensUnknown: 1, totalTokens: null },
       estimated: { inputTokens: "9", outputTokens: null, outputTokensUnknown: 1 },
-      pending: { submissions: 3, estimatedTokens: "5007", estimatedTokensUnknown: 1 } });
-    expect(lane(summary, "openrouter").rows[0].pending).toEqual({ submissions: 2, reservedUsd: "0.002", reservedUsdUnknown: 1 });
+      pending: { submissions: 3, retained: 0, estimatedTokens: "5007", estimatedTokensUnknown: 1 } });
+    expect(lane(summary, "openrouter").rows[0].pending).toEqual({ submissions: 2, retained: 0, reservedUsd: "0.002", reservedUsdUnknown: 1 });
     expect(summary.comparisons[0]).toMatchObject({ status: "ledger_usage_incomplete", ledger: { outputTokens: null }, difference: { outputTokens: null } });
     const text = formatDailySummary(summary);
     for (const line of ["802 in + 12 (partial, 1 unknown) out", "5,007 (partial, 1 unknown) estimated tokens", "USD 0.002 (partial, 1 unknown)"]) expect(text).toContain(line);
@@ -231,7 +231,7 @@ describe("daily summary", () => {
     const rows = [usageRow({ input_tokens: 802, output_tokens: 17, num_model_requests: 2 })];
     const summary = build([organization(observed(rows), observed(null))]);
     expect(lane(summary, "openai").rows[0]).toMatchObject({ submissions: 2, settled: 1, measured: { submissions: 2, totalTokens: "819" },
-      pending: { submissions: 1, estimatedTokens: "5000" }, releasedOrRejected: 0 });
+      pending: { submissions: 1, retained: 0, estimatedTokens: "5000" }, releasedOrRejected: 0 });
     expect(summary.comparisons[0]).toMatchObject({ status: "matched_with_pending_submissions", pendingSubmissions: 1 });
     expect(codes(summary)).toContain("submissions_unresolved");
     expect(formatDailySummary(summary)).toContain("802 in + 17 out, including submissions not settled");

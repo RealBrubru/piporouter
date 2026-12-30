@@ -6,10 +6,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createOperationalGateway } from "@/lib/routing/operationalGateway.js";
+import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
+import { insertRetained, readUnresolvedSubmissions, retainedRecords } from "@/lib/quota/retainedExposure.js";
 import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
 import { protectedGatewayFile } from "@/lib/routing/protectedGatewayStore.js";
 import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
-import { saveCreditAuthorization, validCreditAuthorization } from "@/lib/budget/openAiCredits.js";
+import { creditExposure, readCreditAuthorization, saveCreditAuthorization, validCreditAuthorization } from "@/lib/budget/openAiCredits.js";
 import { readOpenAiCreditsStatus } from "../../scripts/hermes-dogfood-openai.mjs";
 
 const upstream = vi.hoisted(() => ({ origin: null }));
@@ -268,6 +270,56 @@ describe("credits of a second organization", () => {
     expect(commitments()).toMatchObject([{ state: "dispatch_possible" }]);
     expect((await ask()).code).toBe("unresolved_submission");
     expect(calls).toBe(1);
+  });
+
+  describe("with an unknown result", () => {
+    const unknown = res => { res.writeHead(500, { "content-type": "application/json" }); res.end("{}"); };
+    const approveExposure = () => {
+      const found = readUnresolvedSubmissions(db);
+      for (const { key, value } of retainedRecords(found, clock)) db.run(insertRetained, [key, value]);
+      return found;
+    };
+
+    it("keeps the reservation in its day, month and grant, through a restart and a month rollover", async () => {
+      provision(approval({ limitNanoUsd: "3500000", declaredExpiresAt: null, validUntil: START + 30 * DAY }));
+      await open();
+      respond = unknown;
+      await ask();
+      respond = ok;
+      expect((await ask()).code).toBe("unresolved_submission");
+      const [{ reserved, refusal, outcome }] = approveExposure(), row = commitments()[0];
+      expect([refusal, outcome, row.state, row.reserved]).toEqual([null, "provider_error", "dispatch_possible", reserved]);
+      await gateway.close();
+      await open();
+      clock += MINUTE;
+      expect((await ask()).status).toBe(200);
+      const repository = createBudgetReservationRepository(db, { now: () => clock });
+      expect(repository.inspect(scopeId).monthly).toMatchObject({ pending: reserved, spent: String(COST) });
+      const next = new Date(START); // first day of the next month
+      clock = Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 1) + MINUTE;
+      expect((await ask()).status).toBe(200);
+      expect(repository.inspect(scopeId)).toMatchObject({ monthly: { pending: "0", spent: String(COST) }, earlierUncertain: null });
+      expect(commitments()[0]).toEqual(row);
+      // The grant still counts it: two measured turns and the reservation leave no room for a third turn.
+      const connectionId = db.get("SELECT id FROM providerConnections").id;
+      expect(creditExposure(db, scopeId, readCreditAuthorization(db, connectionId))).toBe(BigInt(reserved) + 2n * COST);
+      const count = calls;
+      expect((await ask("x".repeat(4000))).code).toBe("credit_grant_limit_reached");
+      expect(calls).toBe(count);
+      // Approving the credits again is possible and keeps what they already used.
+      clock += MINUTE;
+      renew({ limitNanoUsd: "9000000", declaredExpiresAt: null, validUntil: clock + 5 * DAY });
+      expect(creditExposure(db, scopeId, readCreditAuthorization(db, connectionId))).toBe(BigInt(reserved) + 2n * COST);
+    });
+
+    it("stays blocked when the answer carries every count but does not match the terms", async () => {
+      provision();
+      await open();
+      respond = res => { res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ model, service_tier: "priority", choices: [{ finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 10 } })); };
+      await ask();
+      expect(readUnresolvedSubmissions(db)).toMatchObject([{ refusal: "exposure_unbounded" }]);
+    });
   });
 
   it("counts the full reservation against the grant before sending", async () => {

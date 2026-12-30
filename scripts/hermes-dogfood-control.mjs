@@ -25,7 +25,8 @@ export async function readResources(state, lanes = {}, at = Date.now()) {
   for (const { resource, model, available, reason } of status.resources) {
     const exists = provisioned(state, resource);
     // The lane knows why it is closed, for example after an exit that needs recovery.
-    const closed = exists && lanes[resource]?.reason ? lanes[resource].reason() : null;
+    const lane = exists && lanes[resource]?.reason ? lanes[resource].reason() : null;
+    const closed = lane === "admission_previous_commitments_unresolved" ? "unresolved_submission" : lane;
     const common = { resource, model, provisioned: exists, available: exists && available && closed === null,
       reason: !exists ? { code: "provisioning_required" } : reasonOf(closed ?? reason), renewsAt: at - at % DAY + DAY };
     if (!exists) resources.push(common);
@@ -34,13 +35,13 @@ export async function readResources(state, lanes = {}, at = Date.now()) {
       resources.push({ ...common, limits: policy?.current ?? null, used: status.budgetUsedNanoUsd, submissions: status.submissions,
         evidenceValidUntil: status.executionEvidence.length ? Math.min(...status.executionEvidence.map(row => row.validUntil)) : null, pending: status.unsettled });
     } else if (resource === "openai") {
-      const policy = await policyOf("openai_policy"), { capacity, today, usageReportedAt = null, unresolvedAllTime = null } = status.openai;
+      const policy = await policyOf("openai_policy"), { capacity, today, usageReportedAt = null, unresolvedAllTime = null, retainedAllTime = null } = status.openai;
       resources.push({ ...common, policy: policy?.current ?? null, allowance: policy?.allowance ?? null, local: capacity?.localTokens ?? null,
         organization: capacity?.organizationTokens ?? null, today: today ? { submissions: today.submissions, measuredTokens: today.measuredTokens } : null,
-        usageReportedAt, pending: unresolvedAllTime });
+        usageReportedAt, pending: unresolvedAllTime, retained: retainedAllTime });
     } else {
-      const { limitsUsd = null, calculatedUsd = null, grant = null, submissionsToday = null, unresolvedAllTime = null } = status.openaiCredits;
-      resources.push({ ...common, limitsUsd, calculatedUsd, grant, submissionsToday, pending: unresolvedAllTime });
+      const { limitsUsd = null, calculatedUsd = null, grant = null, submissionsToday = null, unresolvedAllTime = null, retainedAllTime = null } = status.openaiCredits;
+      resources.push({ ...common, limitsUsd, calculatedUsd, grant, submissionsToday, pending: unresolvedAllTime, retained: retainedAllTime });
     }
   }
   const usable = resources.filter(item => item.available).map(item => item.resource);
@@ -81,13 +82,14 @@ export function createControl({ state, lanes, readRows = collectorRows, now = Da
       const { unchanged, current, proposed, allowance = null, terms, basis } = await describeChange(state, change);
       const resource = changedResource(change), order = readSettings(state).automatic?.order;
       const laneState = change.type === "reopen" ? reopenState(resource) : null;
+      if (change.type === "retain_unresolved" && lanes[resource]?.reason?.() === "unrecovered_owner_epoch") refuse("recovery_required");
       const confirmation = randomBytes(32).toString("hex"), at = now();
       for (const [token, plan] of confirmations) if (plan.expiresAt <= at) confirmations.delete(token);
       if (confirmations.size >= MAX_CONFIRMATIONS) confirmations.delete(confirmations.keys().next().value);
       confirmations.set(confirmation, { change: JSON.stringify(change), basis, laneState, expiresAt: at + CONFIRMATION_TTL });
       return { resource, unchanged, current, proposed, allowance, terms, confirmation,
         // An approval covers the exact policy of each resource, so a change ends it.
-        endsAutomaticApproval: change.type !== "reopen" && resource !== null && Array.isArray(order) && order.includes(resource) };
+        endsAutomaticApproval: !["reopen", "retain_unresolved"].includes(change.type) && resource !== null && Array.isArray(order) && order.includes(resource) };
     },
     async apply({ change, confirmation, accepted }) {
       if (accepted !== true || typeof confirmation !== "string" || !/^[a-f0-9]{64}$/.test(confirmation)) refuse("confirmation_required");

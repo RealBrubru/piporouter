@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { writeReservation } from "../db/repos/reservationTransaction.js";
+import { retainedSql } from "../quota/retainedExposure.js";
 
 // API credits of one OpenAI organization, spent through the Budget Manager.
 // The balance, expiry and renewal are never inferred. The owner either copies them from the
@@ -82,7 +83,8 @@ export function saveCreditAuthorization(db, { connectionId, scopeId, authorizati
         !currentTerms(db, scopeId, identity, authorization)) {
       throw new Error("invalid_credit_authorization");
     }
-    if (db.get("SELECT 1 FROM budgetCommitments WHERE scopeId=? AND state IN ('reserved','dispatch_possible') LIMIT 1", [scopeId])) {
+    if (db.get(`SELECT 1 FROM budgetCommitments WHERE scopeId=? AND state IN ('reserved','dispatch_possible')
+      AND NOT (state='dispatch_possible' AND ${retainedSql("budgetCommitments.attemptId")}) LIMIT 1`, [scopeId])) {
       throw new Error("unresolved_submission");
     }
     const previous = read(db, AUTHORIZATIONS, connectionId);

@@ -161,7 +161,7 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
   function readUsage(settings, organizationId, window, at, ledger, prior, accepted = null) {
     const live = settings.sharedAllowance === true ? accepted ?? readSharedUsage(db, organizationId, window, at) : null;
     if (settings.sharedAllowance === true && !live) return { reason: "shared_usage_unavailable" };
-    return { ...guardUsage({ ...settings, prior, live, observed: ledger.observed, pending: ledger.pending }),
+    return { ...guardUsage({ ...settings, prior, live, observed: ledger.observed, pending: ledger.pending, retained: ledger.retained }),
       ...(live ? { validUntil: live.observedAt + PRIOR_USAGE_MAX_AGE } : {}) };
   }
 

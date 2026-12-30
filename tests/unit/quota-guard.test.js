@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateQuotaGuard, QUOTA_GUARD_RISK_VERSION } from "../../src/lib/quota/quotaGuard.js";
+import { evaluateQuotaGuard, guardUsage, QUOTA_GUARD_RISK_VERSION } from "../../src/lib/quota/quotaGuard.js";
 
 const START = Date.UTC(2026, 0, 3);
 const DAY = 86_400_000;
@@ -270,4 +270,11 @@ describe("Quota Guard local ceiling and mode boundaries", () => {
       operationalCap: "1.08", status: "within_estimate", projection: { availableConservative: "0.01" },
     });
   });
+});
+
+it("lets retained exposure explain the dedicated key only up to its reservation", () => {
+  const usage = credentialTokens => guardUsage({ sharedAllowance: true, live: { externalTokens: "10", credentialTokens, previousTokens: "0" },
+    observed: 100n, pending: 500n, retained: 300n });
+  expect(usage("400")).toEqual({ local: 600n, organization: 610n }); // counted once
+  expect(usage("401")).toEqual({ reason: "dedicated_usage_unattributed" });
 });

@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -15,6 +15,7 @@ import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
 import { createOpenRouterEvidenceStore } from "@/lib/openrouter/budgetProvider.js";
 import { createOpenRouterResourceClient } from "@/lib/openrouter/client.js";
 import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
+import { createControl, startControl } from "../../scripts/hermes-dogfood-control.mjs";
 import { applyChange, describeChange } from "../../scripts/hermes-dogfood-changes.mjs";
 import { automaticResourceRevision } from "../../scripts/hermes-dogfood-automatic-policy.mjs";
 import { setAgentAccess } from "../../scripts/hermes-dogfood-agent.mjs";
@@ -42,7 +43,7 @@ const settings = { discoveryMinutes: 15, bodyBytes: 24576, maxCompletionTokens: 
   openaiCredits: { model: MODELS["openai-credits"], maxCompletionTokens: 1024, bodyBytes: 65536, dailyNanoUsd: "1000000000", monthlyNanoUsd: "5000000000" } };
 const tool = name => ({ type: "function", function: { name, description: "Fixture.", parameters: { type: "object", properties: {} } } });
 const call = (id, name = "todo") => ({ id, type: "function", function: { name, arguments: "{}" } });
-let template, state, peer, bodies, respond, dbs, gateways, listener, port, conversations;
+let template, state, peer, bodies, respond, dbs, gateways, listener, port, conversations, dedicated;
 
 const init = (script, store, args, input) => execFileSync(process.execPath, [resolve("..", "scripts", script), "init", store, ...args],
   { input: JSON.stringify(input), stdio: ["pipe", "ignore", "pipe"] });
@@ -96,7 +97,8 @@ const answer = (res, body, message = { role: "assistant", content: "fine" }) => 
 
 async function open() {
   const at = Date.now(), inventory = () => ({ observedAt: Date.now(), complete: true, stores: 1, storeDigests: [inventoryStore], fingerprints: [],
-    usage: [{ organizationDigest: digest("org_fixture"), windowStart: at - at % 86_400_000, observedAt: Date.now() - 1000, counts: { [digest("other")]: "0" } }] });
+    usage: [{ organizationDigest: digest("org_fixture"), windowStart: at - at % 86_400_000, observedAt: Date.now() - 1000, counts: { [digest("other")]: "0", ...(dedicated ? { [digest(JSON.stringify(["proj_fixture", "key_fixture"]))]: dedicated } : {}) } }] });
+  writeFileSync(join(state, "conventional-inventory.json"), JSON.stringify(inventory()));
   const lanes = {}, { agent, ...current } = saved();
   for (const [name, store] of Object.entries(STORES)) {
     const db = dbs[name] = await openQuotaPilotWriter(protectedGatewayFile(join(state, store)), { manageSignals: false });
@@ -129,7 +131,7 @@ async function shut() {
 beforeEach(async () => {
   state = mkdtempSync(join(tmpdir(), "agent-state-"));
   execFileSync("cp", ["-a", template + "/.", state]);
-  bodies = []; respond = answer; dbs = {}; gateways = {}; port = undefined; conversations = new Map();
+  bodies = []; respond = answer; dbs = {}; gateways = {}; port = undefined; conversations = new Map(); dedicated = null;
 });
 afterEach(async () => { await shut(); rmSync(state, { recursive: true, force: true }); });
 
@@ -317,6 +319,74 @@ describe("a full agent on the protected resources", () => {
       rmSync(state, { recursive: true, force: true }); mkdirSync(state); execFileSync("cp", ["-a", template + "/.", state]);
     }
   }, 20_000);
+
+  describe("recovery of an unknown result", () => {
+    const lost = res => res.destroy();
+    /** The same steps as a lane: drain, change without an owner, open again. */
+    const suspending = () => Object.fromEntries(Object.keys(MODELS).map(name => [name, { reason: () => null,
+      suspend: async (change, recheck) => { recheck(); await shut(); try { return await change(); } finally { await open(); } } }]));
+    const cli = (...args) => new Promise(done => execFile(process.execPath, ["--no-warnings", resolve("..", "scripts/hermes-dogfood-resolve.mjs"), ...args],
+      { env: { PATH: "/usr/bin:/bin", DOGFOOD_STATE: state } }, (error, stdout, stderr) => done({ status: error?.code ?? 0, stdout, stderr })));
+    const kept = () => dbs.openai.all("SELECT key FROM kv WHERE scope='retainedExposure'").length + dbs["openai-credits"].all("SELECT key FROM kv WHERE scope='retainedExposure'").length;
+
+    it.each(["openai", "openai-credits"])("shows the effect, pauses only %s and opens it again with the reservation counted", async name => {
+      await enabled(["openrouter", name]);
+      respond = lost;
+      await send(turn(MODELS[name]));
+      respond = answer;
+      const other = name === "openai" ? "openai-credits" : "openai", change = { type: "retain_unresolved", resource: name };
+      expect((await send(turn(MODELS[name]))).json.error.message).toContain("Nothing was sent");
+      expect((await send(turn(MODELS[other]))).status).toBe(200);
+      expect((await send(turn(MODELS.openrouter))).status).toBe(200);
+      // OpenAI did process it, and its next report counts it under this key.
+      dedicated = name === "openai" ? "900" : null;
+      const control = createControl({ state, lanes: suspending() });
+      const before = (await control("GET", "/resources")).body.resources.find(item => item.resource === name);
+      expect(before).toMatchObject({ pending: 1, retained: 0, reason: { code: "unresolved_submission" } });
+      const { status, body: plan } = await control("POST", "/preview", { change });
+      expect(status, JSON.stringify(plan)).toBe(200);
+      expect(plan).toMatchObject({ resource: name, unchanged: false, endsAutomaticApproval: false,
+        current: { submissions: [{ outcome: "no_answer", httpStatus: null, reserved: plan.proposed.retained }] }, proposed: { after: { reason: null } } });
+      const room = name === "openai" ? plan.proposed.after.local : plan.proposed.after.day;
+      expect(room.used).toBe(plan.proposed.retained);
+      expect(kept()).toBe(0);
+      const approve = { change, confirmation: plan.confirmation };
+      expect((await control("POST", "/apply", approve)).body.code).toBe("confirmation_required");
+      const sent = bodies.length;
+      expect(await control("POST", "/apply", { ...approve, accepted: true })).toEqual({ status: 200, body: { applied: true } });
+      expect((await control("POST", "/apply", { ...approve, accepted: true })).body.code).toBe("state_changed");
+      expect([bodies.length, kept(), spent(name)]).toEqual([sent, 1, ["dispatch_possible"]]);
+      expect((await control("POST", "/preview", { change })).body.unchanged).toBe(true);
+      const reopened = await send(turn(MODELS[name]));
+      expect(reopened.status, reopened.text).toBe(200);
+      expect(spent(name)).toEqual(["dispatch_possible", "measured"]);
+      expect((await control("GET", "/resources")).body.resources.find(item => item.resource === name)).toMatchObject({ pending: 0, retained: 1 });
+      expect((await send(turn("piporouter/auto"), { conversation: "later" })).status).toBe(200); // the approval of automatic selection stands
+    });
+
+    it("works from the terminal, with the gateway running or stopped", async () => {
+      await enabled();
+      respond = lost;
+      for (const name of ["openai", "openai-credits"]) await send(turn(MODELS[name]));
+      respond = answer;
+      const server = await startControl({ state, lanes: suspending() });
+      try {
+        const shown = await cli("openai", "running");
+        expect(shown.status, shown.stderr).toBe(0);
+        expect(shown.stdout).toMatch(/no answer arrived[\s\S]*not a confirmed charge[\s\S]*can open again[\s\S]*Nothing was changed/);
+        expect(kept()).toBe(0);
+        expect((await cli("openai", "running", "--approve")).stdout).toContain("Approved.");
+        expect((await cli("openai", "running", "--approve")).stdout).toContain("No submission of this resource needs a decision");
+        expect((await send(turn(MODELS.openai))).status).toBe(200);
+        expect((await cli("openai-credits", "stopped", "--approve")).status).toBe(2); // the running owner keeps the store
+        await shut();
+        expect((await cli("openai-credits", "stopped", "--approve")).stdout).toMatch(/USD 0\.\d+[\s\S]*Approved\./);
+        await open();
+        expect((await send(turn(MODELS["openai-credits"]))).status).toBe(200);
+        expect((await cli("openrouter", "running")).status).toBe(2);
+      } finally { await new Promise(done => server.close(done)); }
+    });
+  });
 
   it("keeps the status of a refusal before the dispatch", async () => {
     await enabled();

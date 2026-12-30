@@ -98,7 +98,9 @@ refusal_guidance = {
     "openrouter_route_not_approved": "No approved route or credential matches this request.",
     "openrouter_output_limit_exceeded": "The requested output exceeds the approved output limit.",
     "openrouter_parameters_unsupported": "The approved endpoint does not support the requested parameters.",
-    "unresolved_submission": "This provider is paused because an earlier submission is unresolved. Inspect the protected ledger.",
+    "unresolved_submission": (
+        "This provider is paused because the result of an earlier submission is unknown. Nothing was sent now. "
+        "For OpenAI, review it with ./manage resolve openai or ./manage resolve openai-credits."),
     "daily_submission_limit_reached": "The local UTC daily submission limit has been reached.",
     "insufficient_capacity": "The local USD budget cannot cover this request. Check Budgets before sending again.",
     "protected_inventory_unavailable": "The protected route is unavailable. Check the dogfood service status.",
@@ -119,7 +121,7 @@ refusal_guidance = {
     "quota_guard_denied": "The estimated local token cap cannot cover this turn. Nothing was sent. See ./manage status.",
     "quota_guard_unavailable": (
         "The submission may have reached OpenAI and its usage is unknown. It stays recorded as unresolved, is not "
-        "retried and will close later windows. Run ./manage status and read the OpenAI daily use runbook."),
+        "retried and pauses this resource. Run ./manage status, then ./manage resolve openai to review it."),
     "guard_admission_invalidated": "The sealed admission is no longer valid. Nothing was sent. Run ./manage status.",
     "openai_credits_provisioning_required": "The credits lane is not provisioned. Run ./manage stop, provision-openai-credits and start.",
     "openai_credits_admission_closed": "The credits lane is closed and nothing was sent. Run ./manage status to see the reason.",

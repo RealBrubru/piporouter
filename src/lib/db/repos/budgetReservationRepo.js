@@ -5,6 +5,7 @@ import { BUDGET_NATIVE_LIVE_EPOCH, BUDGET_NATIVE_LOOPBACK_EPOCH, GEMINI_DEVELOPE
 import { createAttemptRegistryRepository } from "./attemptRegistryRepo.js";
 import { fields, opaqueId, requireValue, textId, timestamp } from "./attemptRegistryState.js";
 import { writeReservation } from "./reservationTransaction.js";
+import { retainedSql } from "../../quota/retainedExposure.js";
 
 const LABEL = /^[a-z0-9][a-z0-9_.:-]{0,159}$/i;
 const QUANTITIES = ["input", "output", "cachedInput", "cacheWrite", "reasoning"];
@@ -152,7 +153,7 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
     let unresolved = Boolean(db.get(`SELECT 1 FROM budgetCommitments b JOIN inferenceAttemptEvents e
       ON e.attemptId=b.attemptId AND e.kind='usage'
       WHERE b.scopeId=? AND b.state='provider_rejected' LIMIT 1`, [scopeId]));
-    const rows = db.all(`SELECT b.*, a.dispatchAt FROM budgetCommitments b JOIN inferenceAttempts a ON a.id=b.attemptId
+    const rows = db.all(`SELECT b.*, a.dispatchAt, ${retainedSql("b.attemptId")} AS retained FROM budgetCommitments b JOIN inferenceAttempts a ON a.id=b.attemptId
       WHERE b.scopeId=? AND b.period=? AND b.state NOT IN ('released', 'provider_rejected')`, [scopeId, calendar.period]);
     for (const row of rows) {
       const settled = row.state === "measured";
@@ -170,17 +171,18 @@ export function createBudgetReservationRepository(db, { now = Date.now, isSubmis
       const latest = latestUsage(row.attemptId);
       if (settled
         ? latest?.eventId !== row.usageEventId || !matchesObservedModel(row)
-        : latest && JSON.parse(latest.details).quality === "measured") {
+        : !row.retained && latest && JSON.parse(latest.details).quality === "measured") {
         unresolved = true;
       }
     }
     ledger.monthly = totals(ledger.monthly);
     ledger.daily = { day: calendar.day, ...totals(ledger.daily) };
     // Earlier windows keep their own accounting. Possible dispatch without
-    // attribution blocks new commitments instead of consuming both periods.
+    // attribution blocks new commitments instead of consuming both periods,
+    // unless the owner approved keeping it as exposure of its own period.
     const earlier = db.all(`SELECT b.reserved FROM budgetCommitments b JOIN inferenceAttempts a ON a.id=b.attemptId
       WHERE b.scopeId=? AND b.period<? AND b.state <> 'released'
-        AND (b.state='dispatch_possible' OR (b.state='reserved' AND a.dispatchAt IS NOT NULL))`, [scopeId, calendar.period]);
+        AND ((b.state='dispatch_possible' AND NOT ${retainedSql("b.attemptId")}) OR (b.state='reserved' AND a.dispatchAt IS NOT NULL))`, [scopeId, calendar.period]);
     const earlierUncertain = earlier.length ? {
       attempts: earlier.length, reserved: String(earlier.reduce((sum, row) => sum + BigInt(row.reserved), 0n)),
     } : null;
