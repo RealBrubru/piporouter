@@ -82,7 +82,7 @@ function LimitsForm({ item, onReview, onClose }) {
         </fieldset>
       </> : <>
         {field("submissions", "Submissions a day", "From 1 to 100000.")}
-        {field("output", "Output tokens in each answer", "From 1 to 1024.")}
+        {field("output", "Output tokens in each answer", "From 1 to 1024, or 4096 with agent access.")}
         {field("daily", "Daily budget (USD)")}
         {field("monthly", "Monthly budget (USD)")}
       </>}

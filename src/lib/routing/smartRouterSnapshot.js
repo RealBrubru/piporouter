@@ -11,7 +11,7 @@ import { createBudgetReservationRepository } from "../db/repos/budgetReservation
 import { createQuotaEnforcementRepository } from "../db/repos/quotaEnforcementRepo.js";
 import { assertQuotaCredentialAvailable } from "../db/repos/quotaCredentialIdentity.js";
 import { readOpenAiGuardBinding } from "../quota/openAiGuardBinding.js";
-import { estimateOpenAiGuardSubmission } from "../quota/openAiGuardEstimate.js";
+import { AGENT_BODY_BYTES, estimateOpenAiGuardSubmission } from "../quota/openAiGuardEstimate.js";
 import { allowsDirectOpenAiModel, hasProtectedOpenAiAuth, isDirectOpenAiConnection, isOpenAiModelShadowed, prepareOpenAiDirectBody, textRequestOptions, validTextRequest } from "../quota/openAiProtectedRequest.js";
 import { readGuardPlanningOwner } from "../quota/guardAdmissionController.js";
 import { GUARD_NATIVE_LIVE_EPOCH } from "../quota/quotaGuardCoverage.js";
@@ -31,7 +31,7 @@ const executor = new DefaultExecutor("openai");
 const unavailable = reason => ({ status: "unavailable", reason, snapshot: null, diagnostics: [] });
 const readOnly = db => (db.readTransaction ?? db.transaction).bind(db);
 
-async function readBody(request) {
+async function readBody(request, limit) {
   const reader = request.body?.getReader();
   if (!reader) return null;
   const chunks = [];
@@ -40,7 +40,7 @@ async function readBody(request) {
     const chunk = await reader.read();
     if (chunk.done) return parseJson(Buffer.concat(chunks).toString("utf8"));
     size += chunk.value.byteLength;
-    if (size > MAX_BODY_BYTES) {
+    if (size > limit) {
       void reader.cancel().catch(() => {});
       return null;
     }
@@ -204,7 +204,7 @@ export function createSmartRouterSnapshotAdapter(db, { now = Date.now, budgetPro
         new Set(priorityOrder).size !== priorityOrder.length) return unavailable("invalid_routing_policy");
     if (!request || !isProtectedChatRoute(request) || !hasProtectedOpenAiAuth(request)) return unavailable("direct_local_key_required");
     if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "")) return unavailable("unsupported_direct_request");
-    const body = await readBody(request).catch(() => null);
+    const body = await readBody(request, textProfile?.tools === true ? AGENT_BODY_BYTES : MAX_BODY_BYTES).catch(() => null);
     if (typeof body?.model !== "string" || !MODEL.test(body.model) || !validTextRequest(body, body.model, textRequestOptions(textProfile))) {
       return unavailable("unsupported_direct_request");
     }

@@ -14,11 +14,14 @@ function validDefinition(tool) {
     (!Object.hasOwn(fn, "strict") || typeof fn.strict === "boolean");
 }
 
-function validCall(call, names, position) {
+// `agent` is for a client that runs its own tool loop. It answers a wrong tool name, broken arguments or a
+// truncated call itself, so those mistakes of the model pass. The envelope is still checked.
+function validCall(call, names, position, agent = false) {
   const fn = call?.function;
   if (!only(call, ["id", "type", "function", "index"]) || call.type !== "function" || !validCallId(call.id) ||
       (call.index !== undefined && call.index !== position) ||
-      !only(fn, ["name", "arguments"]) || !names.has(fn.name) || typeof fn.arguments !== "string") return false;
+      !only(fn, ["name", "arguments"]) || !(agent ? validName(fn.name) : names.has(fn.name)) || typeof fn.arguments !== "string") return false;
+  if (agent) return true;
   // Validate the envelope only. Forward the original argument string unchanged.
   try { return isObject(JSON.parse(fn.arguments)); } catch { return false; }
 }
@@ -57,7 +60,7 @@ export function readProtectedTools(body, stream) {
 }
 
 /** Validate a transcript locally. It is not proof that a past tool ran. */
-export function readProtectedToolHistory(messages, tools) {
+export function readProtectedToolHistory(messages, tools, { agent = false } = {}) {
   const seen = new Set(), pending = new Set();
   let parallelHistory = false;
   for (const message of messages) {
@@ -73,7 +76,7 @@ export function readProtectedToolHistory(messages, tools) {
     if (message.role !== "assistant" || !Array.isArray(calls) || !calls.length) return null;
     if (calls.length > 1) parallelHistory = true;
     for (const [position, call] of calls.entries()) {
-      if (!validCall(call, tools.names, position) || seen.has(call.id)) return null;
+      if (!validCall(call, tools.names, position, agent) || (agent ? pending : seen).has(call.id)) return null;
       seen.add(call.id);
       pending.add(call.id);
     }
@@ -81,13 +84,14 @@ export function readProtectedToolHistory(messages, tools) {
   return pending.size ? null : { seen, parallelHistory };
 }
 
-export function supportsProtectedTools(observation, tools, history) {
-  const parameters = history.parallelHistory ? [...tools.parameters, "parallel_tool_calls"] : tools.parameters;
+/** An agent accepts several calls from an endpoint that cannot be told how many to make. */
+export function supportsProtectedTools(observation, tools, history, { agent = false } = {}) {
+  const parameters = history.parallelHistory && !agent ? [...tools.parameters, "parallel_tool_calls"] : tools.parameters;
   return parameters.every(parameter => observation.modelParameters?.includes(parameter) &&
     observation.endpoint.parameters.includes(parameter));
 }
 
-export function validProtectedToolCompletion(json, wire) {
+export function validProtectedToolCompletion(json, wire, { agent = false } = {}) {
   const choices = json?.choices;
   if (Array.isArray(choices) && choices.slice(1).some(choice => choice?.message?.tool_calls != null ||
       choice?.message?.function_call != null || choice?.finish_reason === "tool_calls")) return false;
@@ -97,6 +101,7 @@ export function validProtectedToolCompletion(json, wire) {
       choice.message?.role !== "assistant")) return false;
   const calls = choice?.message?.tool_calls;
   const requested = wire.tool_choice;
+  if (agent) return calls == null || (Array.isArray(calls) && calls.every((call, position) => validCall(call, null, position, true)));
   const required = requested === "required" || isObject(requested);
   if (choice?.finish_reason !== "tool_calls") {
     return (calls === undefined || calls === null || (Array.isArray(calls) && calls.length === 0)) &&
@@ -106,7 +111,7 @@ export function validProtectedToolCompletion(json, wire) {
   const tools = readProtectedTools(wire, wire.stream);
   if (!tools || !tools.names.size || requested === "none" || choice.message.function_call != null || choice.message.refusal != null ||
       (choice.message.content != null && typeof choice.message.content !== "string") ||
-      !Array.isArray(calls) || !calls.length || (calls.length > 1 && wire.parallel_tool_calls !== true)) return false;
+      !Array.isArray(calls) || !calls.length || (calls.length > 1 && wire.parallel_tool_calls !== true )) return false;
   const history = readProtectedToolHistory(wire.messages, tools);
   if (!history) return false;
   for (const [position, call] of calls.entries()) {

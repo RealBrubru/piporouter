@@ -285,6 +285,56 @@ client shows the resource and model, and why the earlier ones were skipped.
 - Automatic conversations are text only, in their own file. `./chat`, `./chat --openai`
   and `./chat --openai-credits` work as before.
 
+### Use it from your main Hermes
+
+Your existing Hermes can use the same gateway, key and ledgers. It gets one more provider,
+`piporouter`. Its default model, other providers, profiles and sessions stay as they are.
+
+```sh
+./manage stop
+./manage agent on                # shows the terms
+./manage agent on --approve
+./manage automatic openrouter,openai --approve   # optional; the earlier approval ended
+./manage start
+./manage hermes on               # ~/.hermes only; a profile needs its own path
+```
+
+Then start a new Hermes session and choose a PipoRouter model with `/model`:
+`piporouter/auto`, or one resource by name. `./manage hermes off` removes the provider.
+`./manage stop`, `./manage agent off` and `./manage start` return each resource to the size
+limits it had before the first activation, also after repeated activations.
+
+The configuration block has a command that reads `runtime/client.key`, not the key.
+Hermes connects to `/agent/v1`, which differs from the text endpoint:
+
+| Capability | What happens |
+| --- | --- |
+| Tools | Available on the three resources. The agent runs them; the gateway checks only the format |
+| Reasoning | OpenRouter follows the effort chosen in Hermes. On OpenAI it is off when the request has tools, because OpenAI documents Chat Completions tools for this model family only that way, and `low` otherwise |
+| Streaming | Accepted, but the answer arrives all at once, after its usage was recorded |
+| Size | Up to 256 KB for each request and 4096 output tokens. Hermes is told a context of 64,000 tokens, so it shortens the conversation before that |
+| Images | Refused before sending. Use another provider for them |
+| Stop in Hermes | An answer already requested is finished and measured, then discarded |
+| Simultaneous requests | Titles, summaries and subagents wait for their turn in each resource |
+
+Fields that the gateway replaces are listed in the `x-piporouter-adjusted` response
+header. An unknown field is refused, never ignored. A refusal says whether something may
+have been sent. After a possible dispatch, Hermes always receives the same HTTP 400,
+`submission_not_repeated`, which it does not repeat. The message names the status that the
+provider answered, if any. A 413 or 429 means that nothing was sent.
+Hermes adds its own line, "Your request was not processed. Send it again". Check
+`./manage status` first. If you configure a fallback provider in Hermes, it receives the
+turn after such an error, outside PipoRouter.
+
+- Each step of a task is one submission. The OpenRouter daily submission limit and the
+  local OpenAI token cap were sized for short conversations. Review them in Budgets.
+- An uncertain result, such as a timeout or a provider error, still pauses that OpenAI
+  resource until it is resolved. The others continue.
+- An automatic conversation stays with its resource, also after a restart. Only a hash of
+  the conversation id is stored, in `runtime/agent-conversations.json`.
+- If you choose a resource by name in the middle of a conversation, Hermes sends it the
+  history written so far, as with any provider.
+
 ### What is available now
 
 `./manage status` starts with `resources`: each one with `available` and the `reason`

@@ -24,7 +24,7 @@ try {
   const change = { type: "automatic", order: choice === "off" ? [] : choice.split(",") };
   const { basis, proposed: { order, models } } = await describeChange(state, change);
   if (order.length) {
-    console.log("In ./chat --auto, each new conversation goes to the first of these resources that can take it:");
+    console.log("In ./chat --auto and with piporouter/auto in Hermes, each new conversation goes to the first of these resources that can take it:");
     order.forEach((name, index) => console.log(`${index + 1}. ${models[name]}: ${TERMS[name]}`));
     console.log("The conversation then stays with that resource. A message is never resent to another one.");
   }

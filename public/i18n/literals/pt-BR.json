@@ -1990,7 +1990,7 @@
   "Estimates over declared limits. They are not a balance from OpenAI, which can still charge.": "Estimativas sobre limites declarados. Não são um saldo da OpenAI, que ainda pode cobrar.",
   "Follow the setup steps below.": "Siga os passos de configuração abaixo.",
   "From 1 to 100000.": "De 1 a 100000.",
-  "From 1 to 1024.": "De 1 a 1024.",
+  "From 1 to 1024, or 4096 with agent access.": "De 1 a 1024, ou 4096 com acesso de agente.",
   "Have ready:": "Tenha em mãos:",
   "How to set it up": "Como configurar",
   "I reviewed and accept these terms.": "Revisei e aceito estes termos.",

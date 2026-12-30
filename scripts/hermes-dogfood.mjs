@@ -1,7 +1,8 @@
 import { automaticResourceRevision } from "./hermes-dogfood-automatic-policy.mjs";
+import { AGENT_ACCESS_VERSION } from "./hermes-dogfood-agent.mjs";
 import { startDogfoodEgress } from "./hermes-dogfood-relay.mjs";
 import { creditFiles, OPENROUTER_ROUTE, openAiFiles, readSettings } from "./hermes-dogfood-status.mjs";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
 
@@ -17,12 +18,33 @@ const root = process.env.DOGFOOD_DATA ?? "/state/protected";
 const state = process.env.DOGFOOD_STATE ?? "/state";
 const openAiStore = openAiFiles(state), creditStore = creditFiles(state);
 const file = join(root, "db/data.sqlite");
+// The same deadline as the OpenAI lanes, below the 105 s container stop.
+const SUBMISSION_TIMEOUT_MS = 90_000;
 const expectedKeyId = "budget-pilot-local";
 const reply = (status, code) => Response.json({ error: { code } }, { status });
 /** A lane that only answers with its own refusal. */
 const closedLane = (code, lane) => ({ ...lane, handle: () => reply(503, code), inspect: () => reply(503, code) });
 
 const refusal = code => { throw new Error(code); };
+
+/** Which resource owns each automatic conversation of an agent. Only hashes of conversation ids are kept. */
+function agentConversations() {
+  const file = join(state, "agent-conversations.json"), LIMIT = 1000;
+  let owners = new Map();
+  try { owners = new Map(JSON.parse(readFileSync(file, "utf8"))); } catch { /* Without it, earlier conversations are refused, never moved. */ }
+  return {
+    get: id => owners.get(id),
+    set(id, owner) {
+      const next = new Map(owners);
+      next.delete(id);
+      next.set(id, owner);
+      const saved = [...next].slice(-LIMIT);
+      writeFileSync(file + ".new", JSON.stringify(saved), { mode: 0o600 });
+      renameSync(file + ".new", file);
+      owners = new Map(saved);
+    },
+  };
+}
 
 /** The OpenRouter lane, with its evidence refresh. It opens again after a transient failure or an approved change. */
 async function createOpenRouterLane() {
@@ -67,7 +89,9 @@ async function createOpenRouterLane() {
             JSON.parse(configuredCount ?? "null") !== settings.dailySubmissionLimit) refusal("settings_do_not_match_provisioning");
         // This inventory has no conventional handler or credential store.
         gateway = await createProtectedGateway({ db, conventionalDb:{all:()=>[]}, mode:"budget_manager", expectedKeyId, budgetProofKey:proofKey,
-          budgetUnsettledScope:binding.scopeId });
+          budgetUnsettledScope:binding.scopeId,
+          // An agent request takes longer, and the agent itself answers wrong or simultaneous tool calls.
+          ...(settings.agent ? { timeoutMs: SUBMISSION_TIMEOUT_MS, agent: true } : {}) });
         const client = createOpenRouterResourceClient();
         const lifecycle = createOpenRouterLifecycle(db, { proofKey, client });
         const currentLifecycle = lifecycle.status(id);
@@ -155,9 +179,14 @@ async function main() {
     readAutomatic: () => { try { return readSettings(state).automatic ?? null; } catch { return null; } },
     readRevision: name => automaticResourceRevision(state, name, readSettings(state)),
   });
+  const { AGENT_PATH, createAgentIngress } = await import("../src/lib/routing/agentIngress.js");
+  const output = { openrouter: settings, openai, "openai-credits": openaiCredits };
+  const agent = createAgentIngress(operational, Object.fromEntries(Object.entries(lanes).map(([name, lane]) =>
+    [name, { model: lane.model, maxCompletionTokens: output[name].maxCompletionTokens }])),
+  { conversations: agentConversations(), isApproved: () => { try { return readSettings(state).agent?.version === AGENT_ACCESS_VERSION; } catch { return false; } } });
   const listener = createGuardPilotListener({
-    handle: request => stopping ? reply(503,"dogfood_stopped") : operational.handle(request),
-  }, { paths:["/v1/chat/completions", SELECTION_PATH], maxBodyBytes:Math.max(...Object.values(lanes).map(lane => lane.maxBodyBytes)) });
+    handle: request => stopping ? reply(503,"dogfood_stopped") : new URL(request.url).pathname === AGENT_PATH ? agent.handle(request) : operational.handle(request),
+  }, { paths:["/v1/chat/completions", SELECTION_PATH, AGENT_PATH], maxBodyBytes:Math.max(...Object.values(lanes).map(lane => lane.maxBodyBytes)) });
   if (process.env.DOGFOOD_RELAY === "1") {
     const socket = join(state, "ingress.sock");
     rmSync(socket, { force: true });

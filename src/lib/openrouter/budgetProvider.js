@@ -4,6 +4,7 @@ import { decimalBudgetRate } from "../budget/budget.js";
 import { createBudgetExecutionBindings } from "../budget/budgetSimulationBindings.js";
 import { createBudgetReservationRepository } from "../db/repos/budgetReservationRepo.js";
 import { readApiKeyByKey } from "../db/repos/apiKeysRepo.js";
+import { AGENT_BODY_BYTES } from "../quota/openAiGuardEstimate.js";
 import { isDirectOpenAiConnection, hasProtectedOpenAiAuth, validTextRequest } from "../quota/openAiProtectedRequest.js";
 import { OPENROUTER_CHAT, decimalShift, exactOpenRouterModel, nanoUsd, openRouterTokenRates, parseOpenRouterJson } from "../modelCatalog/openRouterCatalog.js";
 import { PROTECTED_TOOL_FIELDS, readProtectedTools, readProtectedToolHistory, supportsProtectedTools, validProtectedToolCompletion, validOpenRouterReasoningDetails } from "./protectedTools.js";
@@ -27,7 +28,7 @@ const hasTerminalUsage = (json, allowTools) => Array.isArray(json.choices) && js
     (allowTools && json.choices[0]?.finish_reason === "tool_calls")) && hasCompleteUsage(json.usage);
 const REASONING_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
-function parseOpenRouterTextRequest(input, canonical) {
+function parseOpenRouterTextRequest(input, canonical, agent) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const { max_tokens: legacy, reasoning_effort: effort, messages, stream, stream_options: streamOptions, ...body } = input;
   if (Object.hasOwn(input, "max_tokens") &&
@@ -39,7 +40,7 @@ function parseOpenRouterTextRequest(input, canonical) {
       Object.keys(streamOptions).length !== 1)) return null;
   if (!Array.isArray(messages)) return null;
   const tools = readProtectedTools(body, stream);
-  const history = tools && readProtectedToolHistory(messages, tools);
+  const history = tools && readProtectedToolHistory(messages, tools, { agent });
   if (!history) return null;
   for (const field of PROTECTED_TOOL_FIELDS) delete body[field];
   const textMessages = [], wireMessages = [];
@@ -124,7 +125,7 @@ export function createOpenRouterEvidenceStore(db, { proofKey, administrative = f
   };
 }
 
-export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date.now, toolDiagnostics, scopedConnectionId,
+export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date.now, toolDiagnostics, scopedConnectionId, agent = false,
   evidenceStore = createOpenRouterEvidenceStore(db, { proofKey }), readEvidence = evidenceStore.read }) {
   if (!exactOpenRouterModel(model)) throw new Error("OpenRouter budget requires an exact model variant");
   const canonical = "openrouter/" + model;
@@ -166,7 +167,7 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
 
   function prepareWire(body, connectionId, binding, at) {
     if (binding.reason) return { reason: "openrouter_route_not_approved" };
-    const input = parseOpenRouterTextRequest(body, canonical);
+    const input = parseOpenRouterTextRequest(body, canonical, agent);
     if (!input) return { reason: "unsupported_direct_request" };
     const observation = observe(connectionId, binding, at);
     if (observation.reason) return observation;
@@ -174,7 +175,7 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
       return { reason: "openrouter_output_limit_exceeded" };
     }
     if (((input.effort !== undefined || input.hasReasoningHistory) && !observation.endpoint.parameters.includes("reasoning")) ||
-        !supportsProtectedTools(observation, input.tools, input.history)) return { reason: "openrouter_parameters_unsupported" };
+        !supportsProtectedTools(observation, input.tools, input.history, { agent })) return { reason: "openrouter_parameters_unsupported" };
     const { rates } = observation;
     return { wire: { model, messages: input.messages, max_tokens: input.output, stream: input.stream, ...input.tools.fields,
       ...(input.effort !== undefined && { reasoning: { effort: input.effort } }),
@@ -194,8 +195,8 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
     if (inputBytes > binding.profile.maxBodyBytes) return { reason: "openrouter_context_unavailable" };
     const wire = JSON.parse(body);
     const tools = readProtectedTools(wire, wire.stream);
-    const history = tools && readProtectedToolHistory(wire.messages, tools);
-    if (!history || !supportsProtectedTools(observation, tools, history) ||
+    const history = tools && readProtectedToolHistory(wire.messages, tools, { agent });
+    if (!history || !supportsProtectedTools(observation, tools, history, { agent }) ||
         ((wire.reasoning !== undefined || wire.messages.some(message => Object.hasOwn(message, "reasoning_details") ||
           Object.hasOwn(message, "reasoning") || Object.hasOwn(message,"reasoning_content"))) &&
           !observation.endpoint.parameters.includes("reasoning"))) {
@@ -248,19 +249,19 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
   async function read(request, routing, expectedKeyId) {
     if (!hasProtectedOpenAiAuth(request)) return unavailable("direct_local_key_required");
     if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "") ||
-        Number(request.headers.get("content-length")) > 65536) return unavailable("unsupported_direct_request");
+        Number(request.headers.get("content-length")) > AGENT_BODY_BYTES) return unavailable("unsupported_direct_request");
     const parts = [];
     let bytes = 0;
     if (!request.body) return unavailable("unsupported_direct_request");
     for await (const part of request.body) {
       bytes += part.byteLength;
-      if (bytes > 65536) return unavailable("unsupported_direct_request");
+      if (bytes > AGENT_BODY_BYTES) return unavailable("unsupported_direct_request");
       parts.push(part);
     }
     let input;
     try { input = JSON.parse(Buffer.concat(parts)); }
     catch { return unavailable("unsupported_direct_request"); }
-    if (!parseOpenRouterTextRequest(input, canonical)) return unavailable("unsupported_direct_request");
+    if (!parseOpenRouterTextRequest(input, canonical, agent)) return unavailable("unsupported_direct_request");
     const key = request.headers.get("authorization").split(/[ \t]+/)[1];
     const comparisonKey = randomUUID(), at = now();
     const connectionIds = authorizedKey(key, expectedKeyId);
@@ -332,6 +333,6 @@ export function createOpenRouterBudgetProvider({ db, model, proofKey, now = Date
   }
 
   return { id: "openrouter", url: OPENROUTER_CHAT, prepare, estimate, receipt, jsonReceipt, parse: parseOpenRouterJson,
-    validateRequest: input => Boolean(parseOpenRouterTextRequest(input, canonical)),
-    validateCompletion: validProtectedToolCompletion, toolDiagnostics, read };
+    validateRequest: input => Boolean(parseOpenRouterTextRequest(input, canonical, agent)),
+    validateCompletion: (json, wire) => validProtectedToolCompletion(json, wire, { agent }), toolDiagnostics, read };
 }

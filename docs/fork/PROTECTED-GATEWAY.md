@@ -93,6 +93,31 @@ admission. A refusal or failure after that is returned as is.
 - Lanes are not compared by price or quality: they have different models, currencies and
   evidence. The order is the policy.
 
+### Agent endpoint
+
+`agentIngress.js` serves `POST /agent/v1/chat/completions` for a full agent, over the same
+lanes. It has no store and grants nothing: it rewrites the request into a lane's own
+contract, and that lane validates, reserves and settles it.
+
+- It answers only while `settings.agent` holds the owner's approval.
+  `scripts/hermes-dogfood-agent.mjs` writes it together with the larger accepted profiles:
+  `tools`, 262,144 body bytes and 4096 output tokens. Other profiles keep their bounds.
+- Requests are sent without streaming. A client that asks for a stream receives the
+  settled answer as one event stream.
+- The client's disconnection is not passed on after the request started, so it cannot turn a
+  measurable answer into an unresolved submission.
+- Each lane has a queue. The first automatic request of a conversation waits for all lanes,
+  so a busy one is not skipped.
+- Automatic selection needs `x-piporouter-conversation`. The owner of each conversation is
+  saved before the dispatch. An unknown conversation with history is refused.
+- `dispatchScope.js` records when the request passes the dispatch barrier. Only that record
+  separates the two kinds of refusal, never the status or body of a response. Before the
+  barrier, a refusal keeps its code, and 401, 413 and 429 keep their status. After it, every
+  failure is HTTP 400 `submission_not_repeated` with `x-should-retry: false` and none of the
+  provider's text, because an agent also repeats a 400 that names a limit or the context.
+- `settings.agentOriginals` keeps the size limits that each resource had before the first
+  activation. Turning the access off restores them.
+
 ### Control socket
 
 The Hermes gateway also listens on `runtime/control/admin.sock` (directory 0700, socket

@@ -29,7 +29,7 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
     requireValue(sharedAllowance === undefined || (sharedAllowance === true && source === "local_only"));
     requireValue(unresolvedBlocksDispatch === undefined || unresolvedBlocksDispatch === true);
     if (estimator !== undefined) {
-      fields(estimator, ["model", "inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens", "conversation", "reasoningEffort"]);
+      fields(estimator, ["model", "inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens", "conversation", "reasoningEffort", "tools"]);
       requireValue(isOpenAiGuardProfile(estimator));
     }
     if (input.nominalLimit !== undefined || input.safetyMargin !== undefined) {
@@ -39,7 +39,7 @@ export function createQuotaGuardPolicyStore(db, { write, now, getPolicy, readGua
     const settings = JSON.stringify({ source, localCap, zeroAdditionalChargesRequired, unresolvedBlocksDispatch, sharedAllowance, ...(estimator ? {
       estimator: { model: estimator.model, inputPaddingPercent: estimator.inputPaddingPercent,
         maxBodyBytes: estimator.maxBodyBytes, maxCompletionTokens: estimator.maxCompletionTokens,
-        conversation: estimator.conversation, reasoningEffort: estimator.reasoningEffort },
+        conversation: estimator.conversation, reasoningEffort: estimator.reasoningEffort, tools: estimator.tools },
     } : {}),
       ...Object.fromEntries(TOLERANCE.map(key => [key, timestamp(input[key])])) });
     return write(() => {

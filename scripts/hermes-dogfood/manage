@@ -137,6 +137,20 @@ case ${1:-status} in
     test -f runtime/openai/db/data.sqlite || { echo "Run ./manage provision-openai first." >&2; exit 1; }
     docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/openai-usage-policy.mjs /state/openai "${@:2}"
     ;;
+  agent)
+    # Tools, long requests and /agent/v1 for a full Hermes. Without --approve, "on" only shows the terms.
+    [[ ${2:-} == on || ${2:-} == off ]] && [[ $# == 2 || ( $# == 3 && $3 == --approve ) ]] || exit 2
+    if [[ $# == 3 || $2 == off ]]; then
+      exec 9>"$root/owner.lock"; flock -n 9 || { echo "Stop the dedicated service first." >&2; exit 1; }
+      assert_stopped
+    fi
+    exec 8>"$root/runtime/settings.lock"; flock -n 8
+    docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/hermes-dogfood-agent.mjs "${@:2}"
+    ;;
+  hermes)
+    # Adds or removes one provider of an existing Hermes. Default: ~/.hermes, which leaves its other profiles alone.
+    exec python3 -B connect.py "${@:2}"
+    ;;
   automatic)
     # Which resources ./chat --auto may choose, in order. Works while the gateway runs.
     exec 8>"$root/runtime/settings.lock"; flock -n 8
@@ -171,7 +185,7 @@ PY_USD
   capacity)
     test "$#" = 4 && test "$4" = --approve
     [[ $2 =~ ^[1-9][0-9]{0,3}$ && $3 =~ ^[1-9][0-9]{0,5}$ ]] || exit 2
-    (( $2 <= 1024 && $3 <= 100000 )) || exit 2
+    (( $2 <= 4096 && $3 <= 100000 )) || exit 2
     exec 9>"$root/owner.lock"; flock -n 9
     assert_stopped
     exec 8>"$root/runtime/settings.lock"; flock -n 8
@@ -188,7 +202,7 @@ PY_USD
     ' "$2"
     ;;
   *)
-    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|provision|provision-openai|provision-openai-credits [DAILY_USD MONTHLY_USD YYYY-MM-DD]|renew-openai-credits [YYYY-MM-DD]|recover [openai|openai-credits]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
+    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|provision|provision-openai|provision-openai-credits [DAILY_USD MONTHLY_USD YYYY-MM-DD]|renew-openai-credits [YYYY-MM-DD]|recover [openai|openai-credits]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|agent {on|off} [--approve]|hermes {on|off} [HERMES_HOME]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
     exit 2
     ;;
 esac

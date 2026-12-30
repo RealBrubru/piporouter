@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
+import { AGENT_BODY_BYTES } from "../quota/openAiGuardEstimate.js";
 import { protectedGatewayError } from "./protectedGatewayKey.js";
 
-/** The same bounds as the protected text profile. */
-export const validBodyLimit = value => Number.isSafeInteger(value) && value >= 256 && value <= 65_536;
+/** The same bounds as the protected profiles. */
+export const validBodyLimit = value => Number.isSafeInteger(value) && value >= 256 && value <= AGENT_BODY_BYTES;
 
 /** An invalid limit closes only its own lane and never removes the limit of the shared ingress. */
 export const misconfiguredLane = lane => ({ ...lane, maxBodyBytes: 65_536,

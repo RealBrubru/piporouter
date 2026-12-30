@@ -8,7 +8,7 @@ import { assertQuotaCredentialAvailable } from "../db/repos/quotaCredentialIdent
 import { writeReservation } from "../db/repos/reservationTransaction.js";
 import { isDirectOpenAiConnection } from "../quota/openAiProtectedRequest.js";
 import { BUDGET_EXECUTION_BINDINGS_SCOPE, BUDGET_EXECUTION_RISK_VERSION, BUDGET_LIVE_EPOCHS, BUDGET_LOOPBACK_EPOCHS } from "./budgetExecutionConstants.js";
-import { isOpenAiGuardProfile } from "../quota/openAiGuardEstimate.js";
+import { AGENT_BODY_BYTES, AGENT_OUTPUT_TOKENS, isOpenAiGuardProfile } from "../quota/openAiGuardEstimate.js";
 
 const LABEL = /^[a-z0-9][a-z0-9_.:-]{0,159}$/i;
 export const BUDGET_RISK_VERSION = "estimated-spend-v1";
@@ -106,10 +106,11 @@ function createBindings(db, { proofKey, now = Date.now, provider = "openai" } = 
       "anthropic_route_unapproved");
     } else textId(model, LABEL);
     fields(profile, ["inputPaddingPercent", "maxBodyBytes", "maxCompletionTokens",
-      ...(live && !explicitRoute ? ["conversation", "reasoningEffort", "serviceTier"] : [])]);
+      ...(live && !explicitRoute ? ["conversation", "reasoningEffort", "serviceTier", "tools"] : [])]);
     const estimateProfile = { ...profile, model };
     requireValue(isOpenAiGuardProfile(openrouter ? { ...estimateProfile, model: "text-model" } : estimateProfile,
-      openrouter || (gemini && route.conversation === true) ? { maxOutputTokens: 1024 } : undefined), "invalid_budget_estimator");
+      openrouter ? { maxOutputTokens: AGENT_OUTPUT_TOKENS, maxBodyBytes: AGENT_BODY_BYTES }
+        : gemini && route.conversation === true ? { maxOutputTokens: 1024 } : undefined), "invalid_budget_estimator");
     const apiKey = credential(connectionId);
     const policy = decodePolicy(scopeId);
     const tariff = readTariff(scopeId, model);
