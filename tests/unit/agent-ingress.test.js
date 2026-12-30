@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { adaptAgentRequest, AGENT_PATH, createAgentIngress } from "@/lib/routing/agentIngress.js";
+import { markDispatchPossible } from "@/lib/routing/dispatchScope.js";
 import { createOperationalGateway } from "@/lib/routing/operationalGateway.js";
 import { createProtectedGateway } from "@/lib/routing/protectedGateway.js";
 import { protectedGatewayFile } from "@/lib/routing/protectedGatewayStore.js";
@@ -348,6 +349,26 @@ describe("a full agent on the protected resources", () => {
     const results = await Promise.all(["a", "b"].map(conversation => send(turn("piporouter/auto"), { conversation })));
     expect(results.map(item => item.headers.get("x-piporouter-resource"))).toEqual(["openai", "openai"]);
   });
+});
+
+it.each([
+  { role: "assistant", content: null, tool_calls: "invalid" },
+  "invalid",
+  [{ role: "assistant", content: "invalid" }],
+])("refuses a malformed response envelope without inviting another dispatch", async message => {
+  const lanes = { openai: { model: MODELS.openai, maxCompletionTokens: 4096 } };
+  const operational = { handle: async () => {
+    markDispatchPossible();
+    return Response.json({ model: luna, choices: [{ message, finish_reason: "tool_calls" }],
+      usage: { prompt_tokens: 42, completion_tokens: 2, total_tokens: 44 } });
+  } };
+  const ingress = createAgentIngress(operational, lanes, { conversations: new Map(), isApproved: () => true });
+  const response = await ingress.handle(new Request("http://127.0.0.1" + AGENT_PATH, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(turn(MODELS.openai)),
+  }));
+  expect(response.status).toBe(400);
+  expect(response.headers.get("x-should-retry")).toBe("false");
+  expect((await response.json()).error.code).toBe("submission_not_repeated");
 });
 
 it("adapts only what the contract names", () => {
