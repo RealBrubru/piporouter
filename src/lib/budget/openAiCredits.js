@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { writeReservation } from "../db/repos/reservationTransaction.js";
 
 // API credits of one OpenAI organization, spent through the Budget Manager.
-// The balance, expiry and renewal are never inferred: the owner copies them from
-// the provider for one grant, and each later grant needs a new authorization.
+// The balance, expiry and renewal are never inferred. The owner either copies them from the
+// provider for one grant, or approves a local budget that ends on a chosen date and says
+// nothing about the credit itself. Neither renews by itself.
 const DAY = 86_400_000;
 // A submission lasts at most 90 s. It must settle in the UTC day and grant that admitted it.
 const CLOSING_MARGIN = 120_000;
@@ -20,8 +21,22 @@ const read = (db, scope, key) => JSON.parse(db.get("SELECT value FROM kv WHERE s
 const write = (db, scope, key, value) => db.run(`INSERT INTO kv(scope,key,value) VALUES (?,?,?)
   ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`, [scope, key, JSON.stringify(value)]);
 
-/** One explicit approval for one observed grant. */
+/** A budget of this gateway, for when the grant's reference, dates or balance are not known. */
+export const LOCAL_BUDGET = "local_budget";
+const isLocal = value => value?.source === LOCAL_BUDGET;
+/** Usage counts from here, whatever the date of the latest approval. */
+const countedFrom = value => isLocal(value) ? value.budgetStartsAt : value.grantStartsAt;
+
+/** One explicit approval, for one observed grant or for a local budget. */
 export function validCreditAuthorization(value) {
+  if (isLocal(value)) {
+    // Facts of the grant do not belong here, so a guess can never look like one.
+    return ["grantRef", "grantStartsAt", "kind", "observedBalanceNanoUsd", "declaredRenewal", "declaredExpiresAt"].every(key => value[key] === undefined) &&
+      typeof value.limitNanoUsd === "string" && AMOUNT.test(value.limitNanoUsd) &&
+      time(value.budgetStartsAt) && time(value.acceptedAt) && value.budgetStartsAt <= value.acceptedAt &&
+      time(value.validUntil) && value.validUntil > value.acceptedAt && value.validUntil <= value.acceptedAt + MAX_APPROVAL &&
+      value.riskAccepted === true;
+  }
   return Boolean(value) && typeof value.grantRef === "string" && ID.test(value.grantRef) &&
     time(value.grantStartsAt) && value.grantStartsAt <= value.acceptedAt &&
     ["monthly", "none", "unknown"].includes(value.declaredRenewal) &&
@@ -75,7 +90,15 @@ export function saveCreditAuthorization(db, { connectionId, scopeId, authorizati
       if (!validCreditAuthorization(previous) || authorization.acceptedAt <= previous.acceptedAt) {
         throw new Error("invalid_credit_authorization");
       }
-      if (authorization.grantRef === previous.grantRef) {
+      // An unknown expiry never proves that the previous funding ended.
+      const ended = isLocal(previous) ? previous.validUntil : previous.declaredExpiresAt ?? Infinity;
+      if (isLocal(authorization)) {
+        // Approving again before the end keeps the start, and so everything already used. After it,
+        // the calendar month still counts that usage against the monthly limit.
+        authorization = { ...authorization, budgetStartsAt: authorization.acceptedAt < ended ? countedFrom(previous) : authorization.acceptedAt };
+      } else if (isLocal(previous)) {
+        if (authorization.grantStartsAt > previous.budgetStartsAt && authorization.grantStartsAt < ended) throw new Error("credit_grant_overlap");
+      } else if (authorization.grantRef === previous.grantRef) {
         if (authorization.grantStartsAt !== previous.grantStartsAt || authorization.kind !== previous.kind ||
             authorization.declaredExpiresAt !== previous.declaredExpiresAt) {
           throw new Error("credit_grant_changed");
@@ -108,10 +131,10 @@ function currentTerms(db, scopeId, identity, authorization) {
     [tariff.rates.output, tariff.rates.reasoning].every(rate => rate === rates.output);
 }
 
-/** Exposure for the full grant window, including reservations before the barrier. */
+/** Exposure for the full grant or local budget, including reservations before the barrier. */
 export function creditExposure(db, scopeId, authorization) {
   return db.all(`SELECT state,reserved,measured FROM budgetCommitments
-    WHERE scopeId=? AND createdAt>=? AND state NOT IN ('released','provider_rejected')`, [scopeId, authorization.grantStartsAt])
+    WHERE scopeId=? AND createdAt>=? AND state NOT IN ('released','provider_rejected')`, [scopeId, countedFrom(authorization)])
     .reduce((total, row) => total + BigInt(row.state === "measured" ? row.measured : row.reserved), 0n);
 }
 

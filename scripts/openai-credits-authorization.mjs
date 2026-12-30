@@ -1,4 +1,4 @@
-// Offline approval of a new credit grant for the provisioned OpenAI credits store.
+// Offline approval of a new credit grant or local budget for the provisioned OpenAI credits store.
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 
@@ -21,7 +21,7 @@ try {
     db = await openQuotaPilotWriter(file, { manageSignals: false });
     const { connectionIds, credits } = JSON.parse(db.get("SELECT value FROM kv WHERE scope='budgetExecutionPilot' AND key='listener'").value);
     saveCreditAuthorization(db, { connectionId: connectionIds[0], scopeId: credits.scopeId, authorization });
-    console.log("New credit grant authorized. Earlier submissions and authorizations stay in the ledger.");
+    console.log("Approval stored. Usage already counted stays counted. Earlier submissions and authorizations stay in the ledger.");
   } finally {
     try { db?.close(); } finally { release(); }
   }

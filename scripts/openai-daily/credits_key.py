@@ -12,8 +12,6 @@ import re
 import sqlite3
 import sys
 import tempfile
-import urllib.parse
-import urllib.request
 import warnings
 
 import provision_credits as credits
@@ -22,47 +20,7 @@ NAME = "piporouter-credits"
 common = credits.provisioning()
 
 
-def request(path, bearer, body=None):
-    """Answer and the organization that OpenAI says it belongs to."""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), common.NoRedirect())
-    headers = {"Authorization": "Bearer " + bearer, **({"Content-Type": "application/json"} if body is not None else {})}
-    data = None if body is None else json.dumps(body).encode()
-    with opener.open(urllib.request.Request(common.ORIGIN + path, data=data, headers=headers), timeout=20) as response:
-        return json.load(response), response.headers.get("openai-organization")
-
-
-def every(path, bearer, organization=None, send=request):
-    """All pages of a listing, all from one organization."""
-    items, after = [], None
-    for _ in range(50):
-        query = {"limit": 100, **({"after": after} if after else {})}
-        page, owner = send(path + "?" + urllib.parse.urlencode(query), bearer)
-        organization = organization or owner
-        if not organization or owner != organization or page.get("object") != "list" or not isinstance(page.get("data"), list):
-            raise ValueError("listing")
-        items += page["data"]
-        if not page.get("has_more"):
-            return items, organization
-        if not page.get("last_id") or page["last_id"] == after:
-            raise ValueError("paging")
-        after = page["last_id"]
-    raise ValueError("paging")
-
-
-def inspect(admin_key, personal, send=request):
-    """Organization and active projects of the Admin key. Refuses the personal organization."""
-    projects, organization = every("/organization/projects", admin_key, send=send)
-    if not credits.IDENTIFIER.fullmatch(organization) or organization == personal["organization"]:
-        raise PermissionError("personal")
-    return organization, [item for item in projects if item.get("status") == "active"
-                          and credits.IDENTIFIER.fullmatch(str(item.get("id"))) and item["id"] != personal["project"]]
-
-
-def keys_of(admin_key, organization, project, send=request):
-    return every(f"/organization/projects/{project}/api_keys", admin_key, organization, send)[0]
-
-
-def issue(admin_key, organization, project, folder, send=request, read=None):
+def issue(admin_key, organization, project, folder, send=credits.request, read=None):
     """One creation request. The answer is stored privately before anything else can fail."""
     directory = Path(tempfile.mkdtemp(prefix="piporouter-credits-issuance.", dir=folder))
     target = directory / "service-account.json"
@@ -107,13 +65,13 @@ def main():
     if not admin_key or re.search(r"\s", admin_key):
         sys.exit("An Admin API key is required. Nothing was sent.")
     try:
-        organization, projects = inspect(admin_key, personal)
+        organization, projects = credits.inspect(admin_key, personal)
         if not projects:
             sys.exit("This organization has no other active project. Nothing was created.")
         print("Organization ID: " + organization, file=sys.stderr)
         with open("/dev/tty", "r") as terminal:
             project = choose(terminal, projects)
-            keys = keys_of(admin_key, organization, project)
+            keys = credits.keys_of(admin_key, organization, project)
             service = sum((key.get("owner") or {}).get("type") == "service_account" for key in keys)
             print(f"Project ID: {project}\nKeys in this project: {len(keys)}, {service} of service accounts. "
                   "The Admin key can read them.", file=sys.stderr)
@@ -134,7 +92,7 @@ def main():
     except (OSError, ValueError, AttributeError, TypeError):
         sys.exit("The creation could not be confirmed. A service account may exist. Do not run this again: check the project in the "
                  f"OpenAI dashboard for {NAME} and keep any private issuance file.")
-    print("Created and verified. Use the two IDs and the file above in ./manage provision-openai-credits.", file=sys.stderr)
+    print("Created and verified. ./manage provision-openai-credits finds the file above.", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -85,20 +85,34 @@ case ${1:-status} in
     ;;
   provision-openai-credits)
     # Second OpenAI organization, paid from its API credits. The other stores are not changed.
+    # DAILY_USD MONTHLY_USD YYYY-MM-DD approve a local budget. Without them, the grant shown in Billing is required.
+    [[ $# == 1 || $# == 4 ]] || exit 2
     exec 9>"$root/owner.lock"; flock -n 9 || { echo "Stop the dedicated service first." >&2; exit 1; }
     assert_stopped
     test ! -e runtime/openai-credits || { echo "A credits store already exists. It is never overwritten." >&2; exit 1; }
-    input=$(python3 -B provision_credits.py)
+    input=$(python3 -B provision_credits.py "${@:2}")
+    if [[ $# == 4 ]]; then
+      # The lane opens only when these limits match its store. Until it exists they authorize nothing.
+      exec 8>"$root/runtime/settings.lock"; flock -n 8
+      docker run -i "${containers[@]}" --network none "$image" --no-warnings --input-type=module -e '
+        import { readFileSync } from "node:fs";
+        import { updateSettings } from "/code/scripts/hermes-dogfood-changes.mjs";
+        const { policy } = JSON.parse(readFileSync(0, "utf8"));
+        updateSettings("/state", settings => ({ ...settings, openaiCredits: { ...settings.openaiCredits,
+          dailyNanoUsd: policy.dailyLimit, monthlyNanoUsd: policy.monthlyLimit } }));
+      ' <<< "$input"
+    fi
     initialize_store openai-credits budget-manager-pilot.mjs <<< "$input"
     unset input
     echo "OpenAI credits lane provisioned. Start the service, then run ./manage status."
     ;;
   renew-openai-credits)
-    # Approves a new credit grant. The ledger and earlier approvals are kept.
+    # Approves a new credit grant, or with YYYY-MM-DD a local budget. The ledger and earlier approvals are kept.
+    [[ $# == 1 || $# == 2 ]] || exit 2
     exec 9>"$root/owner.lock"; flock -n 9 || { echo "Stop the dedicated service first." >&2; exit 1; }
     assert_stopped
     test -f runtime/openai-credits/db/data.sqlite || { echo "Run ./manage provision-openai-credits first." >&2; exit 1; }
-    input=$(python3 -B provision_credits.py --renew)
+    input=$(python3 -B provision_credits.py --renew "${@:2}")
     printf '%s' "$input" | docker run -i "${containers[@]}" --network none "$image" \
       --no-warnings /code/scripts/openai-credits-authorization.mjs /state/openai-credits
     ;;
@@ -174,7 +188,7 @@ PY_USD
     ' "$2"
     ;;
   *)
-    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|provision|provision-openai|provision-openai-credits|renew-openai-credits|recover [openai|openai-credits]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
+    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|provision|provision-openai|provision-openai-credits [DAILY_USD MONTHLY_USD YYYY-MM-DD]|renew-openai-credits [YYYY-MM-DD]|recover [openai|openai-credits]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
     exit 2
     ;;
 esac

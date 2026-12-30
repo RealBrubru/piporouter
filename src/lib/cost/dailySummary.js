@@ -141,9 +141,9 @@ export function readLedgerDay(db, { lane, provider, control }, dayStart, at) {
     const grant = listener?.credits && readCreditAuthorization(db, listener.connectionIds[0]);
     if (grant) {
       // Exposure of the whole grant when the summary was read, not of this day alone.
-      allowances.push({ kind: "credit_grant", source: "owner_declaration", declaredBalanceUsd: decimal(nano(grant.observedBalanceNanoUsd)),
+      allowances.push({ kind: "credit_grant", source: grant.source === "local_budget" ? "local_budget" : "owner_declaration", declaredBalanceUsd: grant.observedBalanceNanoUsd === undefined ? null : decimal(nano(grant.observedBalanceNanoUsd)),
         approvedLimitUsd: decimal(nano(grant.limitNanoUsd)), usedOrReservedUsd: decimal(nano(String(creditExposure(db, listener.credits.scopeId, grant)))),
-        declaredExpiry: grant.declaredExpiresAt === null ? null : dateLabel(grant.declaredExpiresAt),
+        declaredExpiry: grant.declaredExpiresAt == null ? null : dateLabel(grant.declaredExpiresAt),
         approvalCurrent: at < grant.validUntil, providerBalanceUsd: null });
     }
   }

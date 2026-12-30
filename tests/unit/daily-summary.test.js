@@ -156,6 +156,16 @@ describe("daily summary", () => {
     expect(summary.comparisons).toMatchObject([{ lane: "openai-credits", status: "organization_not_collected" }]);
   });
 
+  it("shows a local budget without inventing a balance or an expiry", () => {
+    budgetStore("openai-credits", "openai", [{ usage: measured(10, 5), amount: "1500" }], db => {
+      const kv = (scope, key, value) => db.insert("kv", { scope, key, value: JSON.stringify(value) });
+      kv("budgetExecutionPilot", "listener", { connectionIds: ["c"], credits: { scopeId: "s" } });
+      kv("openAiCreditAuthorizations", "c", { source: "local_budget", budgetStartsAt: day, limitNanoUsd: "90000000000", validUntil: at + 1 });
+    });
+    expect(build([]).allowances).toContainEqual(expect.objectContaining({ kind: "credit_grant", source: "local_budget", declaredBalanceUsd: null,
+      approvedLimitUsd: "90", usedOrReservedUsd: "0.0000015", declaredExpiry: null, providerBalanceUsd: null }));
+  });
+
   it("shows stale, failed and omitted evidence, and an open day as preliminary", () => {
     guardStore([]);
     const noon = { start: day / 1000, end: day / 1000 + 43_200 };

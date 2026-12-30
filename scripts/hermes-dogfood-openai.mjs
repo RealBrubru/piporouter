@@ -235,9 +235,10 @@ export async function readOpenAiCreditsStatus({ root, inventoryFile, admissionFi
       unresolvedReservedUsd: total(db.all("SELECT reserved AS amount FROM budgetCommitments WHERE state='dispatch_possible'")),
       submissionsToday: db.get("SELECT COUNT(*) AS count FROM budgetCommitments WHERE day=? AND barrierEventId IS NOT NULL", [day]).count,
       unresolvedAllTime: unresolved,
-      grant: approval && { source: "declared by the owner", kind: approval.kind, declaredBalanceUsd: usd(approval.observedBalanceNanoUsd),
-        declaredRenewal: approval.declaredRenewal,
-        declaredExpiry: approval.declaredExpiresAt === null ? "unknown" : new Date(approval.declaredExpiresAt).toISOString().slice(0, 10),
+      grant: approval && { source: approval.source === "local_budget" ? "local budget approved by the owner" : "declared by the owner", kind: approval.kind ?? "unknown",
+        declaredBalanceUsd: approval.observedBalanceNanoUsd === undefined ? null : usd(approval.observedBalanceNanoUsd),
+        declaredRenewal: approval.declaredRenewal ?? "unknown",
+        declaredExpiry: approval.declaredExpiresAt == null ? "unknown" : new Date(approval.declaredExpiresAt).toISOString().slice(0, 10),
         approvedAt: new Date(approval.acceptedAt).toISOString(), approvedUntil: new Date(approval.validUntil).toISOString(),
         limitUsd: usd(approval.limitNanoUsd), usedOrReservedUsd: usd(creditExposure(db, scopeId, approval)) } };
   } finally {

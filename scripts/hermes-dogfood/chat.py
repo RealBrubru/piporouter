@@ -123,11 +123,11 @@ refusal_guidance = {
     "openai_credits_admission_closed": "The credits lane is closed and nothing was sent. Run ./manage status to see the reason.",
     "credit_authorization_required": "The API credits have no valid approval. Nothing was sent. Run ./manage renew-openai-credits.",
     "credit_authorization_expired": (
-        "The approval for this credit grant ended, so nothing was sent. If OpenAI granted new credits, stop the service "
-        "and run ./manage renew-openai-credits."),
+        "The approval to spend these credits ended, so nothing was sent. It never renews by itself. To approve more use, "
+        "stop the service and run ./manage renew-openai-credits."),
     "credit_identity_unverified": "The project key's verified binding is unavailable or expired. Nothing was sent.",
     "credit_terms_changed": "The approved tariff or budget limits changed. Nothing was sent.",
-    "credit_grant_limit_reached": "The local limit for this credit grant is used up. Nothing was sent.",
+    "credit_grant_limit_reached": "The approved local limit for these credits is used up. Nothing was sent.",
     "daily_limit_reached": "The local USD daily limit is used up. Nothing was sent.",
     "monthly_limit_reached": "The local USD monthly limit is used up. Nothing was sent.",
     "exceeds_daily_capacity": "This turn does not fit the rest of the local USD daily limit. Nothing was sent. Try /new for a shorter history.",
