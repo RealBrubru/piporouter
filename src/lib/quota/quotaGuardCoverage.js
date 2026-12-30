@@ -107,24 +107,27 @@ export function readSharedUsage(db, organizationId, window, at) {
   return validPriorUsage(saved, window, at) ? saved : null;
 }
 
-/** Reject out-of-order, conflicting or incomplete reports without advancing freshness. */
-export function recordSharedUsage(db, organizationId, start, usage, { persist = true } = {}) {
-  const key = sharedUsageKey(organizationId, start);
-  const previous = parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?", [SHARED_USAGE, key])?.value);
-  if (previous) {
-    if (usage.observedAt < previous.observedAt) return false;
-    for (const field of ["externalTokens", "credentialTokens", "previousTokens"]) {
-      if (BigInt(usage[field]) < BigInt(previous[field])) return false;
-    }
-    for (const [id, count] of Object.entries(previous.counts ?? {})) {
-      if (BigInt(usage.counts[id] ?? "0") < BigInt(count)) return false;
-    }
-    if (previous.observedAt === usage.observedAt) return JSON.stringify(previous) === JSON.stringify(usage);
+/** "current", "new", or null for an out-of-order, conflicting or incomplete report. Read-only. */
+export function checkSharedUsage(db, organizationId, start, usage) {
+  const previous = parse(db.get("SELECT value FROM kv WHERE scope=? AND key=?", [SHARED_USAGE, sharedUsageKey(organizationId, start)])?.value);
+  if (!previous) return "new";
+  if (usage.observedAt < previous.observedAt) return null;
+  for (const field of ["externalTokens", "credentialTokens", "previousTokens"]) {
+    if (BigInt(usage[field]) < BigInt(previous[field])) return null;
   }
-  if (!persist) return false; // inspection waits for the owner to publish this observation
-  db.run("INSERT INTO kv(scope,key,value) VALUES (?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value",
-    [SHARED_USAGE, key, JSON.stringify(usage)]);
-  return true;
+  for (const [id, count] of Object.entries(previous.counts ?? {})) {
+    if (BigInt(usage.counts[id] ?? "0") < BigInt(count)) return null;
+  }
+  if (previous.observedAt < usage.observedAt) return "new";
+  return JSON.stringify(previous) === JSON.stringify(usage) ? "current" : null;
+}
+
+/** Only the store's owner publishes. A refused report never advances freshness. */
+export function recordSharedUsage(db, organizationId, start, usage) {
+  const state = checkSharedUsage(db, organizationId, start, usage);
+  if (state === "new") db.run("INSERT INTO kv(scope,key,value) VALUES (?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value",
+    [SHARED_USAGE, sharedUsageKey(organizationId, start), JSON.stringify(usage)]);
+  return state !== null;
 }
 
 export const guardCoverageKey = ({ organizationId, groupId, unit }, start) =>

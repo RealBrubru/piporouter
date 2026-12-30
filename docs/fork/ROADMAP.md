@@ -137,10 +137,11 @@ provisioned. The OpenRouter Hermes instance is the target.
    A closed day and the current day were read, with no new inference. Merged in PR #41.
    [Usage and meaning](HERMES-DOGFOODING.md#daily-resource-summary)
 4. **Credits of the second authorized organization** (issue #35), as an independent
-   financial scope. Implemented, verified in loopback and merged in PR #40. **Current
-   priority.** It waits for the original issuance of a project key of that organization or,
-   without it, for the owner's approval of one dedicated service account in the existing
-   project. Then come provisioning and one authorized real request.
+   financial scope. Implemented, verified in loopback and merged in PR #40. Activation
+   is pending until the operator confirms the credit grant. It also needs the original
+   issuance of a project key of that organization or, without it, the owner's approval of
+   one dedicated service account in the existing project. Then come provisioning and one
+   authorized real request.
    [Procedure](HERMES-DOGFOODING.md#provision)
 5. **Operational Smart Router** (issue #37). Accepted in operation on 2026-12-30: a real
    automatic selection chose OpenRouter, the answer was correct, the submission settled
@@ -153,6 +154,14 @@ provisioned. The OpenRouter Hermes instance is the target.
    the private control socket, on loopback only. Ledgers, limits, policies and approvals
    were kept. Merged in PR #43. Issue #38 is complete. The items below stay open.
    [Runbook](HERMES-DOGFOODING.md#dashboard)
+
+7. **Stable availability of the personal OpenAI route** (issue #45). Implemented; waits for
+   review and for the update of the existing gateway. A new Collector report used to close
+   the route in the status and in automatic selection until the next 30-second maintenance.
+   Observed in operation on 2026-12-30: 19 seconds closed after each of two reports,
+   62 seconds apart, always with a valid report. The status and the selection now count the same checked report as a submission.
+   [Contract](PROTECTED-GATEWAY.md#local-cap-and-shared-allowance)
+8. **PipoRouter in the owner's existing main Hermes.** Next priority, not started.
 
 ### Protected Dashboard backlog
 

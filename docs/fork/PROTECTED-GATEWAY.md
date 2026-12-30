@@ -52,7 +52,10 @@ The gateway stores the latest attributable report of the day in its own store an
 both limits when planning, reserving and at the dispatch barrier. How the window was
 sealed and restarts preserve the usage floor. Missing, incomplete, unattributable,
 conflicting, regressive or expired reports refuse. They cannot extend the freshness
-of an earlier report. The inspection endpoint never publishes an observation.
+of an earlier report. A valid newer report is published by the gateway, the only owner of
+the store, at the first check that sees it: maintenance, inspection, planning or the
+dispatch barrier. Inspection still reserves, dispatches and records no submission. The
+status never writes. It applies the same check and counts the same report as the gateway.
 All models of the organization count, which is conservative when they belong to different
 allowance groups.
 

@@ -299,13 +299,13 @@ export function createQuotaEnforcementRepository(db, { now = Date.now, isSubmiss
   }
 
   /** Read-only room for a status, from the same ledger and usage rules as admission. */
-  function inspectGuardCapacity({ organizationId, groupId, priorUsage = null }, at = now()) {
+  function inspectGuardCapacity({ organizationId, groupId, priorUsage = null, acceptedUsage = null }, at = now()) {
     requireValue(mode === "quota_guard", "invalid_mode");
     const policy = getPolicy(organizationId, groupId);
     if (!policy) return { reason: "unclassified_scope" };
     const ctx = { scope: [organizationId, groupId, "tokens", getDay(at)], policy };
     const ledger = readLedger(ctx);
-    return ledger.reason ? { reason: ledger.reason } : guard.capacity(ctx, ledger, priorUsage, at);
+    return ledger.reason ? { reason: ledger.reason } : guard.capacity(ctx, ledger, priorUsage, at, acceptedUsage);
   }
 
   // A policy may require every earlier submission of the organization to be
