@@ -124,10 +124,10 @@ export function createOperationalGateway(lanes, fallbackLane, { readAutomatic = 
  * closed, never throws, and does not influence the process that hosts it.
  */
 export function createRetryingLane({ open, closedCode, onChange = () => {}, intervalMs = 30_000 }) {
-  let gateway, reason = "starting", timer, working, stopped = false, changing = false;
+  let gateway, reason = "starting", timer, working, stopped = false, changing = false, generation = 0;
   const describe = error => /^[a-z_]{1,80}$/.test(error?.message) ? error.message
     : /unrecovered owner/.test(error?.message) ? "unrecovered_owner_epoch" : "startup_failed";
-  const set = next => { reason = next; onChange({ reason, admission: gateway?.admission() ?? null }); };
+  const set = next => { if (next !== reason) generation++; reason = next; onChange({ reason, admission: gateway?.admission() ?? null }); };
   const settled = async () => { while (working) await working; };
 
   async function work() {
@@ -138,32 +138,43 @@ export function createRetryingLane({ open, closedCode, onChange = () => {}, inte
       set(null);
     } catch (error) { set(describe(error)); }
   }
-  const tick = () => working ??= work().finally(() => { working = undefined; });
+  const tick = () => changing || stopped ? working : (working ??= work().finally(() => { working = undefined; }));
 
   return {
-    async start() { await tick(); timer = setInterval(tick, intervalMs); timer.unref?.(); },
+    async start() { await tick(); if (!stopped) { timer = setInterval(tick, intervalMs); timer.unref?.(); } },
     tick,
     reason: () => reason,
-    handle: (request, isApproved) => gateway && !stopped ? gateway.handle(request, isApproved) : protectedGatewayError(503, closedCode),
-    inspect: request => gateway && !stopped ? gateway.inspect(request) : protectedGatewayError(503, closedCode),
+    snapshot: () => ({ reason, generation }),
+    handle: (request, isApproved) => gateway && !stopped && !changing ? gateway.handle(request, isApproved) : protectedGatewayError(503, closedCode),
+    inspect: request => gateway && !stopped && !changing ? gateway.inspect(request) : protectedGatewayError(503, closedCode),
     /**
      * Runs an approved change while this lane has no owner. New requests are refused, accepted ones
      * finish first, and the lane then opens again by the same checks as a restart.
      */
-    async suspend(change) {
+    async suspend(change, recheck = () => {}) {
       if (stopped || changing) throw new Error("lane_busy");
       changing = true;
+      let detached = false;
       try {
         await settled();
         if (stopped) throw new Error("lane_busy");
+        recheck();
         const current = gateway;
         gateway = undefined;
+        detached = true;
         set("changing");
-        const result = (async () => { await current?.close(); return change(); })();
+        const result = (async () => {
+          await current?.close({ drain: true });
+          if (stopped) throw new Error("lane_busy");
+          return change();
+        })();
         working = result.catch(() => {}).finally(() => { working = undefined; });
-        try { return await result; }
-        finally { await settled(); await tick(); }
-      } finally { changing = false; }
+        return await result;
+      } finally {
+        await settled();
+        changing = false;
+        if (detached) await tick();
+      }
     },
     async close() {
       stopped = true;

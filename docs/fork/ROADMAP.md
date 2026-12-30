@@ -249,6 +249,8 @@ Propostas futuras para o [PipoRouter](PROJECT.md#direção-para-um-projeto-indep
 
 ## Operational backlog
 
+- **Protected Dashboard control recovery.** Make abandoned settings writes diagnosable in the existing status view. Evaluate stronger separation of the Dashboard process from the local control socket before supporting deployment beyond the dedicated loopback setup.
+
 - **Dashboard API Error Handling.** Distinguish authentication failures, relay restrictions, backend errors, and genuinely empty data. Surface an actionable status and retry option for read-only views.
 - **Administrative Relay Route Coverage.** Inventory navigation and each method it calls. Validate local reads, JavaScript chunks, authentication, server-sent events, and expected denials against the supported dashboard versions.
 - **Model Version and Quota Classification.** Preserve requested, sent, and returned model identities. Map versioned responses to quota groups only with reviewed provider-specific evidence. Display organizational unclassified usage separately so group totals remain additive. Align reference pricing with the same verified model identity and keep estimates distinct from reported charges.

@@ -10,7 +10,7 @@ import { openQuotaPilotWriter } from "@/lib/quota/openAiQuotaPilot.js";
 import { claimGuardPilotOwner } from "@/lib/quota/guardPilotFiles.js";
 import { createBudgetReservationRepository } from "@/lib/db/repos/budgetReservationRepo.js";
 import { createControl, startControl } from "../../scripts/hermes-dogfood-control.mjs";
-import { updateSettings } from "../../scripts/hermes-dogfood-changes.mjs";
+import { applyChange, describeChange, updateSettings } from "../../scripts/hermes-dogfood-changes.mjs";
 
 const auth = vi.hoisted(() => ({ session: null }));
 vi.mock("@/lib/auth/dashboardSession.js", () => ({ dashboardAuthCookieName: () => "x", getDashboardAuthSession: async () => auth.session,
@@ -64,7 +64,7 @@ beforeEach(() => {
   state = mkdtempSync(join(tmpdir(), "protected-state-"));
   execFileSync("cp", ["-a", template + "/.", state]);
   suspended = [];
-  const lane = name => ({ reason: () => null, suspend: async change => { suspended.push(name); return change(); } });
+  const lane = name => ({ reason: () => null, suspend: async (change, recheck) => { recheck(); suspended.push(name); return change(); } });
   lanes = { openrouter: lane("openrouter"), openai: lane("openai"), "openai-credits": undefined };
   control = createControl({ state, lanes });
 });
@@ -117,6 +117,74 @@ describe("protected resources for the Dashboard", () => {
     expect(suspended).toEqual([]);
   });
 
+  it("binds reopening to the reviewed lane state, expires it and consumes it once", async () => {
+    let now = 0, generation = 1;
+    lanes.openrouter.snapshot = () => ({ reason: "startup_failed", generation });
+    control = createControl({ state, lanes, now: () => now });
+    const change = { type: "reopen", resource: "openrouter" };
+    const preview = async () => ({ change, accepted: true, confirmation: (await call("preview", { change })).body.confirmation });
+    const stale = await preview();
+    generation++;
+    expect((await call("apply", stale)).body.code).toBe("state_changed");
+    const expired = await preview();
+    now += 5 * 60_000;
+    expect((await call("apply", expired)).body.code).toBe("state_changed");
+    const fresh = await preview();
+    expect(await call("apply", fresh)).toEqual({ status: 200, body: { applied: true } });
+    expect((await call("apply", fresh)).body.code).toBe("state_changed");
+    lanes.openrouter.snapshot = () => ({ reason: "unrecovered_owner_epoch", generation: generation + 1 });
+    expect((await call("preview", { change })).body.code).toBe("reopen_unavailable");
+    expect(suspended).toEqual(["openrouter"]);
+  });
+
+  it("consumes one confirmation during a concurrent apply and checks expiry after draining", async () => {
+    let now = 0, release, began;
+    const entered = new Promise(done => { began = done; });
+    control = createControl({ state, lanes, now: () => now });
+    lanes.openrouter.suspend = async (apply, recheck) => {
+      recheck();
+      const draining = new Promise(done => { release = done; });
+      began();
+      await draining;
+      return apply();
+    };
+    const change = { type: "openrouter_limits", dailySubmissionLimit: 21 };
+    const { body: { confirmation } } = await call("preview", { change });
+    const payload = { change, confirmation, accepted: true };
+    const first = call("apply", payload);
+    await entered;
+    expect((await call("apply", payload)).body.code).toBe("change_in_progress");
+    now += 5 * 60_000;
+    release();
+    expect((await first).body.code).toBe("state_changed");
+    expect((await call("apply", payload)).body.code).toBe("state_changed");
+    expect(saved()).toEqual(settings);
+  });
+
+  it("rechecks after draining and rejects a confirmation overtaken by the CLI", async () => {
+    const change = { type: "openrouter_limits", dailySubmissionLimit: 21 };
+    const { body: { confirmation } } = await call("preview", { change });
+    const cli = { type: "openrouter_limits", dailySubmissionLimit: 19 };
+    lanes.openrouter.suspend = async (apply, recheck) => {
+      recheck();
+      await applyChange(state, cli, (await describeChange(state, cli)).basis);
+      return apply();
+    };
+    expect((await call("apply", { change, confirmation, accepted: true })).body.code).toBe("state_changed");
+    expect(saved().dailySubmissionLimit).toBe(19);
+  });
+
+  it("rolls back policy, binding and settings when the SQLite submission-limit write fails", async () => {
+    const queries = ["SELECT * FROM budgetPolicies", "SELECT * FROM kv WHERE scope='budgetExecutionBindings'", "SELECT * FROM budgetCommitments"];
+    const before = await Promise.all(queries.map(sql => rows("protected", sql)));
+    await writing(join(state, "protected"), db => db.exec(`CREATE TRIGGER fixture_limit_failure BEFORE UPDATE ON kv
+      WHEN OLD.scope='budgetDailySubmissionLimits' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END`));
+    expect((await approve({ type: "openrouter_limits", dailyNanoUsd: "750000", dailySubmissionLimit: 21 })).status).toBe(500);
+    expect(await Promise.all(queries.map(sql => rows("protected", sql)))).toEqual(before);
+    expect(saved()).toEqual(settings);
+    expect(existsSync(join(state, "settings.json.automatic"))).toBe(false);
+  });
+
   it("applies the OpenAI policy with its acceptance, and keeps the earlier one", async () => {
     const [before] = await rows("openai", "SELECT * FROM quotaGuardPolicies");
     expect(await approve({ type: "openai_policy", usage: "separate", localCap: "200000" })).toEqual({ status: 200, body: { applied: true } });
@@ -142,7 +210,9 @@ describe("protected resources for the Dashboard", () => {
     expect(await view("openrouter")).toMatchObject({ limits: { dailyNanoUsd: "2000000", monthlyNanoUsd: "10000000", maxCompletionTokens: 512, dailySubmissionLimit: 30 }, submissions: { limit: 30 } });
     expect(saved()).toMatchObject({ maxCompletionTokens: 512, dailySubmissionLimit: 30 });
     expect(await rows("protected", "SELECT * FROM budgetTariffs")).toEqual(tariffs);
-    expect(await rows("protected", "SELECT revision FROM budgetPolicies ORDER BY sequence")).toEqual([{ revision: "v1" }, { revision: "interrupted" }]);
+    expect(await rows("protected", "SELECT revision FROM budgetPolicies ORDER BY sequence")).toEqual([
+      { revision: "v1" }, { revision: "interrupted" }, { revision: expect.stringMatching(/^limits-/) },
+    ]);
     expect((await call("preview", { change })).body.unchanged).toBe(true);
     await writing(join(state, "protected"), db => db.run("UPDATE providerConnections SET data=json_set(data,'$.apiKey','another-fixture')"));
     expect((await call("preview", { change })).body.code).toBe("route_not_approved");
@@ -167,6 +237,13 @@ describe("protected resources for the Dashboard", () => {
     expect((await call("resources")).body.automatic).toMatchObject({ order: ["openrouter"], configured: ["openrouter", "openai"] });
     await approve({ type: "automatic", order: [] });
     expect(saved().automatic).toBeUndefined();
+  });
+
+  it("never restores an automatic approval by restoring an earlier submission cap", async () => {
+    expect((await approve({ type: "automatic", order: ["openrouter"] })).status).toBe(200);
+    expect((await approve({ type: "openrouter_limits", dailySubmissionLimit: 21 })).status).toBe(200);
+    expect((await approve({ type: "openrouter_limits", dailySubmissionLimit: 20 })).status).toBe(200);
+    expect((await call("resources")).body.automatic).toMatchObject({ state: "approval_required", order: null });
   });
 
   it("does not overwrite settings that another command is writing", () => {
@@ -233,6 +310,25 @@ describe("a lane that applies a change", () => {
     await expect(lane.suspend(() => {})).rejects.toThrow("lane_busy");
   });
 
+  it("refuses new work while waiting for maintenance and leaves other lanes available", async () => {
+    let release;
+    const open = async () => ({ admission: () => null, maintain: async () => {},
+      handle: async () => new Response("ok"), close: async () => {} });
+    const selected = createRetryingLane({ closedCode: "closed", open: async () => ({ ...await open(),
+      maintain: () => new Promise(done => { release = done; }) }) });
+    const other = createRetryingLane({ closedCode: "closed", open });
+    await Promise.all([selected.start(), other.start()]);
+    try {
+      const maintenance = selected.tick();
+      const changing = selected.suspend(() => {});
+      expect((await selected.handle({})).status).toBe(503);
+      expect((await other.handle({})).status).toBe(200);
+      release();
+      await Promise.all([maintenance, changing]);
+      expect((await selected.handle({})).status).toBe(200);
+    } finally { await Promise.all([selected.close(), other.close()]); }
+  });
+
   it("stays closed when the process stops during a change", async () => {
     let release, opened = 0;
     const lane = createRetryingLane({ closedCode: "closed", open: async () => { opened++; return { admission: () => null, maintain: async () => {}, close: async () => {} }; } });
@@ -267,7 +363,7 @@ describe("Dashboard routes", () => {
       vi.stubEnv("PIPOROUTER_PROTECTED_CONTROL_SOCKET", join(state, "control/admin.sock"));
       expect((await (await GET(req())).json()).resources).toHaveLength(3);
       const change = { type: "openai_policy", localCap: "50000" };
-      for (const wrong of [{ origin: "http://127.0.0.1:3000" }, { origin: "null" }, { "sec-fetch-site": "cross-site" }, { "content-type": "text/plain" }]) {
+      for (const wrong of [{ origin: "http://127.0.0.1:3000" }, { origin: "https://127.0.0.1:24148" }, { origin: "null" }, { "sec-fetch-site": "cross-site" }, { "content-type": "text/plain" }]) {
         expect((await POST(req({ operation: "preview", change }, wrong))).status).toBe(403);
         expect((await summary.POST(req({ day: "2026-12-29" }, wrong))).status).toBe(403);
       }

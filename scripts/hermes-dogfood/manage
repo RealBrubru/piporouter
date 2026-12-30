@@ -168,10 +168,10 @@ PY_USD
     test "$#" = 2
     [[ $2 =~ ^[0-3]$ ]] || exit 2
     exec 8>"$root/runtime/settings.lock"; flock -n 8
-    pending=$(mktemp "$root/runtime/.settings.XXXXXXXX")
-    trap 'rm -f -- "$pending"' EXIT
-    jq --argjson limit "$2" '.maxTextContinuations=$limit' runtime/settings.json > "$pending"
-    mv -T -- "$pending" runtime/settings.json
+    docker run "${containers[@]}" --network none "$image" --no-warnings --input-type=module -e '
+      import { updateSettings } from "/code/scripts/hermes-dogfood-changes.mjs";
+      updateSettings("/state", settings => ({ ...settings, maxTextContinuations: Number(process.argv[1]) }));
+    ' "$2"
     ;;
   *)
     echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|provision|provision-openai|provision-openai-credits|renew-openai-credits|recover [openai|openai-credits]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2

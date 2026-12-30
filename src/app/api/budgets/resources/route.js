@@ -25,7 +25,7 @@ export async function POST(request) {
   }
   const ip = getClientIp(request);
   if (checkLock(ip).locked) return protectedReply({ code: "too_many_attempts" }, 429);
-  if (!await verifyDashboardPassword(input.password)) {
+  if (!await verifyDashboardPassword(input.password, { requireConfigured: true })) {
     recordFail(ip);
     return protectedReply({ code: "password_invalid" }, 403);
   }

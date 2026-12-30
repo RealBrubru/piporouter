@@ -229,11 +229,11 @@ export async function createProtectedGateway({ db, conventionalDb, conventionalC
     finally { pending.delete(operation); }
   }
   // `inspect` runs the same gates and planning, and answers 204 when a submission would be planned.
-  return { handle: (request, isApproved) => run(request, "handle", isApproved), inspect: request => run(request, "inspect"), maintain, admission: () => window ? { ...window } : null, close() {
+  return { handle: (request, isApproved) => run(request, "handle", isApproved), inspect: request => run(request, "inspect"), maintain, admission: () => window ? { ...window } : null, close(options) {
     closing = true;
     shutdown ??= (async () => {
       await Promise.allSettled([admitting, ...pending]);
-      await executor.close();
+      await executor.close(options);
     })();
     return shutdown;
   } };

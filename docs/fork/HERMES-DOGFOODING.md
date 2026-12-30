@@ -454,14 +454,24 @@ To go back to read-only, remove both. The Dashboard must run as the same user as
   server terminal, never in the Dashboard.
 
 Each change shows the values before and after and the terms. It needs your confirmation
-and the Dashboard password, and is refused if anything changed since the review. Only the
-affected resource pauses, after finishing an accepted message. The ledger, pending
+and a configured Dashboard password. Confirmations expire after five minutes and are
+consumed on use. A retry of a closed resource also checks that its state has not changed.
+The affected resource stops accepting new requests and drains accepted work, including
+streams, before applying the change. The ledger, pending
 submissions and earlier policies are kept. Changing the limits of a resource ends its
 automatic approval, so approve the order again. The same changes remain available in
 `./manage`.
 
 Recovery after an abrupt exit, provisioning and a pending submission with an unknown
 outcome still need the server. The Dashboard shows the command when there is one.
+
+Dashboard and CLI settings changes share an exclusive pending file. The financial
+changes commit together in SQLite before publishing the settings file. If a crash
+leaves the two inconsistent, the affected lane refuses to start. For
+`settings_busy` after an interrupted update, stop the dedicated service and confirm
+that no `manage` command is running before removing only the abandoned
+`runtime/settings.json.automatic` file. Then review the SQLite and settings values
+and approve the intended change again. Keep the SQLite database and its ledgers.
 
 **Security:** whoever controls the Dashboard process can ask the gateway for these
 operations without the password, because the password is checked by the Dashboard. They

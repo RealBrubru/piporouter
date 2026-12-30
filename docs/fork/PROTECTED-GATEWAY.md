@@ -104,10 +104,17 @@ The Hermes gateway also listens on `runtime/control/admin.sock` (directory 0700,
 
 The changes are the automatic order, the OpenAI cap and usage rule, the OpenRouter
 limits, and opening one lane again. They use the same code and acceptances as `./manage`.
-A confirmation is bound to the running process, the change and the reviewed state, so any
-difference refuses with `state_changed`. The lane refuses new requests, drains accepted
-ones, releases its store, applies the change as its only owner and opens again by its
-normal checks. An interrupted change leaves the lane closed until it is repeated.
+A confirmation is bound to the running process, the change and the reviewed state. It
+expires after five minutes and can be used once. For reopening, the gateway also checks
+that the lane still has the reviewed failure state. The lane refuses new requests and
+drains accepted work before releasing its store. Financial changes commit together in
+SQLite before settings are published. A mismatch blocks the affected lane at startup.
+
+The connected Dashboard enforces local administrative authentication, same-origin JSON
+writes and password re-entry for policy changes. The socket trusts the Dashboard process
+that mounts it. Keep that process on loopback with a dedicated password and mount only the
+control directory read-only. The summary operation reads accounting data and saves a
+report without changing policies or ledgers.
 
 For the summary, the host relay answers one socket with the Collector rows of a given UTC
 day. It accepts only a date. Neither socket carries a command, a path or a credential.

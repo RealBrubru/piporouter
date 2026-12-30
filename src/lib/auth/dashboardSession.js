@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 import { DATA_DIR } from "@/lib/dataDir";
 import { getSettings } from "@/lib/localDb";
 
-import { getInitialPassword } from "./initialPassword.js";
+import { getInitialPassword, usesDefaultPassword } from "./initialPassword.js";
 const SESSION_MAX_AGE_SEC = 24 * 60 * 60;
 
 let secret;
@@ -83,9 +83,10 @@ export function clearDashboardAuthCookie(cookieStore) {
 }
 
 // Verify the current dashboard password (re-auth for sensitive actions).
-export async function verifyDashboardPassword(password) {
+export async function verifyDashboardPassword(password, { requireConfigured = false } = {}) {
   if (typeof password !== "string" || !password) return false;
   const settings = await getSettings();
+  if (requireConfigured && usesDefaultPassword(settings ?? {})) return false;
   const storedHash = settings?.password;
   if (storedHash) return bcrypt.compare(password, storedHash);
   return password === getInitialPassword();

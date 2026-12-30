@@ -48,8 +48,8 @@ async function createOpenRouterLane() {
       const settings = readSettings(state);
       const db = await openQuotaPilotWriter(protectedGatewayFile(root), { manageSignals:false });
       let gateway, scheduler;
-      const close = async () => {
-        try { await scheduler?.stop(); await gateway?.close(); } finally { db.close(); }
+      const close = async options => {
+        try { await scheduler?.stop(); await gateway?.close(options); } finally { db.close(); }
       };
       try {
         const proofKey = readFileSync(join(root,"proof-key"));

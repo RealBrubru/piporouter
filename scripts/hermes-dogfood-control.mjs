@@ -1,7 +1,7 @@
 // The Dashboard's only way into the gateway: a private Unix socket with a closed set of operations.
 // It reads the state, describes a change, applies one the owner confirmed, and updates the daily summary.
 // It never returns or accepts a credential, sends an inference, runs a command or edits a ledger entry.
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect } from "node:net";
@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { applyChange, changedResource, describeChange, provisioned } from "./hermes-dogfood-changes.mjs";
 import { readOperationalStatus, readSettings } from "./hermes-dogfood-status.mjs";
 
+const CONFIRMATION_TTL = 5 * 60_000, MAX_CONFIRMATIONS = 128;
 const DAY = 86_400_000, MAX_BODY = 4096, MAX_ROWS = 16 * 1024 * 1024;
 const refuse = code => { throw new Error(code); };
 const reasonOf = text => {
@@ -62,16 +63,29 @@ function collectorRows(state, day) {
   });
 }
 
-export function createControl({ state, lanes, readRows = collectorRows }) {
-  const secret = randomBytes(32);
-  const confirmationOf = (change, basis) => createHmac("sha256", secret).update(JSON.stringify([change, basis])).digest("hex");
+export function createControl({ state, lanes, readRows = collectorRows, now = Date.now }) {
+  const confirmations = new Map();
+  const reopenState = resource => {
+    const lane = lanes[resource];
+    if (!lane) refuse("restart_required");
+    const snapshot = lane.snapshot();
+    if (snapshot.reason === null || ["starting", "changing", "stopped", "unrecovered_owner_epoch", "unresolved_submission"].includes(snapshot.reason)) {
+      refuse("reopen_unavailable");
+    }
+    return JSON.stringify(snapshot);
+  };
   let changing = false, summarizing = false;
   const operations = {
     resources: () => readResources(state, lanes),
     async preview({ change }) {
       const { unchanged, current, proposed, allowance = null, terms, basis } = await describeChange(state, change);
       const resource = changedResource(change), order = readSettings(state).automatic?.order;
-      return { resource, unchanged, current, proposed, allowance, terms, confirmation: confirmationOf(change, basis),
+      const laneState = change.type === "reopen" ? reopenState(resource) : null;
+      const confirmation = randomBytes(32).toString("hex"), at = now();
+      for (const [token, plan] of confirmations) if (plan.expiresAt <= at) confirmations.delete(token);
+      if (confirmations.size >= MAX_CONFIRMATIONS) confirmations.delete(confirmations.keys().next().value);
+      confirmations.set(confirmation, { change: JSON.stringify(change), basis, laneState, expiresAt: at + CONFIRMATION_TTL });
+      return { resource, unchanged, current, proposed, allowance, terms, confirmation,
         // An approval covers the exact policy of each resource, so a change ends it.
         endsAutomaticApproval: change.type !== "reopen" && resource !== null && Array.isArray(order) && order.includes(resource) };
     },
@@ -80,12 +94,22 @@ export function createControl({ state, lanes, readRows = collectorRows }) {
       if (changing) refuse("change_in_progress");
       changing = true;
       try {
+        const plan = confirmations.get(confirmation);
+        if (!plan || plan.change !== JSON.stringify(change)) refuse("state_changed");
+        confirmations.delete(confirmation);
+        const fresh = () => { if (now() >= plan.expiresAt) refuse("state_changed"); };
         const { basis } = await describeChange(state, change);
-        if (!timingSafeEqual(Buffer.from(confirmationOf(change, basis)), Buffer.from(confirmation))) refuse("state_changed");
-        const resource = changedResource(change), run = () => applyChange(state, change, basis);
+        if (plan.basis !== basis) refuse("state_changed");
+        const resource = changedResource(change);
+        const run = () => applyChange(state, change, basis, fresh);
+        const recheck = () => {
+          fresh();
+          if (change.type === "reopen" && plan.laneState !== reopenState(resource)) refuse("state_changed");
+        };
+        fresh();
         if (resource === null) await run();
         else if (!lanes[resource]) refuse("restart_required");
-        else await lanes[resource].suspend(run);
+        else await lanes[resource].suspend(run, recheck);
         console.log("Dashboard change applied: " + change.type + ".");
         return { applied: true };
       } finally { changing = false; }

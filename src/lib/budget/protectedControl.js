@@ -15,10 +15,13 @@ export async function refuseProtectedAdmin(req) {
 /** Changes come only from the Dashboard's own pages. The session cookie alone does not prove it. */
 export function refuseForeignOrigin(req) {
   const site = req.headers.get("sec-fetch-site"), origin = req.headers.get("origin");
-  let sameHost = false;
-  try { sameHost = new URL(origin).host === req.headers.get("host"); } catch { /* Refused below. */ }
+  let sameOrigin = false;
+  try {
+    const source = new URL(origin), target = new URL(req.url);
+    sameOrigin = source.protocol === target.protocol && source.host === req.headers.get("host") && source.origin === origin;
+  } catch { /* Refused below. */ }
   const json = /^application\/json(?:;|$)/i.test(req.headers.get("content-type") ?? "");
-  return sameHost && json && (site === null || site === "same-origin") ? null : protectedReply({ code: "same_origin_required" }, 403);
+  return sameOrigin && json && (site === null || site === "same-origin") ? null : protectedReply({ code: "same_origin_required" }, 403);
 }
 
 /** Calls one fixed operation of the gateway over its private socket. There is no other destination. */
