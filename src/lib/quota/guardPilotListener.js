@@ -9,7 +9,9 @@ export function createGuardPilotListener(controller, { maxBodyBytes, paths = [PA
   return createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, async (req, res) => {
     const fail = (status, code) => {
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" });
-      res.end(JSON.stringify({ error: { code } }));
+      // An agent shortens its conversation when it reads this message.
+      const message = status === 413 && req.url !== PATH ? { message: "Payload too large: the request is above the approved size. Nothing was sent." } : {};
+      res.end(JSON.stringify({ error: { code, ...message } }));
     };
     if (req.method !== "POST" || !paths.includes(req.url)) return fail(404, "guard_pilot_route_unavailable");
     if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
@@ -38,7 +40,7 @@ export function createGuardPilotListener(controller, { maxBodyBytes, paths = [PA
       }
       const type = response.headers.get("content-type") ?? "";
       // Only the operational gateway names these.
-      const selected = Object.fromEntries(["x-piporouter-resource", "x-piporouter-model"]
+      const selected = Object.fromEntries(["x-piporouter-resource", "x-piporouter-model", "x-piporouter-adjusted", "x-should-retry"]
         .flatMap(name => response.headers.has(name) ? [[name, response.headers.get(name)]] : []));
       if (response.body && /^text\/event-stream(?:\s*;|$)/i.test(type)) {
         const headers = { "content-type": type, "cache-control": "no-store", "x-accel-buffering": "no", ...selected };

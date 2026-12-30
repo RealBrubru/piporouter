@@ -1,3 +1,5 @@
+import { PROTECTED_TOOL_FIELDS, readProtectedToolHistory, readProtectedTools } from "../openrouter/protectedTools.js";
+
 const UNACCEPTED_AUTH_HEADERS = ["x-api-key", "x-goog-api-key", "x-9r-cli-token", "openai-organization", "openai-project"];
 const BODY_FIELDS = ["model", "messages", "max_completion_tokens", "n", "stream"];
 const TEXT_ROLES = ["user", "system"];
@@ -8,22 +10,36 @@ export const REASONING_EFFORTS = ["none", "low"];
 
 /** Request options an administrator enabled in the stored text profile. */
 export function textRequestOptions(profile) {
-  return { allowAssistantHistory: profile?.conversation === true, reasoningEffort: profile?.reasoningEffort, serviceTier: profile?.serviceTier };
+  return { allowAssistantHistory: profile?.conversation === true, reasoningEffort: profile?.reasoningEffort, serviceTier: profile?.serviceTier,
+    allowTools: profile?.tools === true };
 }
 
-export function validTextRequest(body, model, { allowAssistantHistory = false, reasoningEffort, serviceTier } = {}) {
-  return body && typeof body === "object" && Object.keys(body).every(key => BODY_FIELDS.includes(key) ||
-      (key === "reasoning_effort" && reasoningEffort !== undefined && body[key] === reasoningEffort) ||
+/** OpenAI documents Chat Completions tools for this model family only with reasoning disabled. */
+export const expectedReasoningEffort = (body, effort) => effort !== undefined && body.tools !== undefined ? "none" : effort;
+
+/** Tool definitions and a complete history of calls and results. Text stays under the rules below. */
+function validToolMessages(body) {
+  const tools = readProtectedTools(body, false);
+  if (!tools || !readProtectedToolHistory(body.messages, tools, { agent: true })) return false;
+  return body.messages.every(message => message.role === "tool" || (message.tool_calls === undefined
+    ? Object.keys(message).length === 2 && [...TEXT_ROLES, "assistant"].includes(message.role) && typeof message.content === "string"
+    : Object.keys(message).every(key => ["role", "content", "tool_calls"].includes(key)) && (message.content == null || typeof message.content === "string"))) &&
+    ["user", "tool"].includes(body.messages.at(-1).role);
+}
+
+export function validTextRequest(body, model, { allowAssistantHistory = false, reasoningEffort, serviceTier, allowTools = false } = {}) {
+  return body && typeof body === "object" && Object.keys(body).every(key => BODY_FIELDS.includes(key) || (allowTools && PROTECTED_TOOL_FIELDS.includes(key)) ||
+      (key === "reasoning_effort" && reasoningEffort !== undefined && body[key] === expectedReasoningEffort(body, reasoningEffort)) ||
       (key === "service_tier" && serviceTier === "default" && body[key] === serviceTier)) &&
     body.model === model && (body.stream === undefined || body.stream === false) &&
     (body.n === undefined || body.n === 1) &&
     Number.isSafeInteger(body.max_completion_tokens) && body.max_completion_tokens > 0 &&
-    Array.isArray(body.messages) && body.messages.length > 0 &&
+    Array.isArray(body.messages) && body.messages.length > 0 && (allowTools ? validToolMessages(body) :
     body.messages.every(message => message && Object.keys(message).length === 2 &&
       (TEXT_ROLES.includes(message.role) || (allowAssistantHistory && message.role === "assistant")) &&
       typeof message.content === "string") &&
     (!allowAssistantHistory || !body.messages.some(message => message.role === "assistant") ||
-      (body.messages.at(-1).role === "user" && body.messages.find(message => message.role !== "system")?.role === "user"));
+      (body.messages.at(-1).role === "user" && body.messages.find(message => message.role !== "system")?.role === "user")));
 }
 
 export function hasProtectedOpenAiAuth(request) {
@@ -52,6 +68,6 @@ export function prepareOpenAiDirectBody(executor, model, body, credentials, prof
   // Reasoning spends the same output allowance, so its effort is server-owned.
   const effort = profile?.reasoningEffort;
   return executor.transformRequest(model, { ...body, model, stream: false, n: 1,
-    ...(effort === undefined ? {} : { reasoning_effort: effort }),
+    ...(effort === undefined ? {} : { reasoning_effort: expectedReasoningEffort(body, effort) }),
     ...(profile?.serviceTier === "default" ? { service_tier: "default" } : {}) }, false, credentials);
 }

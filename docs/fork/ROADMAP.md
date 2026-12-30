@@ -138,18 +138,17 @@ provisioned. The OpenRouter Hermes instance is the target.
    [Usage and meaning](HERMES-DOGFOODING.md#daily-resource-summary)
 4. **Credits of the second authorized organization** (issue #35), as an independent
    financial scope. Implemented, verified in loopback and merged in PR #40. The
-   dedicated key exists in the existing project and was verified. When the grant's details
-   are not available, the owner can approve a local budget with an end date. The
-   first provisioning, on 2026-12-30, stopped safely: the check compared the organization ID
-   with a response header that carries a short name. The ID is now confirmed by OpenAI
-   through the request header. It waits for review, provisioning and one authorized real
-   request.
+   dedicated key belongs to the existing project. Accepted in operation on 2026-12-30, at
+   commit `e4d8e34`: the lane was provisioned under a local budget with an end date, and
+   its first real request settled with a calculated cost and nothing pending. The three
+   lanes stay available. Issue #35 is complete. The credit balance and the charge reported
+   by the provider remain unknown.
    [Procedure](HERMES-DOGFOODING.md#provision)
 5. **Operational Smart Router** (issue #37). Accepted in operation on 2026-12-30: a real
    automatic selection chose OpenRouter, the answer was correct, the submission settled
    and the provider reported zero charge. The policy with separate limits is in force and
    the personal OpenAI route is available. Merged in PR #42. Not covered: an automatic
-   conversation answered by OpenAI, and the second organization, which is not provisioned.
+   conversation answered by OpenAI.
    [How usage counts](HERMES-DOGFOODING.md#how-usage-by-other-keys-counts)
 6. **Protected resources on the Dashboard** (issue #38). Accepted in operation on
    2026-12-30: the existing gateway and Dashboard run commit `12b2f59` and communicate over
@@ -165,7 +164,11 @@ provisioned. The OpenRouter Hermes instance is the target.
    a valid report. The status and the selection now count the same checked report as a
    submission.
    [Contract](PROTECTED-GATEWAY.md#local-cap-and-shared-allowance)
-8. **PipoRouter in the owner's existing main Hermes.** Next priority, not started.
+8. **PipoRouter in the owner's existing main Hermes** (issue #50). Implemented and tested
+   with the real Hermes v1.1.2 code against simulated providers: tool loops on the three
+   resources and on automatic selection. It waits for review, one gateway update, the
+   owner's approval and a first real task.
+   [Procedure](HERMES-DOGFOODING.md#use-it-from-your-main-hermes)
 
 ### Protected Dashboard backlog
 
@@ -182,12 +185,15 @@ provisioned. The OpenRouter Hermes instance is the target.
   order today, because the lanes have different models, currencies and evidence.
 - Try the next approved resource after a certified refusal before dispatch. Today that
   refusal ends the turn.
-- Tools and reasoning effort in automatic conversations.
 - Attribute the organization's usage by allowance group. Today every model counts.
 - Read the credit balance and the reported charge of the second organization, if OpenAI
   exposes them to an administrative key, and settle a definitive
   `credit_balance_exhausted` refusal without leaving the lane closed.
-- Tools and streaming in the OpenAI lane.
+- **Settle an uncertain result without closing the lane for good.** A timeout or a provider
+  error pauses an OpenAI resource, and no command resolves it today. This is the main limit
+  to daily agent use. It needs an owner decision about the evidence that is accepted.
+- Responses API in the OpenAI lanes, for reasoning together with tools.
+- Token-by-token streaming in the OpenAI lanes, and images.
 - Reconcile late provider usage and preserve the distinction between report freshness
   and provider completeness. An attributable same-day snapshot expires after 30 minutes.
 

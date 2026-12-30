@@ -38,7 +38,7 @@ async function reading(state, resource, read) {
   } finally { db.close(); }
 }
 /** Claims the store as its only owner. A running gateway or an unrecovered exit refuses it. */
-async function owning(state, resource, write) {
+export async function owning(state, resource, write) {
   const { protectedGatewayFile } = await import("../src/lib/routing/protectedGatewayStore.js");
   const { claimGuardPilotOwner } = await import("../src/lib/quota/guardPilotFiles.js");
   const { openQuotaPilotWriter } = await import("../src/lib/quota/openAiQuotaPilot.js");
@@ -155,11 +155,11 @@ const openRouterLimits = {
       const current = { dailyNanoUsd: policy.dailyLimit, monthlyNanoUsd: policy.monthlyLimit,
         maxCompletionTokens: binding.profile.maxCompletionTokens, dailySubmissionLimit: JSON.parse(stored ?? "null") };
       const proposed = Object.fromEntries(LIMITS.map(key => [key, input[key] ?? current[key]]));
+      const settings = readSettings(state);
       const amounts = [proposed.dailyNanoUsd, proposed.monthlyNanoUsd];
       if (!amounts.every(value => typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value)) || BigInt(amounts[0]) > BigInt(amounts[1]) ||
-          !Number.isSafeInteger(proposed.maxCompletionTokens) || proposed.maxCompletionTokens < 1 || proposed.maxCompletionTokens > 1024 ||
+          !Number.isSafeInteger(proposed.maxCompletionTokens) || proposed.maxCompletionTokens < 1 || proposed.maxCompletionTokens > (settings.agent ? 4096 : 1024) ||
           !Number.isSafeInteger(proposed.dailySubmissionLimit) || proposed.dailySubmissionLimit < 1 || proposed.dailySubmissionLimit > 100_000) refuse("invalid_change");
-      const settings = readSettings(state);
       const configured = [settings.maxCompletionTokens, settings.dailySubmissionLimit];
       return { unchanged: !stale && LIMITS.every(key => proposed[key] === current[key]) && configured[0] === current.maxCompletionTokens && configured[1] === current.dailySubmissionLimit,
         current, proposed, terms: ["openrouter_zero_price", "ledger_kept"], basis: digest([policy, binding, stored, configured]),

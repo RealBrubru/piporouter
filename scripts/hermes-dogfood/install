@@ -67,7 +67,7 @@ install -m 600 "$files/templates/settings.json" "$root/runtime/settings.json"
 # The local key is generated here and never printed.
 python3 -c 'import secrets; print("pr-protected-" + secrets.token_hex(32))' > "$root/runtime/client.key"
 install -m 700 "$files/manage" "$here/chat" "$root/"
-install -m 600 "$here/chat.py" "$files/provision.py" "$root/"
+install -m 600 "$here/chat.py" "$here/connect.py" "$files/provision.py" "$root/"
 if [[ $provider == openrouter ]]; then
   "$here/openai-lane" "$root" "$port"
 else

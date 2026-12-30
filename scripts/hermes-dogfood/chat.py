@@ -58,6 +58,8 @@ for option in chosen:
         raise SystemExit("This instance has no settings for that provider.")
     settings = settings[section]
 output_limit = settings["maxCompletionTokens"]
+if type(output_limit) is int:
+    output_limit = min(output_limit, 1024)  # agent access may approve more for a full Hermes
 continuation_limit = settings.get("maxTextContinuations", 0)
 model = settings.get("model", "openrouter/nvidia/nemotron-3.5-lightning:free" if provider == "openrouter" else None)
 # The gateway routes by this prefix, so a wrong one would spend another organization's resources.
