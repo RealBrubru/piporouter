@@ -25,7 +25,7 @@
   <main class="shell" id="main">
     <section class="hero">
       <div>
-        <p class="edition">Developer Preview <span>0.1.0-preview.6 · Docker + Native Linux</span></p>
+        <p class="edition">Developer Preview <span>0.1.0-preview.7 · Docker + Native Linux</span></p>
         <h1>Open Source AI<br>Infrastructure<span>.</span></h1>
         <p class="slogan">Sua IA. Seus recursos. Suas regras.</p>
         <p class="lead">Execute um gateway de IA na sua infraestrutura. Comece pelo acesso direto à OpenAI, acompanhe uso e franquias e explore políticas de orçamento e roteamento localmente.</p>
@@ -57,36 +57,36 @@
       <p class="lead">As duas opções escutam em loopback por padrão.</p>
       <div class="install-panel" id="install-docker">
         <p>Docker e Native Linux usam o mesmo checkpoint. Protected Gateway permanece experimental e desabilitado por padrão. Quota Guard e Budget Manager controlam compromissos locais. A cobrança final pode divergir.</p>
-        <h3>Docker Compose · 0.1.0-preview.6</h3>
+        <h3>Docker Compose · 0.1.0-preview.7</h3>
         <p>Requer Git, Docker Engine, Buildx e Compose v2.</p>
         <pre tabindex="0"><code>curl -fsSL https://piporouter.com/install.sh | sh</code></pre>
         <p>O Quick Install executa o dispatcher recebido do domínio do projeto. O dispatcher baixa o instalador versionado completo e confere o SHA-256 fixado antes de executá-lo. O Verified Install usa o checksum obtido separadamente na documentação revisada e permite inspecionar o instalador antes de executá-lo.</p>
         <details>
           <summary>Verified Install · Instalação verificada</summary>
           <pre tabindex="0"><code>(d=$(mktemp -d) &amp;&amp; cd &quot;$d&quot; &amp;&amp;
-  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.6/install.sh -o install.sh &amp;&amp;
-  printf &#x27;%s  install.sh\n&#x27; &#x27;bbdef01f16a70deefea2acdfcdd011b47319b5277ea3fc0cf9cc32b9ed2ecb71&#x27; | sha256sum -c - &amp;&amp;
+  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.7/install.sh -o install.sh &amp;&amp;
+  printf &#x27;%s  install.sh\n&#x27; &#x27;8404f77524ee623b48d57398d011c8ecf720d5c411ddb54adf2a653d9e37c13b&#x27; | sha256sum -c - &amp;&amp;
   sh install.sh)</code></pre>
         </details>
         <details>
           <summary>Instalação manual</summary>
           <pre tabindex="0"><code>mkdir piporouter-install-review &amp;&amp;
 cd piporouter-install-review &amp;&amp;
-curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.6/install.sh &amp;&amp;
-curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.6/install.sh.sha256 &amp;&amp;
+curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.7/install.sh &amp;&amp;
+curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSLO https://piporouter.com/releases/0.1.0-preview.7/install.sh.sha256 &amp;&amp;
 sha256sum -c install.sh.sha256</code></pre>
           <p>Depois de verificar o checksum, inspecione o script e execute quando estiver pronto.</p>
           <pre tabindex="0"><code>less install.sh
 sh install.sh</code></pre>
         </details>
         <div class="downloads">
-          <a href="/releases/0.1.0-preview.6/install.sh">Instalador versionado</a>
-          <a href="/releases/0.1.0-preview.6/install.sh.sha256">Arquivo SHA-256</a>
+          <a href="/releases/0.1.0-preview.7/install.sh">Instalador versionado</a>
+          <a href="/releases/0.1.0-preview.7/install.sh.sha256">Arquivo SHA-256</a>
           <a href="https://github.com/RealBrubru/piporouter/blob/master/DOCKER.md">Guia de instalação Docker</a>
         </div>
       </div>
       <div class="install-panel" id="install-native">
-        <h3>Native Linux · 0.1.0-preview.6</h3>
+        <h3>Native Linux · 0.1.0-preview.7</h3>
         <p>Native Linux requer systemd, Git e ferramentas de compilação. Homologado no Ubuntu 24.04. Consulte os pré-requisitos e a compatibilidade com Debian 12 no guia.</p>
         <pre tabindex="0"><code>curl -fsSL https://piporouter.com/install.sh | sh -s -- --native</code></pre>
         <p>Se o sudo exigir senha, execute em um terminal.</p>
@@ -97,22 +97,22 @@ sh install.sh</code></pre>
   umask 077
   install_dir=$(mktemp -d)
   cd &quot;$install_dir&quot;
-  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.6/install-native.sh -o install-native.sh
-  printf &#x27;%s\n&#x27; &#x27;aeccbb01a59fe2d4b8a542adb63f818bb3a802e5f5fec025685852f93bea0c19  install-native.sh&#x27; | sha256sum -c -
+  curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.7/install-native.sh -o install-native.sh
+  printf &#x27;%s\n&#x27; &#x27;46e34f78367764b0354156c63e99020e5f5f7669d97aaa995358cd9b56c3d52f  install-native.sh&#x27; | sha256sum -c -
   sudo sh ./install-native.sh
 )</code></pre>
         </details>
         <div class="downloads">
-          <a href="/releases/0.1.0-preview.6/install-native.sh">Instalador versionado</a>
-          <a href="/releases/0.1.0-preview.6/install-native.sh.sha256">Arquivo SHA-256</a>
+          <a href="/releases/0.1.0-preview.7/install-native.sh">Instalador versionado</a>
+          <a href="/releases/0.1.0-preview.7/install-native.sh.sha256">Arquivo SHA-256</a>
           <a href="https://github.com/RealBrubru/piporouter/blob/master/NATIVE-LINUX.md">Guia de instalação Native Linux</a>
         </div>
       </div>
     </section>
     <section class="scope">
       <h2>Limites do Developer Preview</h2>
-      <p>A preview.6 prepara o uso cotidiano com Hermes via OpenRouter. O setup opcional mantém um perfil dedicado, retoma conversas, permite a ferramenta local via JSON e exige um limite diário de submissões. A execução protegida permanece experimental e desativada por padrão. <a href="https://github.com/RealBrubru/piporouter/blob/v0.1.0-preview.6/docs/fork/HERMES-DOGFOODING.md">Guia do Hermes</a>.</p>
-      <p><a href="https://github.com/RealBrubru/piporouter/releases/tag/v0.1.0-preview.6">Notas da versão</a></p>
+      <p>A preview.7 reúne OpenRouter, a franquia diária da OpenAI e os créditos de API da OpenAI em um único gateway opcional, com limites separados, seleção automática na ordem que você aprovar e conexão com o seu Hermes atual. A execução protegida continua experimental e desativada por padrão. Seus limites são estimativas, e um provedor ainda pode cobrar. O controle do gateway pelo Dashboard é opcional e experimental. <a href="https://github.com/RealBrubru/piporouter/blob/v0.1.0-preview.7/docs/fork/HERMES-DOGFOODING.md">Guia do Hermes</a>.</p>
+      <p><a href="https://github.com/RealBrubru/piporouter/releases/tag/v0.1.0-preview.7">Notas da versão</a></p>
     </section>
   </main>
   <footer class="shell footer">
