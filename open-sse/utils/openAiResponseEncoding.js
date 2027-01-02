@@ -1,9 +1,9 @@
+import { DecoratorHandler } from "undici";
 import { OPENAI_DIRECT_MAX_RESPONSE_BYTES } from "../config/runtimeConfig.js";
 
 export class OpenAiResponsePolicyError extends Error {}
 
 export async function fetchIdentityResponse(fetch, url, options, maxBytes = OPENAI_DIRECT_MAX_RESPONSE_BYTES) {
-  const { DecoratorHandler } = await import("undici");
   const headers = new Headers(options.headers);
   headers.set("accept-encoding", "identity");
 

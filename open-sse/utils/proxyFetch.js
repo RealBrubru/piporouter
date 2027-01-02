@@ -1,4 +1,7 @@
 import { Readable } from "stream";
+// Loaded with this module, not at the first request: Node resolves a symlinked node_modules wrongly when the
+// process last looked at a socket file, and the package then arrives with no exports.
+import { Agent, ProxyAgent, fetch as undiciFetch } from "undici";
 import {
   MEMORY_CONFIG,
   FRESH_RETRY_KEEPALIVE_TIMEOUT_MS,
@@ -40,9 +43,7 @@ export function isStaleSocketError(error) {
 // Always fetch through the package's own undici instance so fetch and the
 // Agents below come from the same copy — dispatcher options are only guaranteed
 // to match within one undici version.
-let undiciFetch = null;
 async function rawFetch(url, { requireIdentityResponse, ...options } = {}) {
-  undiciFetch ??= (await import("undici")).fetch;
   return requireIdentityResponse ? fetchIdentityResponse(undiciFetch, url, options) : undiciFetch(url, options);
 }
 
@@ -310,7 +311,6 @@ function evictOldest(cacheMap) {
 async function getOrCreateDirectAgent(key, insecure, keepAliveTimeout, keepAliveMaxTimeout) {
   const cached = directDispatchers.get(key);
   if (cached) return cached;
-  const { Agent } = await import("undici");
   evictOldest(directDispatchers);
   const agent = new Agent({
     connect: buildConnectOptions(insecure),
@@ -363,7 +363,6 @@ async function getDispatcher(proxyUrl, insecure = false, forceFreshSocket = fals
     if (proxyDispatchers.size >= MEMORY_CONFIG.proxyDispatchersMaxSize) {
       proxyDispatchers.delete(proxyDispatchers.keys().next().value);
     }
-    const { ProxyAgent } = await import("undici");
     const dispatcher = new ProxyAgent({
       uri: normalized,
       connect: EYEBALLS_CONNECT,
