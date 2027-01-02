@@ -76,6 +76,13 @@ for tool in docker curl flock python3 ss tar; do command -v "$tool" >/dev/null |
 [[ ! -L $admin && ! -L $admin/data ]] || fail "$admin must not be a symbolic link."
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "The gateway's revision is unknown. Update it first."
 
+was_active=''; if active; then was_active=1; fi
+was_enabled=''; if systemctl --user is-enabled --quiet "$name.service" 2>/dev/null; then was_enabled=1; fi
+# A port in use by anything but this Dashboard is refused before a build of minutes and any change.
+if [[ -n $(ss -H -ltn "sport = :$port") ]] && [[ -z $was_active || $port != "$current_port" ]]; then
+  fail "Port $port is in use. Choose another one: ./manage dashboard on --port PORT"
+fi
+
 # The program comes from a PipoRouter already on this computer when it speaks the gateway's control contract.
 # Nothing of that installation is changed: only its program is used, never its data, login or keys.
 local_image() {
@@ -129,12 +136,6 @@ for file in "${files[@]}"; do cmp -s "$new/$file" "$admin/$file" || same=''; don
 cmp -s "$new/unit" "$unit" || same=''
 if [[ -n $same ]] && active && healthy; then echo "Already up to date."; report; exit; fi
 
-was_active=''; if active; then was_active=1; fi
-was_enabled=''; if systemctl --user is-enabled --quiet "$name.service" 2>/dev/null; then was_enabled=1; fi
-# A port in use by anything but this Dashboard is refused before any change.
-if [[ -n $(ss -H -ltn "sport = :$port") ]] && [[ -z $was_active || $port != "$current_port" ]]; then
-  fail "Port $port is in use. Choose another one: ./manage dashboard on --port PORT"
-fi
 install -d -m 700 "$root/backups" "$units"
 backup=$(mktemp -d "$root/backups/dashboard.XXXXXXXX")
 existed=''; if [[ -d $admin ]]; then existed=1; fi
