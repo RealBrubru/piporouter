@@ -496,7 +496,7 @@ PERSONAL = {"organization": "org-personal", "project": "proj_personal", "credent
 KEYS = {"personal-secret": ("org-personal", "proj_personal"), "synthetic-issued-value": ("org-second", "proj_b"),
         "admin-secret": ("org-second", None), "personal-admin": ("org-personal", None)}
 world, sent = {"meta": META, "models": ["${model}"], "me": ["org-second"], "fail": {},
-         "keys": [{**META, "redacted_value": "synthetic-i...value"}]}, []
+         "keys": [{**META, "last_used_at": None}], "accounts": []}, []
 class Answer(io.BytesIO):
     headers = {"openai-organization": "short-name"}
 class Opener:
@@ -518,12 +518,13 @@ class Opener:
         if path.startswith("/models/"):
             return Answer(json.dumps({"id": path[8:]}).encode()) if path[8:] in world["models"] else refuse(404, "model_not_found")
         if project is not None: refuse(403, None)
-        if body is not None: return Answer(json.dumps(SVC).encode())
+        if body is not None: return Answer(json.dumps(world.get("created", SVC)).encode())
+        if path.endswith("/service_accounts"): return page(world["accounts"])
         if path == "/organization/projects":
             if "after=proj_a" in url.query: return page([{"id": "proj_b", "status": "active"}, {"id": "proj_old", "status": "archived"}])
             return page([{"id": "proj_a", "status": "active"}, {"id": "proj_personal", "status": "active"}], has_more=True, last_id="proj_a")
         if path == "/organization": return Answer(json.dumps({"id": organization}).encode())
-        if path.endswith("/api_keys"): return page(world["keys"] if "/proj_b/" in path else [{"id": "key_other", "redacted_value": "sk-other...zzzz"}])
+        if path.endswith("/api_keys"): return page(world["keys"] if "/proj_b/" in path else [{"id": "key_other"}])
         return Answer(json.dumps(world["meta"]).encode())
 p.urllib.request.build_opener = lambda *_handlers: Opener()
 def why(run):
@@ -683,54 +684,135 @@ print(json.dumps({"status": status, "screen": screen, "document": json.load(open
     const initialize = (script, document, ...options) => execFileSync(process.execPath, ["--no-warnings", resolve("..", "scripts", script), "init", join(home, "store"), ...options],
       { input: JSON.stringify(document), stdio: ["pipe", "ignore", "pipe"] });
     const secrets = /admin-secret|personal-admin|synthetic-issued-value|personal-secret/;
-    const ADMIN = ["Admin key (not shown", "admin-secret"], YES = ["(type YES): ", "YES"], CREATE = ["press Enter to create one", ""];
+    const ADMIN = ["Admin key (not shown", "admin-secret"], YES = ["(type YES): ", "YES"], PROJECT = ["Number of the project", "2"];
+
+    const service = "/organization/projects/proj_b/service_accounts";
+    const issuance = { object: "organization.project.service_account", id: "svc_1", api_key: { object: "organization.project.service_account.api_key", id: "key_1", created_at: 11, value: "synthetic-issued-value" } };
+    const document = name => { const folder = join(home, name); mkdirSync(folder); writeFileSync(join(folder, "service-account.json"), JSON.stringify(issuance), { mode: 0o600 }); return join(folder, "service-account.json"); };
+    const fails = (result, message, more = {}) => expect(result, result.screen).toMatchObject({ status: 1, created: [], unanswered: 0, screen: expect.stringContaining(message), ...more });
 
     it("creates the key in an existing project only after the one approval, and finds it again", () => {
-      const service = "/organization/projects/proj_b/service_accounts", project = ["Number of the project", "2"];
-      const refused = run("openai-credits", [ADMIN, CREATE, project, ["(type YES): ", "no"]]);
-      expect(refused).toMatchObject({ status: 1, created: [], unanswered: 0, screen: expect.stringContaining("Cancelled") });
+      fails(run("openai-credits", [ADMIN, PROJECT, ["(type YES): ", "no"]]), "Cancelled");
       expect(existsSync(saved("openai-credits"))).toBe(false);
 
-      const first = run("openai-credits", [ADMIN, CREATE, project, YES]);
+      const first = run("openai-credits", [ADMIN, PROJECT, YES]);
       expect(first, first.screen).toMatchObject({ status: 0, created: [service], unanswered: 0 });
-      expect(first.screen).toMatch(/also creates one service account, piporouter-credits[\s\S]*USD 5 a day, USD 90 a month[\s\S]*balance, dates and real charge stay unknown[\s\S]*approve this budget/);
+      expect(first.screen).toMatch(/also creates one service account, piporouter-credits-[0-9a-f]{6}[\s\S]*USD 5 a day, USD 90 a month[\s\S]*balance, dates and real charge stay unknown[\s\S]*approve this budget/);
       expect(first.screen).not.toMatch(secrets);
       expect(first.document.credits.identity).toMatchObject({ method: "openai-project-service-account-issuance-v1", organizationId: "org-second", projectId: "proj_b", apiKeyId: "key_1", serviceAccountId: "svc_1" });
       expect(first.document.credits.authorization).toMatchObject({ source: "local_budget", limitNanoUsd: "90000000000", validUntil: Date.parse(first.end) });
       expect(statSync(saved("openai-credits")).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(saved("openai-credits"), "utf8"))).toEqual(issuance);
 
-      // The store was not published, for example because the last step failed.
-      const again = run("openai-credits", [ADMIN, YES]);
+      // The store was not published, for example because the last step failed. The checks may have marked the key as used.
+      const again = run("openai-credits", [ADMIN, YES], { change: 'world["keys"][0]["last_used_at"] = 12' });
       expect(again, again.screen).toMatchObject({ status: 0, created: [], unanswered: 0 });
       initialize("budget-manager-pilot.mjs", again.document);
+
+      fails(run("openai-credits", [ADMIN], { change: 'world["keys"] = []' }), "does not list the key saved in");
+      expect(JSON.parse(readFileSync(saved("openai-credits"), "utf8"))).toEqual(issuance);
     });
 
-    it("reuses a key that only its owner has, when OpenAI ties it to one record", () => {
-      const reused = run("openai-credits", [ADMIN, ["press Enter to create one", "synthetic-issued-value"], YES]);
+    it.each(["openai", "openai-credits"])("finds an issuance document of %s, unless its earlier use is not recorded", resource => {
+      const file = document("piporouter-old-issuance.x1"), admin = resource === "openai" ? ["Admin key (not shown", "personal-admin"] : ADMIN;
+      const reused = run(resource, [admin, YES]);
       expect(reused, reused.screen).toMatchObject({ status: 0, created: [], unanswered: 0 });
       expect(reused.screen).not.toMatch(secrets);
-      expect(reused.document.credits.identity).toMatchObject({ method: "openai-project-key-listing-v1", projectId: "proj_b", apiKeyId: "key_1", serviceAccountId: "svc_1" });
-      initialize("budget-manager-pilot.mjs", reused.document);
-      for (const [change, message] of [
-        ['world["keys"] *= 2', "could not be tied to exactly one key"],
-        ['world["keys"][0]["redacted_value"] = "synthetic-i...other"', "could not be tied to exactly one key"],
-        ['world["keys"][0]["redacted_value"] = "***"', "could not be tied to exactly one key"],
-        ['world["keys"][0]["owner"] = {"type": "user"}', "belongs to a person"],
-        ['world["meta"] = {**META, "status": "inactive"}', "inactive or expired"],
-        ['KEYS["synthetic-issued-value"] = ("org-second", "proj_a")', "mismatched_project"],
-        ['KEYS["synthetic-issued-value"] = ("org-personal", "proj_b")', "mismatched_organization"],
-        ['world["models"] = []', "cannot use the model"]]) {
-        const bad = run("openai-credits", [ADMIN, ["press Enter to create one", "synthetic-issued-value"], YES], { change });
-        expect(bad, message).toMatchObject({ status: 1, created: [], unanswered: 1, screen: expect.stringContaining(message) });
-      }
+      for (const change of ['world["keys"][0]["last_used_at"] = 12', 'del world["keys"][0]["last_used_at"]']) fails(run(resource, [admin], { change }), "was already used, and the record of that use is not declared");
+      chmodSync(file, 0o644); // Not private: never read as a key, and never changed.
+      expect(run(resource, [admin, ["Number of the project", resource === "openai" ? "3" : "2"], ["(type YES): ", "no"]])).toMatchObject({ created: [], unanswered: 0, screen: expect.stringContaining("Cancelled") });
+      expect(statSync(file).mode & 0o777).toBe(0o644);
     });
 
-    it("sets up the personal organization with the same questions", () => {
-      const good = run("openai", [["Admin key (not shown", "personal-admin"], CREATE, ["Number of the project", "3"], YES]);
+    it("never writes a key over an existing file or through a link", () => {
+      const target = saved("openai-credits"), other = join(home, "other.json");
+      for (const [prepare, message] of [
+        [() => writeFileSync(target, JSON.stringify(issuance), { mode: 0o644 }), "is not a private file"],
+        [() => writeFileSync(target, "mine", { mode: 0o600 }), "Nothing was overwritten"],
+        [() => writeFileSync(target, "", { mode: 0o600 }), "Nothing was overwritten"],
+        [() => symlinkSync(other, target), "is not a private file"],
+        [() => { writeFileSync(other, JSON.stringify(issuance), { mode: 0o600 }); symlinkSync(other, target); }, "is not a private file"],
+        [() => mkdirSync(target), "is not a private file"]]) {
+        prepare();
+        const content = existsSync(other) ? readFileSync(other, "utf8") : null;
+        // Refused before any question.
+        fails(run("openai-credits", [ADMIN]), message, { unanswered: 1 });
+        expect(existsSync(other) ? readFileSync(other, "utf8") : null).toBe(content);
+        rmSync(target, { recursive: true }); rmSync(other, { force: true });
+      }
+      // It appears between the first check and the request.
+      const late = run("openai-credits", [ADMIN, PROJECT, YES], { change: `plain = g.approved = p.ask_local_budget
+        def race(*a):
+            os.symlink(${JSON.stringify(other)}, ${JSON.stringify(target)})
+            return plain(*a)
+        p.ask_local_budget = race` });
+      fails(late, "No key was requested");
+      expect(existsSync(other)).toBe(false);
+    });
+
+    it("does not request a second key while the first one may exist", () => {
+      const target = saved("openai-credits"), lost = `world["fail"] = {"${service}": (502, None)}`;
+      for (const change of [lost, `world["fail"] = {"${service}": None}`, `world["fail"] = {"${service}": (408, None)}`, 'world["created"] = {"object": "organization.project.service_account"}']) {
+        rmSync(target, { force: true });
+        const unknown = run("openai-credits", [ADMIN, PROJECT, YES], { change });
+        fails(unknown, "did not confirm the creation", { created: [service] });
+        expect(statSync(target).mode & 0o777).toBe(0o600);
+      }
+      const pending = JSON.parse(readFileSync(target, "utf8")), store = value => writeFileSync(target, JSON.stringify(value));
+      expect(pending).toMatchObject({ object: "piporouter.pending_service_account", organization: "org-second", project: "proj_b", name: expect.stringMatching(/^piporouter-credits-[0-9a-f]{6}$/) });
+      fails(run("openai-credits", [ADMIN]), "may still appear");
+      store({ ...pending, requestedAt: 1 });
+      const listed = `world["accounts"] = [{"id": "svc_9", "name": "${pending.name}"}]`;
+      fails(run("openai-credits", [ADMIN], { change: listed }), "Delete that service account at OpenAI");
+      fails(run("openai-credits", [ADMIN], { change: lost }), "HTTP 502");
+      store({ ...pending, organization: "org-third" });
+      fails(run("openai-credits", [ADMIN]), "organization org-third");
+      // Long enough, and OpenAI does not list it: nothing was created.
+      store({ ...pending, requestedAt: 1 });
+      expect(run("openai-credits", [ADMIN, PROJECT, YES])).toMatchObject({ status: 0, created: [service] });
+      // A refusal that OpenAI certainly gave before creating leaves nothing behind.
+      rmSync(target);
+      const denied = run("openai-credits", [ADMIN, PROJECT, YES], { change: `world["fail"] = {"${service}": (403, None)}` });
+      fails(denied, "HTTP 403", { created: [service] });
+      expect(existsSync(target)).toBe(false);
+    });
+
+    it("sets up the personal organization, counting and respecting the ledgers of earlier installations", () => {
+      const admin = ["Admin key (not shown", "personal-admin"], third = ["Number of the project", "3"];
+      const good = run("openai", [admin, third, YES]);
       expect(good, good.screen).toMatchObject({ status: 0, unanswered: 0 });
       expect(good.screen).toMatch(/up to 1,000,000 tokens a UTC day[\s\S]*OpenAI can still charge/);
-      expect(good.document.connections[0]).toMatchObject({ openAiOrganizationId: "org-personal", projectId: "proj_b", acceptResidualRisk: true });
+      expect(good.document.connections[0]).toMatchObject({ openAiOrganizationId: "org-personal", projectId: "proj_b", acceptResidualRisk: true, scopeCheck: { method: "openai-project-key-metadata-v1" } });
+      expect(good.document.previousUsage.tokens).toBe("0");
       initialize("quota-guard-pilot.mjs", good.document, "--smart-router-multi");
+      rmSync(saved("openai"));
+
+      const earlier = join(home, "earlier.sqlite"), ledger = (key, state) => python(`
+import json, sqlite3, time, os
+path = ${JSON.stringify(earlier)}
+if os.path.exists(path): os.unlink(path)
+d = sqlite3.connect(path)
+d.executescript("""CREATE TABLE providerConnections(id, provider, data); CREATE TABLE inferenceCoverageEpochs(closedAt);
+CREATE TABLE quotaEnforcementDecisions(attemptId, state, measured, windowStart, usageEventId); CREATE TABLE inferenceAttempts(id, connectionId, dispatchAt);
+CREATE TABLE inferenceAttemptEvents(eventId, attemptId, kind, version)""")
+d.execute("INSERT INTO providerConnections VALUES ('c','openai',?)", [json.dumps({"apiKey": "${key}"})])
+d.execute("INSERT INTO inferenceAttempts VALUES ('a','c',1)"); d.execute("INSERT INTO inferenceAttemptEvents VALUES ('e','a','usage',1)")
+d.execute("INSERT INTO quotaEnforcementDecisions VALUES ('a','${state}','714',?,'e')", [int(time.time()) // 86400 * 86400000])
+d.commit(); print("null")`);
+      const settings = JSON.parse(readFileSync(join(instance, "runtime/settings.json"), "utf8"));
+      settings.openai.previousStores = [earlier]; writeFileSync(join(instance, "runtime/settings.json"), JSON.stringify(settings));
+      const file = document("piporouter-daily-issuance.x2"), used = { change: 'world["keys"][0]["last_used_at"] = 12' };
+      ledger("synthetic-issued-value", "measured");
+      const counted = run("openai", [admin, YES], used);
+      expect(counted, counted.screen).toMatchObject({ status: 0, created: [], document: { previousUsage: { tokens: "714" } } });
+      ledger("synthetic-issued-value", "unresolved");
+      fails(run("openai", [admin], used), "without a measured result");
+      // A new key does not hide an earlier result either, and the usage of the day still counts.
+      rmSync(file);
+      ledger("another-key", "unresolved");
+      fails(run("openai", [admin]), "without a measured result");
+      ledger("another-key", "measured");
+      expect(run("openai", [admin, third, YES])).toMatchObject({ status: 0, created: [service], document: { previousUsage: { tokens: "714" } } });
     });
 
     it("stops before creating anything, and says what to do", () => {
@@ -742,12 +824,7 @@ print(json.dumps({"status": status, "screen": screen, "document": json.load(open
       // A restricted Admin key cannot read the organization. What is typed must still be accepted by OpenAI.
       const change = 'world["fail"] = {"/organization": (403, None)}', typed = id => ["Organization ID (org-...)", id];
       expect(before([ADMIN, typed("org-wrong")], { change })).toMatchObject({ status: 1, screen: expect.stringContaining("does not belong to organization org-wrong") });
-      expect(before([ADMIN, typed("org-second"), ["press Enter to create one", "synthetic-issued-value"], YES], { change })).toMatchObject({ status: 0 });
-      // OpenAI may have created the key without answering.
-      const path = "/organization/projects/proj_b/service_accounts";
-      const unknown = before([ADMIN, CREATE, ["Number of the project", "2"], YES], { change: `world["fail"] = {"${path}": (502, None)}` });
-      expect(unknown).toMatchObject({ status: 1, created: [path], screen: expect.stringContaining("could not be confirmed") });
-      expect(existsSync(saved("openai-credits"))).toBe(false);
+      expect(before([ADMIN, typed("org-second"), PROJECT, YES], { change })).toMatchObject({ status: 0 });
     });
   });
 

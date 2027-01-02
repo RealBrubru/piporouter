@@ -3,15 +3,17 @@
 openai                                            the personal organization, under its daily allowance
 openai-credits DAILY_USD MONTHLY_USD YYYY-MM-DD   the API credits of a second organization, under a local budget
 
-OpenAI names the organization, the project and the key. The approval is the last question when the key
-exists. When a key must be created, the same approval covers it, and it is created only after that.
+OpenAI names the organization, the project and the key. A key is accepted only with its original creation
+response: one already on this host, or the answer to a creation that the same single approval covers.
 """
 import getpass
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import sqlite3
+import stat
 import sys
 import time
 import warnings
@@ -20,7 +22,9 @@ import inventory
 import provision_credits as credits
 
 common = credits.provisioning()
-LISTING = "openai-project-key-listing-v1"
+PENDING = "piporouter.pending_service_account"
+# How long a creation without an answer may take to appear in the listing. OpenAI documents no limit.
+SETTLING = 900
 NAMES = {"openai": "piporouter-daily", "openai-credits": "piporouter-credits"}
 Refusal = credits.Refusal
 
@@ -29,14 +33,14 @@ def say(text):
     print(text, file=sys.stderr, flush=True)
 
 
-def secret(question, optional=False):
+def secret(question):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
             value = getpass.getpass(question).strip()
     except getpass.GetPassWarning:
         raise Refusal("Keys can only be typed in an interactive terminal.") from None
-    if (not value and not optional) or re.search(r"\s", value):
+    if not value or re.search(r"\s", value):
         raise Refusal("The key is empty or has spaces.")
     return value
 
@@ -55,43 +59,107 @@ def organization_of(admin_key, ask_id):
     return found
 
 
-def matches(masked, value):
-    """Whether a masked key, such as sk-abc...wxyz, can be this one."""
-    parts = re.fullmatch(r"([A-Za-z0-9_-]{3,})(?:[.*]{2,}|\u2026)([A-Za-z0-9_-]{3,})", str(masked))
-    return bool(parts) and len(value) > len(parts[1]) + len(parts[2]) and value.startswith(parts[1]) and value.endswith(parts[2])
+def own_file(path):
+    """A private JSON file of this user, never through a link. None when nothing is there."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Refusal(f"{path} is not a private file of this setup. Move it away and run the command again.") from None
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077 or info.st_nlink != 1:
+            raise ValueError("not private")
+        value = json.loads(os.read(descriptor, 1_000_000))
+        return value if isinstance(value, dict) and value.get("object") == PENDING else credits.checked_issuance(value)
+    except (OSError, ValueError):
+        raise Refusal(f"{path} is not a private file with a key created by this setup. Nothing was overwritten. Move it away "
+                      "and run the command again.") from None
+    finally:
+        os.close(descriptor)
 
 
-def from_listing(value, listed):
-    """The issuance fields of an existing key, from the only record of the organization that matches it."""
-    found = [(project, key) for project, key in listed if matches(key.get("redacted_value"), value)]
-    if len(found) != 1:
-        raise Refusal("This key could not be tied to exactly one key of this organization's active projects. Run the command "
-                      "again and press Enter at this question to create a dedicated one.")
-    project, key = found[0]
-    owner = key.get("owner") or {}
-    if owner.get("type") != "service_account":
-        raise Refusal("This key belongs to a person, not to a service account, so it can stop working with that person's "
-                      "access. Run the command again and press Enter at this question to create a dedicated one.")
-    return project, {"object": "organization.project.service_account", "id": (owner.get("service_account") or {}).get("id"),
-                     "api_key": {"object": "organization.project.service_account.api_key", "id": key.get("id"),
-                                 "created_at": key.get("created_at"), "value": value}}
+def check_pending(pending, admin_key, organization, target):
+    """An earlier creation request without an answer. Another one is allowed only when that one surely left nothing."""
+    if pending.get("organization") != organization:
+        raise Refusal(f"An earlier setup may have created a key in organization {pending.get('organization')}. Use its Admin key, or move "
+                      f"{target} away after you check that organization.")
+    project, name = pending.get("project"), pending.get("name")
+    accounts = credits.every(f"/organization/projects/{project}/service_accounts", admin_key,
+                             doing="checking the earlier creation of a key", organization=organization)
+    if any(item.get("name") == name for item in accounts):
+        raise Refusal(f"An earlier setup created the service account {name} in project {project}, but its key never arrived here and "
+                      "cannot be read again. Delete that service account at OpenAI, then run the command again.")
+    wait = pending.get("requestedAt", 0) + SETTLING - int(time.time())
+    if wait > 0:
+        raise Refusal(f"OpenAI did not confirm the earlier creation of {name}, and it may still appear. Run the command again in "
+                      f"{wait // 60 + 1} minutes. No other key was requested.")
+    target.unlink()
 
 
-def saved_key(files, listed):
-    """An earlier creation response whose key this organization still lists. The newest one."""
-    known, found = {key.get("id"): project for project, key in listed if key.get("status", "active") == "active"}, []
-    for path in files:
+def holds(path, credential):
+    """The OpenAI keys of an earlier protected store: only this one when the store has it."""
+    database = sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True, timeout=2)
+    try:
+        keys = {json.loads(text).get("apiKey") for (text,) in database.execute("SELECT data FROM providerConnections WHERE provider='openai'")}
+    finally:
+        database.close()
+    return {credential} if credential in keys else keys
+
+
+def earlier_records(settings, credential, start):
+    """Tokens of this UTC day in the declared earlier stores, and whether one of them has this key.
+
+    Every store must be closed, with all submissions measured, also when a new key is created: a new key never
+    replaces the review of an earlier result.
+    """
+    used, known = {}, False
+    try:
+        for path in settings.get("previousStores", []):
+            keys = holds(path, credential)
+            if not keys:
+                raise ValueError("no key")
+            known = known or credential in keys
+            for key in keys:
+                for attempt, tokens in common.earlier_usage({"previousStores": [path]}, key, start).items():
+                    if used.setdefault(attempt, tokens) != tokens:
+                        raise ValueError("conflicting usage")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error):
+        raise Refusal("An earlier protected store in previousStores is unreadable, in use or has a submission without a measured "
+                      "result. Review it there first.") from None
+    return sum(map(int, used.values())), known
+
+
+def saved_key(mine, target, folder, listed, settings, start):
+    """A key whose original creation response is on this host, as (project, issuance), when its earlier use is known."""
+    active = {key.get("id"): (project, key) for project, key in listed if key.get("status", "active") == "active"}
+    if mine:
+        # Written by this setup and never published, so no ledger has used it.
+        if mine["api_key"]["id"] not in active:
+            raise Refusal(f"OpenAI does not list the key saved in {target} as active in this organization. If it was just created, run "
+                          "the command again in a few minutes. If it was revoked or is from another organization, move the file away.")
+        say("Using the key that an earlier setup created.")
+        return active[mine["api_key"]["id"]][0], mine
+    found = []
+    for path in folder.glob("piporouter-*issuance.*/service-account.json"):
         try:
-            issued = credits.read_issuance(path)
+            issued = own_file(path)
         except Refusal:
             continue
-        if issued["api_key"]["id"] in known:
+        if issued and issued["api_key"]["id"] in active:
             found.append((issued["api_key"]["created_at"], path, issued))
-    if not found:
-        return None
-    _created, path, issued = max(found, key=lambda item: item[0])
-    say(f"Using the key already created in {path}.")
-    return known[issued["api_key"]["id"]], issued
+    for _created, path, issued in sorted(found, key=lambda item: item[0], reverse=True):
+        project, key = active[issued["api_key"]["id"]]
+        # Absent is not the same as never used.
+        if key.get("last_used_at", 0) is None or earlier_records(settings, issued["api_key"]["value"], start)[1]:
+            say(f"Using the key created earlier, in {path}.")
+            return project, issued
+    if found:
+        raise Refusal(f"The key in {found[0][1]} was already used, and the record of that use is not declared. Declare the database of "
+                      "that installation in openai.previousStores. If that installation no longer exists, move the file away to "
+                      "create a dedicated key.")
+    return None
 
 
 def choose_project(terminal, projects):
@@ -107,22 +175,51 @@ def choose_project(terminal, projects):
     return projects[int(answer) - 1]
 
 
+def write_private(descriptor, value):
+    """Always the same size, so the space for the key is already reserved when it is requested."""
+    data = json.dumps(value).encode().ljust(16_384)
+    if os.pwrite(descriptor, data, 0) != len(data):
+        raise OSError("incomplete write")
+    os.fsync(descriptor)
+
+
 def create_key(admin_key, organization, project, name, target):
-    """One creation request. Its answer is private and on disk before anything else can fail."""
-    with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as output:
+    """One creation request. Its record is on disk before it is sent, and becomes the answer."""
+    try:
+        descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        raise Refusal(f"{target} could not be created as a new private file. No key was requested.") from None
+    unsure = Refusal(f"OpenAI did not confirm the creation of the service account {name}. It may exist. Run the same command again later: "
+                     "it checks that before it requests another key.")
+    try:
+        try:
+            write_private(descriptor, {"object": PENDING, "organization": organization, "project": project, "name": name,
+                                       "requestedAt": int(time.time())})
+            folder = os.open(target.parent, os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
+        except OSError:
+            target.unlink()
+            raise Refusal(f"{target} could not be written. No key was requested.") from None
         try:
             issued = credits.request(f"/organization/projects/{project}/service_accounts", admin_key, doing="creating the dedicated key",
                                      organization=organization, body={"name": name})
         except credits.ProviderRefusal as refusal:
-            target.unlink()
-            if refusal.status is not None and refusal.status < 500:
+            # Only these answers say that nothing was created.
+            if refusal.status in (400, 401, 403, 404, 422, 429):
+                target.unlink()
                 raise
-            raise Refusal(f"{refusal} The creation could not be confirmed. Run the same command again later: it says whether {name} "
-                          "already exists there.") from None
-        json.dump(issued, output)
-        output.flush()
-        os.fsync(output.fileno())
-    return credits.read_issuance(target)
+            raise unsure from None
+        try:
+            credits.checked_issuance(issued)
+            write_private(descriptor, issued)
+        except (Refusal, OSError):
+            raise unsure from None
+        return issued
+    finally:
+        os.close(descriptor)
 
 
 def verify(issued, organization, project, admin_key, model):
@@ -157,8 +254,9 @@ def main():
     model = settings["model"].removeprefix(resource + "/")
     if not common.MODEL.fullmatch(model):
         sys.exit("Invalid model. Nothing was stored.")
-    personal, creating = None, False
+    personal, creating, issued = None, False, None
     try:
+        mine = own_file(target)
         if paid:
             settings = credits.with_limits(settings, *arguments)
             try:
@@ -184,25 +282,24 @@ def main():
             listed = [(item["id"], key) for item in projects for key in credits.keys_of(admin_key, item["id"], organization)]
             say(f"Organization confirmed by OpenAI: {organization}, with {len(projects)} active project(s).")
 
-            method = credits.ISSUANCE if paid else common.SCOPE_CHECK
-            found = saved_key([target, *Path.home().glob("piporouter-*issuance.*/service-account.json")], listed)
-            if not found:
-                typed = secret("Paste an existing key that only this gateway uses, or press Enter to create one: ", optional=True)
-                if typed:
-                    found, method = from_listing(typed, listed), LISTING
+            if mine and mine["object"] == PENDING:
+                check_pending(mine, admin_key, organization, target)
+                mine = None
+            start = int(time.time()) // 86400 * 86400000
+            # The declared earlier stores belong to the personal organization.
+            records = {} if paid else settings
+            found = saved_key(mine, target, Path.home(), listed, records, start)
+            used = earlier_records(records, found[1]["api_key"]["value"] if found else None, start)[0]
             if found:
                 project, issued = found
                 if inventory.fingerprint(issued["api_key"]["value"]) in observed["fingerprints"]:
-                    raise Refusal("This key is also registered in another PipoRouter. Remove it there, or create a dedicated one.")
+                    raise Refusal("This key is also registered in another PipoRouter. Remove it there, or move its file away to create a dedicated key.")
                 key = verify(issued, organization, project, admin_key, model)
                 say(f"Key confirmed by OpenAI in project {project}.")
             else:
                 chosen = choose_project(terminal, projects)
-                project, name, creating = chosen["id"], NAMES[resource], True
-                if any(((item.get("owner") or {}).get("service_account") or {}).get("name") == name
-                       for owner, item in listed if owner == project):
-                    say(f"\nA service account named {name} already exists there. Its key cannot be read again, so a new one is needed.\n"
-                        "You can remove the earlier one at OpenAI if nothing uses it.")
+                # A name of its own tells this request apart from any other one if its answer is lost.
+                project, name, creating = chosen["id"], f"{NAMES[resource]}-{secrets.token_hex(3)}", True
                 say(f"\nYour approval below also creates one service account, {name}, with its key, in the existing project\n"
                     f"{str(chosen.get('name'))[:80]!r} ({project}). Nothing is created without it.")
 
@@ -218,18 +315,12 @@ def main():
 
         local_key = (root / "runtime/client.key").read_text().strip()
         if paid:
-            result = credits.document(settings, local_key, model, organization, project, issued["id"], key, observed, granted, method)
+            result = credits.document(settings, local_key, model, organization, project, issued["id"], key, observed, granted)
         else:
-            start = int(time.time()) // 86400 * 86400000
-            try:
-                # A key created now has no earlier use.
-                used = 0 if creating else sum(map(int, common.earlier_usage(settings, key["value"], start).values()))
-            except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-                raise Refusal("An earlier protected store in previousStores does not match this key, is in use or has unresolved submissions.") from None
-            result = common.document(settings, local_key, model, organization, project, issued["id"], key, observed, start, used, method)
+            result = common.document(settings, local_key, model, organization, project, issued["id"], key, observed, start, used)
     except Refusal as refusal:
         sys.exit(f"{refusal} The resource was not set up." + (
-            " A dedicated key may exist at OpenAI. Run the same command again: it finds the key if it was saved." if creating and target.exists() else ""))
+            " The dedicated key was created and is kept. Run the same command again to use it." if creating and issued else ""))
     except OSError:
         sys.exit("Run this command in an interactive terminal. The resource was not set up.")
     json.dump(result, sys.stdout)

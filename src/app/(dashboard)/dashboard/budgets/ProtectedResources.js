@@ -62,7 +62,7 @@ function Setup({ resource, storesDeclared, locale }) {
           <Button type="button" size="sm" variant="secondary" className="mt-2" onClick={() => copy(command)}>{t(copied ? "Copied" : "Copy")}</Button></>
           : <p className="mt-1 text-text-muted">{t("The command appears here when the limits are filled in.")}</p>}
         {resource === "openrouter" ? <p className="mt-2">{t("It asks for the key and your approval.")}</p>
-          : <p className="mt-2">{t("It asks for the Admin key, finds the organization and the project, and reuses your key or creates a dedicated one. Nothing is created or stored before your approval.")}</p>}
+          : <p className="mt-2">{t("It asks for the Admin key, finds the organization and the project, and uses the key already created on this server or creates a dedicated one. Nothing is created or stored before your approval.")}</p>}
         {limits && command && <p className="mt-1">{t("You will be asked to approve:")} {usd(values.daily)} {t("a day")}, {usd(values.monthly)} {t("a month")}.</p>}
       </li>
       <li>{t("Come back here and refresh. The other resources pause only for the last step.")}</li>

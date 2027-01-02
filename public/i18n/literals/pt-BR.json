@@ -2132,7 +2132,7 @@
   "In the gateway folder on the server, run:": "Na pasta do gateway no servidor, execute:",
   "The command appears here when the limits are filled in.": "O comando aparece aqui quando os limites estiverem preenchidos.",
   "It asks for the key and your approval.": "Ele pede a chave e a sua aprovação.",
-  "It asks for the Admin key, finds the organization and the project, and reuses your key or creates a dedicated one. Nothing is created or stored before your approval.": "Ele pede a chave Admin, encontra a organização e o projeto, e reaproveita sua chave ou cria uma dedicada. Nada é criado ou armazenado antes da sua aprovação.",
+  "It asks for the Admin key, finds the organization and the project, and uses the key already created on this server or creates a dedicated one. Nothing is created or stored before your approval.": "Ele pede a chave Admin, encontra a organização e o projeto, e usa a chave já criada neste servidor ou cria uma dedicada. Nada é criado ou armazenado antes da sua aprovação.",
   "You will be asked to approve:": "Você vai aprovar:",
   "a day": "por dia",
   "a month": "por mês",

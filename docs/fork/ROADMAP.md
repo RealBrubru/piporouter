@@ -183,8 +183,9 @@ provisioned. The OpenRouter Hermes instance is the target.
    waits for review and one update of the gateway and the Dashboard. The Dashboard builds one
    command. In the terminal, the owner gives an Admin key and one approval. The setup finds the
    organization, projects and keys, and reuses or creates the key. The two Luna resources have
-   their own names in Hermes. Not verified against OpenAI: reading the organization and matching
-   a masked key. Each has a fallback.
+   their own names in Hermes v1.1.2, where earlier sessions and defaults, also in a named profile,
+   kept working in a disposable test. Not verified against OpenAI: reading the organization, which has a
+   fallback, and the listing of service accounts after an unconfirmed creation.
    [Procedure](HERMES-DOGFOODING.md#add-openai) ·
    [Contract](PROTECTED-GATEWAY.md#evidence-of-a-project-keys-identity)
 

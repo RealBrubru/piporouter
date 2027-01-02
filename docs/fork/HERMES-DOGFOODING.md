@@ -213,16 +213,27 @@ The command asks for the Admin key, without showing it, and uses it only during 
 OpenAI then names the organization, its projects and its keys. You do not need an ID, a
 screenshot or a file. What happens next depends on the key:
 
-| Your key | What the command does |
+| On this host | What the command does |
 | --- | --- |
-| Created by an earlier setup on this host | Finds it and uses it again |
-| You have its value | You paste it, without showing it. It is accepted only if it matches exactly one active service-account key of the organization and works in that project |
-| You have none | You choose an existing project. The command creates one service account there, only after your approval |
+| A key created by an earlier setup, or its original creation response in `~/piporouter-*issuance.*/service-account.json` | Finds it and uses it again |
+| None | You choose an existing project. The command creates one service account there, only after your approval |
+
+A key that you can only paste is not accepted. OpenAI lists keys masked, so nothing proves which
+record it belongs to.
 
 One approval shows the daily cap, the margin and the remaining risk of a charge. Nothing is
 created or stored before `YES`. The gateway keeps running during the questions. It pauses
 only to save the resource, and it starts again even if that step fails. Then run the same
 command again: a key that was already created is found.
+
+- **OpenAI did not confirm the creation:** the request stays recorded in `runtime/`. The command
+  requests no other key until that one is resolved. It tells you to wait up to 15 minutes, or to
+  delete a service account whose key never arrived.
+- **The saved key was already used by an earlier installation:** declare that installation's
+  database in `previousStores`, as below. Its submissions must be measured, and its usage of the day
+  counts. Without that record the key is refused.
+- **The command names a file to move away:** it found something at the place of the private key file
+  and did not change it.
 
 If the Admin key cannot read the organization, the command asks for the organization ID and
 OpenAI must accept the key for it. A key that is also in a conventional store is refused.
@@ -235,10 +246,10 @@ values, and the limits, are fixed once provisioned.
   owned by a container, as `{"container": "NAME", "path": "/app/data/db/data.sqlite"}`. The
   second form reads it inside that container every 20 seconds and needs no permission
   change. A container that stops closes the OpenAI lane.
-- `previousStores`: the database of every earlier protected store that used this credential.
-  Provisioning refuses if one is in use, has an unresolved submission or lacks a measured
-  ledger entry for a recorded dispatch. Keep every earlier owner of this key stopped during
-  provisioning and use.
+- `previousStores`: the database of every earlier protected store of this organization, also
+  when a new key is created. Provisioning refuses if one is in use, has an unresolved
+  submission or lacks a measured ledger entry for a recorded dispatch. Keep every earlier
+  owner of this key stopped during provisioning and use.
 
 **Advanced:** `./manage provision-openai`, with the service stopped, still accepts a
 key from its creation response or from an earlier pilot's provisioning document.
@@ -333,8 +344,9 @@ The two OpenAI resources use the same model, so Hermes lists them by name:
 | GPT-5.6 Luna — API Credits | Second organization, API credits | `openai-credits/gpt-5.6-luna` |
 
 Conversations and settings with the earlier names keep working. If you connected Hermes
-before these names existed, update the gateway, then run `./manage hermes off` and
-`./manage hermes on` once. The picker of the Hermes Desktop app was not tested and may not
+before these names existed, update the gateway, then run `./manage hermes refresh` once for
+each profile that has PipoRouter, such as `./manage hermes refresh ~/.hermes/profiles/trader`. It
+changes only the PipoRouter entry. Start a new Hermes session to see the names. The picker of the Hermes Desktop app was not tested and may not
 accept a name with spaces. Use the terminal there, or the earlier name.
 
 `./manage stop`, `./manage agent off` and `./manage start` return each resource to the size
@@ -411,7 +423,7 @@ Choose your own limits and end date. The Dashboard builds this command for you:
 ./manage setup openai-credits DAILY_USD MONTHLY_USD YYYY-MM-DD
 ```
 
-It works as in [Add OpenAI](#add-openai), with the same three ways to obtain the key. It
+It works as in [Add OpenAI](#add-openai), and finds or creates the key in the same way. It
 refuses an Admin key of the personal organization.
 
 This **local budget** is a permission for this gateway, not a fact about the credit. It
@@ -432,9 +444,9 @@ and counts every input token at the cache write price.
 `./chat --openai-credits` turn is a real, possibly charged request.
 
 **Why an Admin key, and sometimes a new key?** A project key cannot name its own project,
-state or expiry. Only an Admin key reads them, and OpenAI lists existing keys masked. When the
-masked value does not point to exactly one key, its identity is not proven and a dedicated key
-is needed. No documented endpoint reports a credit grant or its balance, so both stay `unknown`.
+state or expiry. Only an Admin key reads them, and its ID comes together with its value
+only in the original creation response. Without that response a dedicated key is needed.
+No documented endpoint reports a credit grant or its balance, so both stay `unknown`.
 
 **Advanced, with the service stopped:** `./manage provision-openai-credits DAILY_USD MONTHLY_USD
 YYYY-MM-DD` uses an issuance file. Without values, it asks for the reference, kind, balance,

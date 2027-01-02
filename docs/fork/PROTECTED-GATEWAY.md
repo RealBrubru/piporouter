@@ -95,16 +95,20 @@ admission. A refusal or failure after that is returned as is.
 
 ### Evidence of a project key's identity
 
-A provisioning document names how its key was tied to an organization and a project:
+A key is bound to an organization, project, key ID and service account only by its original private
+creation response together with the active metadata of that ID. OpenAI must also accept the key for
+that organization and project. A masked value in a listing is never evidence.
 
-| Method | Evidence |
-| --- | --- |
-| `openai-project-service-account-issuance-v1`, `openai-project-key-metadata-v1` | The private creation response, which has the key ID and its value, and the active metadata of that ID |
-| `openai-project-key-listing-v1` | The value typed by the owner matches the visible start and end of exactly one key in all active projects of the organization. That key must belong to a service account |
+`setup_resource.py` creates a key with one request:
 
-Both also require OpenAI to accept the key for that organization and project, which are sent
-with the request. The listing method is weaker: it compares only the visible characters, in a
-format that OpenAI does not document. An unknown format, two matches or none refuse the key.
+- Before the request, it creates `runtime/.issued-RESOURCE.json` exclusively, with mode 0600 and
+  without following links, and records the request there with a unique service account name.
+- The answer replaces that record in the same open file, whose space is already reserved.
+- Without a conclusive answer, the record stays and no other key is requested. A later run looks for
+  that name in the project. It continues only if the name is absent 15 minutes after the request.
+- A saved key is reused if this setup created it and never published it, if OpenAI reports no use, or
+  if a declared earlier store has it. Every declared store must be closed and measured, also for a
+  new key, and its usage of the day is counted.
 
 ### Agent endpoint
 

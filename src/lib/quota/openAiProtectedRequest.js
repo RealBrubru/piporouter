@@ -6,12 +6,6 @@ const TEXT_ROLES = ["user", "system"];
 
 /** Provisioning-time metadata read that OpenAI refuses for a wrong organization or project. */
 export const OPENAI_SCOPE_CHECK = "openai-project-key-metadata-v1";
-/**
- * An existing key without its creation response. OpenAI accepted it for one organization and project, and it
- * matches the masked value of exactly one key among all projects of the organization.
- */
-export const OPENAI_KEY_LISTING = "openai-project-key-listing-v1";
-export const validScopeMethod = method => method === OPENAI_SCOPE_CHECK || method === OPENAI_KEY_LISTING;
 export const REASONING_EFFORTS = ["none", "low"];
 
 /** Request options an administrator enabled in the stored text profile. */

@@ -23,7 +23,6 @@ import inventory
 DAY = 86_400_000
 MAX_APPROVAL = 31 * DAY
 SCOPE = "openai-credits"
-ISSUANCE = "openai-project-service-account-issuance-v1"
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,120}")
 
 
@@ -163,6 +162,10 @@ def read_issuance(path):
         private = issued = None
     if not private:
         raise Refusal(f"The issuance file {path} must exist, be JSON and be readable only by you (chmod 600).")
+    return checked_issuance(issued)
+
+
+def checked_issuance(issued):
     key = issued.get("api_key") if isinstance(issued, dict) else None
     ids = (issued.get("id"), key.get("id")) if isinstance(key, dict) else ()
     if (len(ids) != 2 or issued.get("object") != "organization.project.service_account"
@@ -349,7 +352,7 @@ def issuance_file(ask, terminal, home):
     return Path(ask(terminal, "Private file with the original service-account issuance: ")).expanduser()
 
 
-def document(settings, local_key, model, organization, project, service_account, key, observed, granted, method=ISSUANCE):
+def document(settings, local_key, model, organization, project, service_account, key, observed, granted):
     """What budget-manager-pilot.mjs stores. `key` has the value and the metadata confirmed by OpenAI."""
     rates = settings["usdPerMillionTokens"]
     return {
@@ -367,7 +370,7 @@ def document(settings, local_key, model, organization, project, service_account,
                                      "inputPaddingPercent": settings["inputPaddingPercent"], "maxBodyBytes": settings["bodyBytes"],
                                      "maxCompletionTokens": settings["maxCompletionTokens"]}}],
         "credits": {"authorization": granted, "credentialInventory": {"storeDigests": observed["storeDigests"]},
-                    "identity": {"method": method, "organizationId": organization, "projectId": project,
+                    "identity": {"method": "openai-project-service-account-issuance-v1", "organizationId": organization, "projectId": project,
                                  "apiKeyId": key["id"], "serviceAccountId": service_account, "model": model,
                                  "credentialExpiresAt": None if key["expires_at"] is None else key["expires_at"] * 1000,
                                  "checkedAt": int(time.time() * 1000)}},

@@ -1,6 +1,6 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -512,6 +512,29 @@ describe("./manage hermes", () => {
     expect(run("off").status).toBe(0);
     expect(readFileSync(join(home, "config.yaml"), "utf8")).toBe(text);
     expect(readFileSync(join(home, "profiles/trader/config.yaml"), "utf8")).toBe(original);
+  });
+
+  it.each([["the main profile", "", ""], ["another provider", "profiles/trader", "providers:\n    mine:\n        base_url: http://x/v1\n"]])("refreshes only its own entry, with %s", (_label, profile, providers) => {
+    const file = join(home, profile, "config.yaml"), labels = join(instance, "source/src/lib/routing/modelLabels.json"), names = readFileSync(labels, "utf8");
+    // A default saved with the canonical id, from before the names existed.
+    const text = original.replace("gpt-5.6-luna #", "openai/gpt-5.6-luna #").replace("openai-api", "piporouter") + providers;
+    writeFileSync(file, text); chmodSync(file, 0o600);
+    expect(run("refresh", join(home, profile)).stderr).toContain("The marked block is not in config.yaml");
+    writeFileSync(labels, "{}");
+    expect(run("on", join(home, profile)).status).toBe(0);
+    // Hermes itself can write a setting before the closing mark.
+    const mark = readFileSync(file, "utf8").split("\n").find(line => line.includes("# END PipoRouter")), own = profile ? "" : "gateway:\n  multiplex_profiles: true\n";
+    const old = readFileSync(file, "utf8").replace(mark, own + mark);
+    writeFileSync(file, old); writeFileSync(labels, names);
+    const done = run("refresh", join(home, profile));
+    expect(done.status, done.stderr).toBe(0);
+    const fresh = readFileSync(file, "utf8");
+    expect(fresh).toBe(old.replace("openai/gpt-5.6-luna:", "GPT-5.6 Luna — Daily Quota:"));
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(run("refresh", join(home, profile)).stdout).toContain("already up to date");
+    expect(readFileSync(file, "utf8")).toBe(fresh);
+    expect(run("off", join(home, profile)).status).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe(text + own);
   });
 
   it("refuses an unapproved gateway or an unexpected file without touching it", () => {

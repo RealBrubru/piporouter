@@ -14,7 +14,6 @@ import inventory
 
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,120}")
 MODEL = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,100}", re.I)
-SCOPE_CHECK = "openai-project-key-metadata-v1"
 ORIGIN = "https://api.openai.com/v1"
 
 
@@ -90,7 +89,7 @@ def earlier_usage(settings, credential, start):
     return earlier
 
 
-def document(settings, local_key, model, organization, project, service_account, key, observed, start, used, method=SCOPE_CHECK):
+def document(settings, local_key, model, organization, project, service_account, key, observed, start, used):
     """What quota-guard-pilot.mjs stores. `key` has the value and the metadata confirmed by OpenAI."""
     same_day = settings.get("sameDayAdmission", False) is True
     return {
@@ -106,7 +105,7 @@ def document(settings, local_key, model, organization, project, service_account,
             "issuance": {"object": "organization.project.service_account", "api_key": key},
             "nominalTokens": settings["nominalTokens"], "localCap": settings["localCap"],
             "safetyMargin": settings["safetyMargin"],
-            "scopeCheck": {"method": method, "organizationId": organization, "projectId": project,
+            "scopeCheck": {"method": "openai-project-key-metadata-v1", "organizationId": organization, "projectId": project,
                            "serviceAccountId": service_account, "checkedAt": int(time.time() * 1000)},
             "acceptResidualRisk": True, "acceptUnknownExternalUse": True,
         }],
