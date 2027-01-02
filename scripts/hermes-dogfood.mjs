@@ -180,9 +180,10 @@ async function main() {
     readRevision: name => automaticResourceRevision(state, name, readSettings(state)),
   });
   const { AGENT_PATH, createAgentIngress } = await import("../src/lib/routing/agentIngress.js");
+  const labels = JSON.parse(readFileSync(new URL("../src/lib/routing/modelLabels.json", import.meta.url), "utf8"));
   const output = { openrouter: settings, openai, "openai-credits": openaiCredits };
   const agent = createAgentIngress(operational, Object.fromEntries(Object.entries(lanes).map(([name, lane]) =>
-    [name, { model: lane.model, maxCompletionTokens: output[name].maxCompletionTokens }])),
+    [name, { model: lane.model, label: labels[lane.model], maxCompletionTokens: output[name].maxCompletionTokens }])),
   { conversations: agentConversations(), isApproved: () => { try { return readSettings(state).agent?.version === AGENT_ACCESS_VERSION; } catch { return false; } } });
   const listener = createGuardPilotListener({
     handle: request => stopping ? reply(503,"dogfood_stopped") : new URL(request.url).pathname === AGENT_PATH ? agent.handle(request) : operational.handle(request),

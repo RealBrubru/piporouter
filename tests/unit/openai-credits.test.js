@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -495,7 +495,8 @@ META = {"object": "organization.project.api_key", "id": "key_1", "status": "acti
 PERSONAL = {"organization": "org-personal", "project": "proj_personal", "credential": "personal-secret"}
 KEYS = {"personal-secret": ("org-personal", "proj_personal"), "synthetic-issued-value": ("org-second", "proj_b"),
         "admin-secret": ("org-second", None), "personal-admin": ("org-personal", None)}
-world, sent = {"meta": META, "models": ["${model}"], "me": ["org-second"], "fail": {}}, []
+world, sent = {"meta": META, "models": ["${model}"], "me": ["org-second"], "fail": {},
+         "keys": [{**META, "redacted_value": "synthetic-i...value"}]}, []
 class Answer(io.BytesIO):
     headers = {"openai-organization": "short-name"}
 class Opener:
@@ -521,7 +522,8 @@ class Opener:
         if path == "/organization/projects":
             if "after=proj_a" in url.query: return page([{"id": "proj_b", "status": "active"}, {"id": "proj_old", "status": "archived"}])
             return page([{"id": "proj_a", "status": "active"}, {"id": "proj_personal", "status": "active"}], has_more=True, last_id="proj_a")
-        if path.endswith("/api_keys"): return page([{"id": "key_1" if "/proj_b/" in path else "key_other"}])
+        if path == "/organization": return Answer(json.dumps({"id": organization}).encode())
+        if path.endswith("/api_keys"): return page(world["keys"] if "/proj_b/" in path else [{"id": "key_other", "redacted_value": "sk-other...zzzz"}])
         return Answer(json.dumps(world["meta"]).encode())
 p.urllib.request.build_opener = lambda *_handlers: Opener()
 def why(run):
@@ -630,6 +632,125 @@ print(json.dumps([status, screen, json.load(open(output)) if status == 0 else No
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 
+  describe("guided setup", () => {
+    let home, instance;
+    beforeEach(() => {
+      home = mkdtempSync(join(tmpdir(), "setup-home-")); instance = join(home, "instance");
+      mkdirSync(join(instance, "runtime"), { recursive: true });
+      const { openai, openaiCredits } = JSON.parse(readFileSync(resolve("..", "scripts/hermes-dogfood/templates/settings.json"), "utf8"));
+      writeFileSync(join(instance, "runtime/settings.json"), JSON.stringify({ openai, openaiCredits }));
+      writeFileSync(join(instance, "runtime/client.key"), localKey);
+    });
+    afterEach(() => rmSync(home, { recursive: true, force: true }));
+    const saved = name => join(instance, `runtime/.issued-${name}.json`);
+    /** The real program in a pseudo-terminal, with OpenAI and the conventional inventory replaced. */
+    const run = (resource, answers, { change = "", limits = ["5", "90"], days = 10 } = {}) => python(provider + `
+import os, pty, sys, time
+import setup_resource as g
+end = time.strftime("%Y-%m-%d", time.gmtime(time.time() + ${days} * 86400))
+output, log = ${JSON.stringify(join(home, "output"))}, ${JSON.stringify(join(home, "sent"))}
+pid, tty = pty.fork()
+if pid == 0:
+    code = 1
+    try:
+        if "${resource}" == "openai": KEYS["synthetic-issued-value"] = ("org-personal", "proj_b")
+        ${change}
+        p.personal_scope = lambda _store: PERSONAL
+        p.inventory.collect = lambda _settings: {"complete": True, "fingerprints": [], "storeDigests": ["a" * 64]}
+        g.__file__, sys.argv = ${JSON.stringify(join(instance, "setup_resource.py"))}, ["setup", "${resource}", *(["${limits[0]}", "${limits[1]}", end] if "${resource}" == "openai-credits" else [])]
+        os.environ["HOME"], sys.stdout = ${JSON.stringify(home)}, open(output, "w")
+        g.main()
+        sys.stdout.close()
+        code = 0
+    except SystemExit as stop:
+        print(stop, file=sys.stderr, flush=True)
+    finally:
+        json.dump(sent, open(log, "w"))
+        os._exit(code)
+screen, answers, asked = "", json.loads(${JSON.stringify(JSON.stringify(answers))}), 0
+while True:
+    try: part = os.read(tty, 4096).decode()
+    except OSError: break
+    if not part: break
+    screen += part
+    if answers and answers[0][0] in screen.split("\\x00")[-1]:
+        time.sleep(0.2)
+        os.write(tty, (answers.pop(0)[1] + "\\n").encode())
+        screen += "\\x00"
+status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+created = [path for method, path, body in json.load(open(log)) if method != "GET"]
+print(json.dumps({"status": status, "screen": screen, "document": json.load(open(output)) if status == 0 else None, "created": created, "unanswered": len(answers), "end": end}))`);
+    const initialize = (script, document, ...options) => execFileSync(process.execPath, ["--no-warnings", resolve("..", "scripts", script), "init", join(home, "store"), ...options],
+      { input: JSON.stringify(document), stdio: ["pipe", "ignore", "pipe"] });
+    const secrets = /admin-secret|personal-admin|synthetic-issued-value|personal-secret/;
+    const ADMIN = ["Admin key (not shown", "admin-secret"], YES = ["(type YES): ", "YES"], CREATE = ["press Enter to create one", ""];
+
+    it("creates the key in an existing project only after the one approval, and finds it again", () => {
+      const service = "/organization/projects/proj_b/service_accounts", project = ["Number of the project", "2"];
+      const refused = run("openai-credits", [ADMIN, CREATE, project, ["(type YES): ", "no"]]);
+      expect(refused).toMatchObject({ status: 1, created: [], unanswered: 0, screen: expect.stringContaining("Cancelled") });
+      expect(existsSync(saved("openai-credits"))).toBe(false);
+
+      const first = run("openai-credits", [ADMIN, CREATE, project, YES]);
+      expect(first, first.screen).toMatchObject({ status: 0, created: [service], unanswered: 0 });
+      expect(first.screen).toMatch(/also creates one service account, piporouter-credits[\s\S]*USD 5 a day, USD 90 a month[\s\S]*balance, dates and real charge stay unknown[\s\S]*approve this budget/);
+      expect(first.screen).not.toMatch(secrets);
+      expect(first.document.credits.identity).toMatchObject({ method: "openai-project-service-account-issuance-v1", organizationId: "org-second", projectId: "proj_b", apiKeyId: "key_1", serviceAccountId: "svc_1" });
+      expect(first.document.credits.authorization).toMatchObject({ source: "local_budget", limitNanoUsd: "90000000000", validUntil: Date.parse(first.end) });
+      expect(statSync(saved("openai-credits")).mode & 0o777).toBe(0o600);
+
+      // The store was not published, for example because the last step failed.
+      const again = run("openai-credits", [ADMIN, YES]);
+      expect(again, again.screen).toMatchObject({ status: 0, created: [], unanswered: 0 });
+      initialize("budget-manager-pilot.mjs", again.document);
+    });
+
+    it("reuses a key that only its owner has, when OpenAI ties it to one record", () => {
+      const reused = run("openai-credits", [ADMIN, ["press Enter to create one", "synthetic-issued-value"], YES]);
+      expect(reused, reused.screen).toMatchObject({ status: 0, created: [], unanswered: 0 });
+      expect(reused.screen).not.toMatch(secrets);
+      expect(reused.document.credits.identity).toMatchObject({ method: "openai-project-key-listing-v1", projectId: "proj_b", apiKeyId: "key_1", serviceAccountId: "svc_1" });
+      initialize("budget-manager-pilot.mjs", reused.document);
+      for (const [change, message] of [
+        ['world["keys"] *= 2', "could not be tied to exactly one key"],
+        ['world["keys"][0]["redacted_value"] = "synthetic-i...other"', "could not be tied to exactly one key"],
+        ['world["keys"][0]["redacted_value"] = "***"', "could not be tied to exactly one key"],
+        ['world["keys"][0]["owner"] = {"type": "user"}', "belongs to a person"],
+        ['world["meta"] = {**META, "status": "inactive"}', "inactive or expired"],
+        ['KEYS["synthetic-issued-value"] = ("org-second", "proj_a")', "mismatched_project"],
+        ['KEYS["synthetic-issued-value"] = ("org-personal", "proj_b")', "mismatched_organization"],
+        ['world["models"] = []', "cannot use the model"]]) {
+        const bad = run("openai-credits", [ADMIN, ["press Enter to create one", "synthetic-issued-value"], YES], { change });
+        expect(bad, message).toMatchObject({ status: 1, created: [], unanswered: 1, screen: expect.stringContaining(message) });
+      }
+    });
+
+    it("sets up the personal organization with the same questions", () => {
+      const good = run("openai", [["Admin key (not shown", "personal-admin"], CREATE, ["Number of the project", "3"], YES]);
+      expect(good, good.screen).toMatchObject({ status: 0, unanswered: 0 });
+      expect(good.screen).toMatch(/up to 1,000,000 tokens a UTC day[\s\S]*OpenAI can still charge/);
+      expect(good.document.connections[0]).toMatchObject({ openAiOrganizationId: "org-personal", projectId: "proj_b", acceptResidualRisk: true });
+      initialize("quota-guard-pilot.mjs", good.document, "--smart-router-multi");
+    });
+
+    it("stops before creating anything, and says what to do", () => {
+      const before = (answers, options) => run("openai-credits", answers, options);
+      for (const [options, message] of [[{ limits: ["90", "5"] }, "not above the monthly"], [{ days: 40 }, "at most 31 days"], [{ days: 0 }, "future UTC day"]]) {
+        expect(before([ADMIN], options)).toMatchObject({ status: 1, unanswered: 1, screen: expect.stringContaining(message) });
+      }
+      expect(before([["Admin key (not shown", "personal-admin"]])).toMatchObject({ status: 1, created: [], screen: expect.stringContaining("belongs to the personal organization") });
+      // A restricted Admin key cannot read the organization. What is typed must still be accepted by OpenAI.
+      const change = 'world["fail"] = {"/organization": (403, None)}', typed = id => ["Organization ID (org-...)", id];
+      expect(before([ADMIN, typed("org-wrong")], { change })).toMatchObject({ status: 1, screen: expect.stringContaining("does not belong to organization org-wrong") });
+      expect(before([ADMIN, typed("org-second"), ["press Enter to create one", "synthetic-issued-value"], YES], { change })).toMatchObject({ status: 0 });
+      // OpenAI may have created the key without answering.
+      const path = "/organization/projects/proj_b/service_accounts";
+      const unknown = before([ADMIN, CREATE, ["Number of the project", "2"], YES], { change: `world["fail"] = {"${path}": (502, None)}` });
+      expect(unknown).toMatchObject({ status: 1, created: [path], screen: expect.stringContaining("could not be confirmed") });
+      expect(existsSync(saved("openai-credits"))).toBe(false);
+    });
+  });
+
   it("ends an approval at the declared expiry, or after 31 days when unknown", () => {
     expect(python(`
 day = 86400000
@@ -682,6 +803,41 @@ target=\${@: -1}; target=${instance}/runtime\${target#/state}
     expect(run()).toMatchObject({ status: 1, stderr: expect.stringContaining("never overwritten") });
     expect(readFileSync(join(published, "db/data.sqlite")).equals(ledger)).toBe(true);
     expect(existsSync(join(instance, "runtime/.openai-credits.provisioning"))).toBe(false);
+  });
+
+  it("pauses the gateway only for the last step of a guided setup, and starts it again after a failure", () => {
+    const bin = join(instance, "bin"), log = join(instance, "log"), runtime = join(instance, "runtime");
+    mkdirSync(bin);
+    const stub = (name, text) => { writeFileSync(join(bin, name), "#!/bin/bash\n" + text); chmodSync(join(bin, name), 0o755); };
+    stub("systemctl", `case $2 in is-active) [[ -e ${instance}/active ]] ;; start) touch ${instance}/active; echo start >> ${log} ;; stop) rm ${instance}/active; echo stop >> ${log} ;; esac\n`);
+    stub("docker", `[[ $1 == run ]] || exit 1
+cat > /dev/null
+[[ " $* " != *" --input-type=module "* ]] || { echo limits >> ${log}; exit; }
+echo store >> ${log}
+[[ -e ${instance}/works ]] || exit 1
+mkdir -p ${runtime}/.openai-credits.provisioning/db; touch ${runtime}/.openai-credits.provisioning/db/data.sqlite
+`);
+    copyFileSync(join(launchers, "manage"), join(instance, "manage"));
+    writeFileSync(join(runtime, "runner-image"), "sha256:" + "a".repeat(64) + "\n");
+    writeFileSync(join(runtime, ".issued-openai-credits.json"), "{}");
+    writeFileSync(join(instance, "setup_resource.py"), `import os, sys
+open(${JSON.stringify(log)}, "a").write("questions " + str(os.path.exists(${JSON.stringify(join(instance, "active"))})) + "\\n")
+if os.path.exists(${JSON.stringify(join(instance, "cancel"))}): sys.exit("Cancelled.")
+print("{}")`);
+    writeFileSync(join(instance, "active"), "");
+    const run = (...args) => { writeFileSync(log, ""); const done = spawnSync("bash", [join(instance, "manage"), "setup", ...args], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: instance }, encoding: "utf8" });
+      return [done.status === 0, readFileSync(log, "utf8").trim().split("\n"), done.stdout + done.stderr]; };
+    const credits = ["openai-credits", "5", "90", "2027-01-16"];
+    writeFileSync(join(instance, "cancel"), "");
+    expect(run(...credits).slice(0, 2)).toEqual([false, ["questions True"]]);
+    rmSync(join(instance, "cancel"));
+    expect(run(...credits).slice(0, 2)).toEqual([false, ["questions True", "stop", "limits", "store", "start"]]);
+    expect([existsSync(join(instance, "active")), existsSync(join(runtime, ".issued-openai-credits.json")), existsSync(join(runtime, "openai-credits"))]).toEqual([true, true, false]);
+    writeFileSync(join(instance, "works"), "");
+    expect(run(...credits)).toEqual([true, ["questions True", "stop", "limits", "store", "start"], expect.stringContaining("Done: openai-credits is set up.")]);
+    expect([existsSync(join(runtime, "openai-credits/db/data.sqlite")), existsSync(join(runtime, ".issued-openai-credits.json"))]).toEqual([true, false]);
+    expect(run(...credits)).toEqual([false, [""], expect.stringContaining("already set up")]);
+    for (const wrong of [[], ["openai-credits"], ["openai", "5"], ["other"]]) expect(run(...wrong).slice(0, 2)).toEqual([false, [""]]);
   });
 
   it("refuses a model of another provider before the client starts", () => {

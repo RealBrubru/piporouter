@@ -93,12 +93,27 @@ admission. A refusal or failure after that is returned as is.
 - Lanes are not compared by price or quality: they have different models, currencies and
   evidence. The order is the policy.
 
+### Evidence of a project key's identity
+
+A provisioning document names how its key was tied to an organization and a project:
+
+| Method | Evidence |
+| --- | --- |
+| `openai-project-service-account-issuance-v1`, `openai-project-key-metadata-v1` | The private creation response, which has the key ID and its value, and the active metadata of that ID |
+| `openai-project-key-listing-v1` | The value typed by the owner matches the visible start and end of exactly one key in all active projects of the organization. That key must belong to a service account |
+
+Both also require OpenAI to accept the key for that organization and project, which are sent
+with the request. The listing method is weaker: it compares only the visible characters, in a
+format that OpenAI does not document. An unknown format, two matches or none refuse the key.
+
 ### Agent endpoint
 
 `agentIngress.js` serves `POST /agent/v1/chat/completions` for a full agent, over the same
 lanes. It has no store and grants nothing: it rewrites the request into a lane's own
 contract, and that lane validates, reserves and settles it.
 
+- Each lane also answers to the friendly name in `modelLabels.json`. It is only a second name:
+  ledgers, conversations and policies record the canonical model.
 - It answers only while `settings.agent` holds the owner's approval.
   `scripts/hermes-dogfood-agent.mjs` writes it together with the larger accepted profiles:
   `tools`, 262,144 body bytes and 4096 output tokens. Other profiles keep their bounds.

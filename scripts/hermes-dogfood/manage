@@ -32,12 +32,52 @@ initialize_store() {
   local store=$1 script=$2; shift 2
   staging=$root/runtime/.$store.provisioning
   rm -rf -- "$staging"
-  trap 'rm -rf -- "$staging"' EXIT
+  trap 'rm -rf -- "$staging"; resume_gateway' EXIT
   docker run -i "${containers[@]}" --network none "$image" \
     --no-warnings "/code/scripts/$script" init "/state/.$store.provisioning" "$@"
   test -f "$staging/db/data.sqlite"
   test ! -e "runtime/$store"
   mv -T -- "$staging" "runtime/$store"
+}
+was_running=
+# Used by setup, which pauses the service only to publish what was already checked and approved.
+pause_gateway() {
+  if systemctl --user is-active --quiet "$unit"; then
+    was_running=1
+    trap resume_gateway EXIT
+    echo "Pausing the gateway. A message in progress finishes first." >&2
+    systemctl --user stop "$unit"
+  fi
+  exec 9>"$root/owner.lock"; flock -n 9 || { echo "Another maintenance command is running. Nothing was stored." >&2; exit 1; }
+  assert_stopped
+}
+resume_gateway() {
+  [[ -n $was_running ]] || return 0
+  was_running=
+  exec 9>&-
+  systemctl --user start "$unit" && echo "The gateway is running again." >&2
+}
+store_openrouter() {
+  test ! -e runtime/protected
+  python3 -B relay.py --dogfood "$port" -- docker run -i "${containers[@]}" "${relay_network[@]}" "$image" \
+    --no-warnings /code/scripts/hermes-dogfood-provision.mjs
+}
+store_openai() {
+  initialize_store openai quota-guard-pilot.mjs --smart-router-multi
+}
+# The lane opens only when the approved limits match its store. Until it exists they authorize nothing.
+store_credits_limits() {
+  exec 8>"$root/runtime/settings.lock"; flock -n 8 || { echo "The settings are being changed. Repeat the command." >&2; exit 1; }
+  docker run -i "${containers[@]}" --network none "$image" --no-warnings --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { updateSettings } from "/code/scripts/hermes-dogfood-changes.mjs";
+    const { policy } = JSON.parse(readFileSync(0, "utf8"));
+    updateSettings("/state", settings => ({ ...settings, openaiCredits: { ...settings.openaiCredits,
+      dailyNanoUsd: policy.dailyLimit, monthlyNanoUsd: policy.monthlyLimit } }));
+  '
+}
+store_credits() {
+  initialize_store openai-credits budget-manager-pilot.mjs
 }
 case ${1:-status} in
   serve)
@@ -70,8 +110,32 @@ case ${1:-status} in
     exec 9>"$root/owner.lock"; flock -n 9
     assert_stopped
     test ! -e runtime/protected
-    python3 provision.py | python3 -B relay.py --dogfood "$port" -- docker run -i "${containers[@]}" "${relay_network[@]}" "$image" \
-      --no-warnings /code/scripts/hermes-dogfood-provision.mjs
+    python3 provision.py | store_openrouter
+    ;;
+  setup)
+    # Guided setup of one resource. Every check, question and approval happens while the gateway runs.
+    case ${2:-}:$# in
+      openrouter:2) store=protected ;;
+      openai:2|openai-credits:5) store=$2 ;;
+      *) echo "Usage: manage setup {openrouter|openai|openai-credits DAILY_USD MONTHLY_USD YYYY-MM-DD}" >&2; exit 2 ;;
+    esac
+    exec 7>"$root/runtime/setup.lock"; flock -n 7 || { echo "Another setup is running." >&2; exit 1; }
+    test ! -e "runtime/$store" || { echo "This resource is already set up. Nothing was changed." >&2; exit 1; }
+    if [[ $2 == openrouter ]]; then input=$(python3 -B provision.py)
+    else input=$(python3 -B setup_resource.py "${@:2}"); fi
+    pause_gateway
+    test ! -e "runtime/$store" || { echo "This resource is already set up. Nothing was changed." >&2; exit 1; }
+    case $2 in
+      openrouter) store_openrouter <<< "$input" ;;
+      openai) store_openai <<< "$input" ;;
+      openai-credits) store_credits_limits <<< "$input"; store_credits <<< "$input" ;;
+    esac
+    unset input
+    # The store now has the key and its record.
+    rm -f -- "runtime/.issued-$2.json"
+    echo "Done: $2 is set up."
+    if [[ -n $was_running ]]; then resume_gateway; echo "It opens in about a minute. Follow it in Budgets, in the Dashboard, or with ./manage status."
+    else echo "Start the gateway with ./manage start."; fi
     ;;
   provision-openai)
     # Adds the OpenAI lane. The OpenRouter store is not opened.
@@ -79,7 +143,7 @@ case ${1:-status} in
     assert_stopped
     test ! -e runtime/openai || { echo "An OpenAI store already exists. It is never overwritten." >&2; exit 1; }
     input=$(python3 -B provision-openai.py)
-    initialize_store openai quota-guard-pilot.mjs --smart-router-multi <<< "$input"
+    store_openai <<< "$input"
     unset input
     echo "OpenAI lane provisioned. Start the service, then run ./manage status."
     ;;
@@ -92,17 +156,9 @@ case ${1:-status} in
     test ! -e runtime/openai-credits || { echo "A credits store already exists. It is never overwritten." >&2; exit 1; }
     input=$(python3 -B provision_credits.py "${@:2}")
     if [[ $# == 4 ]]; then
-      # The lane opens only when these limits match its store. Until it exists they authorize nothing.
-      exec 8>"$root/runtime/settings.lock"; flock -n 8
-      docker run -i "${containers[@]}" --network none "$image" --no-warnings --input-type=module -e '
-        import { readFileSync } from "node:fs";
-        import { updateSettings } from "/code/scripts/hermes-dogfood-changes.mjs";
-        const { policy } = JSON.parse(readFileSync(0, "utf8"));
-        updateSettings("/state", settings => ({ ...settings, openaiCredits: { ...settings.openaiCredits,
-          dailyNanoUsd: policy.dailyLimit, monthlyNanoUsd: policy.monthlyLimit } }));
-      ' <<< "$input"
+      store_credits_limits <<< "$input"
     fi
-    initialize_store openai-credits budget-manager-pilot.mjs <<< "$input"
+    store_credits <<< "$input"
     unset input
     echo "OpenAI credits lane provisioned. Start the service, then run ./manage status."
     ;;
@@ -210,7 +266,7 @@ PY_USD
     ' "$2"
     ;;
   *)
-    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|provision|provision-openai|provision-openai-credits [DAILY_USD MONTHLY_USD YYYY-MM-DD]|renew-openai-credits [YYYY-MM-DD]|recover [openai|openai-credits]|resolve {openai|openai-credits} [--approve]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|agent {on|off} [--approve]|hermes {on|off} [HERMES_HOME]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
+    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|setup {openrouter|openai|openai-credits DAILY_USD MONTHLY_USD YYYY-MM-DD}|provision|provision-openai|provision-openai-credits [DAILY_USD MONTHLY_USD YYYY-MM-DD]|renew-openai-credits [YYYY-MM-DD]|recover [openai|openai-credits]|resolve {openai|openai-credits} [--approve]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|agent {on|off} [--approve]|hermes {on|off} [HERMES_HOME]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
     exit 2
     ;;
 esac

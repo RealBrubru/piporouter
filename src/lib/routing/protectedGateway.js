@@ -4,7 +4,7 @@ import { createOpenRouterBudgetProvider } from "../openrouter/budgetProvider.js"
 import { createHash, timingSafeEqual } from "node:crypto";
 import { recordSharedUsage, reportedGuardUsage, validPriorUsage } from "../quota/quotaGuardCoverage.js";
 import { retainedSql } from "../quota/retainedExposure.js";
-import { hasProtectedOpenAiAuth, OPENAI_SCOPE_CHECK } from "../quota/openAiProtectedRequest.js";
+import { hasProtectedOpenAiAuth, validScopeMethod } from "../quota/openAiProtectedRequest.js";
 import { assertCreditIdentity, creditRefusal } from "../budget/openAiCredits.js";
 import { createBudgetManagerExecution } from "./budgetManagerExecution.js";
 import { createSmartRouterExecution } from "./smartRouterExecution.js";
@@ -24,7 +24,7 @@ function assertDailyIdentity(db, config, at) {
       JOIN quotaGuardPolicies p ON p.organizationId=b.organizationId
       JOIN kv k ON k.scope='quotaGuardOpenAiScopeCheck' AND k.key=c.id WHERE c.id=?`, [connectionId]);
     const check = row && JSON.parse(row.value);
-    if (!row || JSON.parse(row.settings).unresolvedBlocksDispatch !== true || check?.method !== OPENAI_SCOPE_CHECK ||
+    if (!row || JSON.parse(row.settings).unresolvedBlocksDispatch !== true || !validScopeMethod(check?.method) ||
         typeof check.serviceAccountId !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(check.serviceAccountId) ||
         !Number.isSafeInteger(check.checkedAt) || check.checkedAt < 0 || check.checkedAt > at ||
         check.organizationId !== row.externalId || check.projectId !== row.projectId || check.apiKeyId !== row.apiKeyId ||

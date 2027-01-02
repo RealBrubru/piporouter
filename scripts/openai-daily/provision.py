@@ -14,6 +14,7 @@ import inventory
 
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,120}")
 MODEL = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,100}", re.I)
+SCOPE_CHECK = "openai-project-key-metadata-v1"
 ORIGIN = "https://api.openai.com/v1"
 
 
@@ -75,6 +76,43 @@ def check_previous_store(path, credential, start=None):
         database.close()
 
 
+def earlier_usage(settings, credential, start):
+    """Tokens of this UTC day in every declared earlier store of the credential, by attempt."""
+    stores, earlier = settings.get("previousStores", []), {}
+    if not isinstance(stores, list):
+        raise ValueError("previous stores")
+    for previous in stores:
+        for attempt, tokens in check_previous_store(previous, credential, start):
+            if not isinstance(tokens, str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,18})", tokens):
+                raise ValueError("unmeasured usage")
+            if earlier.setdefault(attempt, tokens) != tokens:
+                raise ValueError("conflicting usage")
+    return earlier
+
+
+def document(settings, local_key, model, organization, project, service_account, key, observed, start, used, method=SCOPE_CHECK):
+    """What quota-guard-pilot.mjs stores. `key` has the value and the metadata confirmed by OpenAI."""
+    same_day = settings.get("sameDayAdmission", False) is True
+    return {
+        "model": model, "localApiKey": local_key, "strategy": "priority_order", "allowColdStart": True,
+        "conversation": True, "resumeAfterIdle": True,
+        **({"sameDayAdmission": True, "previousUsage": {"windowStart": start, "tokens": str(used)}} if same_day else {}),
+        "reasoningEffort": settings["reasoningEffort"],
+        "inputPaddingPercent": settings["inputPaddingPercent"], "maxBodyBytes": settings["bodyBytes"],
+        "maxCompletionTokens": settings["maxCompletionTokens"],
+        "credentialInventory": {"storeDigests": observed["storeDigests"]},
+        "connections": [{
+            "openAiOrganizationId": organization, "projectId": project,
+            "issuance": {"object": "organization.project.service_account", "api_key": key},
+            "nominalTokens": settings["nominalTokens"], "localCap": settings["localCap"],
+            "safetyMargin": settings["safetyMargin"],
+            "scopeCheck": {"method": method, "organizationId": organization, "projectId": project,
+                           "serviceAccountId": service_account, "checkedAt": int(time.time() * 1000)},
+            "acceptResidualRisk": True, "acceptUnknownExternalUse": True,
+        }],
+    }
+
+
 def ask(terminal, question):
     print(question, end="", file=sys.stderr, flush=True)
     return terminal.readline().strip()
@@ -125,17 +163,10 @@ def main():
         sys.exit("The file is not a service account creation response with its key.")
 
     start = int(time.time()) // 86400 * 86400000
-    earlier = {}
     try:
-        previous_stores = settings.get("previousStores", [])
-        if not isinstance(previous_stores, list) or (same_day and reused and not previous_stores):
+        if same_day and reused and not settings.get("previousStores"):
             raise ValueError("previous stores required for reuse")
-        for previous in previous_stores:
-            for attempt, tokens in check_previous_store(previous, key["value"], start):
-                if not isinstance(tokens, str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,18})", tokens):
-                    raise ValueError("unmeasured usage")
-                if earlier.setdefault(attempt, tokens) != tokens:
-                    raise ValueError("conflicting usage")
+        earlier = earlier_usage(settings, key["value"], start)
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
         sys.exit("An earlier protected store of this credential is unreadable, in use or has unresolved submissions. Nothing was stored.")
 
@@ -164,20 +195,8 @@ def main():
     except (OSError, ValueError):
         sys.exit("The issued key could not read the approved model. Nothing was stored.")
 
-    checked = {"method": "openai-project-key-metadata-v1", "organizationId": organization, "projectId": project,
-               "serviceAccountId": issued["id"], "checkedAt": int(time.time() * 1000)}
-    json.dump({
-        "model": model, "localApiKey": local_key, "strategy": "priority_order", "allowColdStart": True,
-        "conversation": True, "resumeAfterIdle": True, **({"sameDayAdmission": True, "previousUsage": {"windowStart": start, "tokens": str(sum(map(int, earlier.values())))}} if same_day else {}), "reasoningEffort": settings["reasoningEffort"],
-        "inputPaddingPercent": settings["inputPaddingPercent"], "maxBodyBytes": settings["bodyBytes"],
-        "maxCompletionTokens": settings["maxCompletionTokens"],
-        "credentialInventory": {"storeDigests": observed["storeDigests"]},
-        "connections": [{
-            "openAiOrganizationId": organization, "projectId": project, "issuance": {"object": issued["object"], "api_key": key},
-            "nominalTokens": settings["nominalTokens"], "localCap": settings["localCap"],
-            "safetyMargin": settings["safetyMargin"], "scopeCheck": checked, "acceptResidualRisk": True, "acceptUnknownExternalUse": True,
-        }],
-    }, sys.stdout)
+    json.dump(document(settings, local_key, model, organization, project, issued["id"], key, observed, start,
+                       sum(map(int, earlier.values()))), sys.stdout)
 
 
 if __name__ == "__main__":

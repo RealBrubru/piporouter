@@ -100,7 +100,8 @@ export function asEventStream(json) {
 }
 
 /**
- * `lanes[name].maxCompletionTokens` is the approved output limit. `conversations` keeps which
+ * `lanes[name].maxCompletionTokens` is the approved output limit. `label` is a second name that a client can
+ * show and send. It selects the same lane, which only ever sees its own model id. `conversations` keeps which
  * resource owns each automatic conversation: `get(id)` and `set(id, { resource, model, binding })`.
  */
 export function createAgentIngress(operational, lanes, { conversations, isApproved }) {
@@ -192,7 +193,7 @@ export function createAgentIngress(operational, lanes, { conversations, isApprov
       if (!isApproved()) return refusal(403, "agent_access_not_approved");
       const input = await request.json().catch(() => null);
       if (input?.model === AUTOMATIC_MODEL) return automatic(request, input);
-      const name = Object.keys(lanes).find(item => lanes[item].model === input?.model);
+      const name = Object.keys(lanes).find(item => input?.model && [lanes[item].model, lanes[item].label].includes(input.model));
       return name ? exclusively([name], request.signal, () => submit(request, input, name)) : refusal(404, "agent_model_unknown");
     },
   };

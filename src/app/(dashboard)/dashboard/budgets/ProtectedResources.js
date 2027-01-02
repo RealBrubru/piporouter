@@ -8,8 +8,9 @@ import Button from "@/shared/components/Button";
 import Card from "@/shared/components/Card";
 import Input from "@/shared/components/Input";
 import Modal from "@/shared/components/Modal";
+import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import ChangeDialog from "./ChangeDialog";
-import { cannotReopen, errorText, names, nanoToUsd, outcomes, reasonText, setup, usdToNano } from "./resourceText";
+import { cannotReopen, errorText, names, nanoToUsd, outcomes, reasonText, setup, setupCommand, usdToNano } from "./resourceText";
 
 const Command = ({ children }) => <code data-i18n-skip="" className="mt-1 block overflow-x-auto rounded-lg bg-surface-3 px-3 py-2 text-xs">{children}</code>;
 
@@ -30,20 +31,43 @@ function Meter({ label, note, used, limit, format }) {
   </div>;
 }
 
-function Setup({ resource, storesDeclared }) {
-  const { needs, command } = setup[resource];
+/** Collects what is not secret and gives one command. The keys are typed only where that command runs. */
+function Setup({ resource, storesDeclared, locale }) {
+  const { about, needs, limits } = setup[resource];
+  const [values, setValues] = useState({ daily: "", monthly: "", until: "" });
+  const { copied, copy } = useCopyToClipboard();
+  const command = setupCommand(resource, values), started = Object.values(values).every(Boolean);
+  const usd = value => formatUsd(usdToNano(value), locale, { nano: true });
+  const field = (name, label, props) => <Input key={name} id={"setup-" + name} label={t(label)} value={values[name]} inputMode="decimal" {...props}
+    onChange={event => setValues({ ...values, [name]: event.target.value })} />;
   return <details className="rounded-lg bg-surface-2 p-3 text-sm">
-    <summary className="cursor-pointer font-medium">{t("How to set it up")}</summary>
+    <summary className="cursor-pointer font-medium">{t("Set up")}</summary>
+    <p className="mt-3">{t(about)}</p>
     <ol className="mt-3 list-decimal space-y-3 pl-5">
       <li>{t("Have ready:")}
         <ul className="mt-1 list-disc pl-5">{needs.map(text => <li key={text}>{t(text)}</li>)}</ul>
-        {resource === "openai" && <p className="mt-1">{t(storesDeclared ? "The databases are already declared." : "No database is declared yet: fill in openai.conventionalStores in runtime/settings.json.")}</p>}
+        {resource !== "openrouter" && !storesDeclared && <p className="mt-1">{t("If another PipoRouter on this server stores its data in a different folder or container, declare it first in openai.conventionalStores.")}</p>}
       </li>
-      <li>{t("In the gateway folder on the server, run this and type the keys only when it asks:")}
-        <Command>./manage stop && {command}; ./manage start</Command></li>
-      <li>{t("Come back here and refresh. The limits and the automatic order can then be approved on this page.")}</li>
+      {limits && <li>{t("Choose your limits:")}
+        <div className="mt-2 grid gap-3 sm:grid-cols-3">
+          {field("daily", "Daily budget (USD)")}
+          {field("monthly", "Monthly budget (USD)")}
+          {field("until", "Ends on (UTC)", { type: "date", inputMode: undefined })}
+        </div>
+        <p className="mt-2 text-text-muted">{t("It stops when that day starts, at most 31 days ahead, and does not renew. The balance and the charge at OpenAI stay unknown, and OpenAI can charge after the credits run out.")}</p>
+        {started && !command && <p role="alert" className="mt-1 text-red-600 dark:text-red-400">{t("Check the values.")} {t("The daily budget cannot be above the monthly one, and the date must be in the next 31 days.")}</p>}
+      </li>}
+      <li>{t("In the gateway folder on the server, run:")}
+        {command ? <><Command>{command}</Command>
+          <Button type="button" size="sm" variant="secondary" className="mt-2" onClick={() => copy(command)}>{t(copied ? "Copied" : "Copy")}</Button></>
+          : <p className="mt-1 text-text-muted">{t("The command appears here when the limits are filled in.")}</p>}
+        {resource === "openrouter" ? <p className="mt-2">{t("It asks for the key and your approval.")}</p>
+          : <p className="mt-2">{t("It asks for the Admin key, finds the organization and the project, and reuses your key or creates a dedicated one. Nothing is created or stored before your approval.")}</p>}
+        {limits && command && <p className="mt-1">{t("You will be asked to approve:")} {usd(values.daily)} {t("a day")}, {usd(values.monthly)} {t("a month")}.</p>}
+      </li>
+      <li>{t("Come back here and refresh. The other resources pause only for the last step.")}</li>
     </ol>
-    <p className="mt-3 text-text-muted">{t("Keys are never typed, shown or stored in this Dashboard. The other resources keep their setup.")}</p>
+    <p className="mt-3 text-text-muted">{t("Keys are never typed, shown or stored in this Dashboard.")}</p>
   </details>;
 }
 
@@ -125,7 +149,7 @@ function Resource({ item, locale, at, storesDeclared, onEdit, onReopen, onResolv
       <p className="mt-1 text-text-muted">{t(next)}</p>
       {command && <Command>{command}</Command>}
     </div>}
-    {!item.provisioned ? <Setup resource={item.resource} storesDeclared={storesDeclared} /> : <>
+    {!item.provisioned ? <Setup resource={item.resource} storesDeclared={storesDeclared} locale={locale} /> : <>
       {item.resource === "openrouter" && <>
         <Meter label="Submissions today" used={item.submissions.used} limit={item.submissions.limit} format={number} />
         <Meter label="Daily budget" used={item.used.daily} limit={item.limits?.dailyNanoUsd} format={nano} note={t("The approved price is zero. This is a second barrier.")} />

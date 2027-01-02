@@ -65,7 +65,7 @@ async function main() {
       Number.isFinite(safetyMargin) && safetyMargin > 0 && safetyMargin < 1 &&
       acceptResidualRisk === true && acceptUnknownExternalUse === true;
     const { isOpenAiGuardProfile } = await import("../src/lib/quota/openAiGuardEstimate.js");
-    const { OPENAI_SCOPE_CHECK } = await import("../src/lib/quota/openAiProtectedRequest.js");
+    const { validScopeMethod } = await import("../src/lib/quota/openAiProtectedRequest.js");
     if (!isOpenAiGuardProfile(profile) || typeof localApiKey !== "string" || (!/^[a-f0-9]{64}$/.test(localApiKey) && !validProtectedGatewayKey(localApiKey)) ||
         (resumeAfterIdle !== undefined && (typeof resumeAfterIdle !== "boolean" || !multi || input.connections.length !== 1)) ||
         (sameDayAdmission !== undefined && (sameDayAdmission !== true || !resumeAfterIdle ||
@@ -74,7 +74,7 @@ async function main() {
         Boolean(resumeAfterIdle) !== (credentialInventory !== undefined) ||
         (credentialInventory !== undefined && (!Array.isArray(credentialInventory?.storeDigests) ||
           !credentialInventory.storeDigests.length || !credentialInventory.storeDigests.every(store => /^[a-f0-9]{64}$/.test(store)) ||
-          !input.connections?.every(entry => entry?.scopeCheck?.method === OPENAI_SCOPE_CHECK &&
+          !input.connections?.every(entry => validScopeMethod(entry?.scopeCheck?.method) &&
             entry.scopeCheck.organizationId === entry.openAiOrganizationId && entry.scopeCheck.projectId === entry.projectId &&
             typeof entry.scopeCheck.serviceAccountId === "string" && /^[A-Za-z0-9_-]{1,120}$/.test(entry.scopeCheck.serviceAccountId) &&
             Number.isSafeInteger(entry.scopeCheck.checkedAt) && entry.scopeCheck.checkedAt >= entry.issuance?.api_key?.created_at * 1000 &&

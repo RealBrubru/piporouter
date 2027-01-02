@@ -27,7 +27,8 @@ CONTEXT = 64_000
 def entry(settings, port):
     models = {"openrouter": "openrouter/nvidia/nemotron-3.5-lightning:free",
               "openai": (settings.get("openai") or {}).get("model"), "openai-credits": (settings.get("openaiCredits") or {}).get("model")}
-    names = ["piporouter/auto", *(model for name, model in models.items() if model and (root / "runtime" / STORES[name] / "db/data.sqlite").is_file())]
+    labels = json.loads((root / "source/src/lib/routing/modelLabels.json").read_text())
+    names = ["piporouter/auto", *(labels.get(model, model) for name, model in models.items() if model and (root / "runtime" / STORES[name] / "db/data.sqlite").is_file())]
     return {NAME: {"name": "PipoRouter", "base_url": f"http://127.0.0.1:{port}/agent/v1", "api_mode": "chat_completions",
                    "key_cmd": "cat " + shlex.quote(str(root / "runtime/client.key")),
                    "session_affinity_header": "x-piporouter-conversation", "discover_models": False,

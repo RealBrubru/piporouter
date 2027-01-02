@@ -34,6 +34,7 @@ vi.setConfig({ testTimeout: 40_000, hookTimeout: 60_000 });
 
 const free = "nvidia/nemotron-3.5-lightning:free", luna = "gpt-5.6-luna", inventoryStore = "a".repeat(64);
 const MODELS = { openrouter: "openrouter/" + free, openai: "openai/" + luna, "openai-credits": "openai-credits/" + luna };
+const LABELS = JSON.parse(readFileSync(resolve("..", "src/lib/routing/modelLabels.json"), "utf8"));
 const STORES = { openrouter: "protected", openai: "openai", "openai-credits": "openai-credits" };
 const KEYS = { openrouter: "budget-pilot-local", openai: "pilot-local", "openai-credits": "budget-pilot-local" };
 const localKey = "pr-protected-" + randomBytes(32).toString("hex");
@@ -121,7 +122,7 @@ async function open() {
     await lane.start();
     if (lane.reason() !== null) throw new Error(name + ": " + lane.reason());
     const section = { openrouter: current, openai: current.openai, "openai-credits": current.openaiCredits }[name];
-    lanes[name] = { ...lane, model: MODELS[name], maxBodyBytes: section.bodyBytes, maxCompletionTokens: section.maxCompletionTokens, ...(name === "openai-credits" ? { forwardAs: "openai" } : {}) };
+    lanes[name] = { ...lane, model: MODELS[name], label: LABELS[MODELS[name]], maxBodyBytes: section.bodyBytes, maxCompletionTokens: section.maxCompletionTokens, ...(name === "openai-credits" ? { forwardAs: "openai" } : {}) };
   }
   const operational = createOperationalGateway(lanes, "openrouter", { readAutomatic: () => saved().automatic ?? null, readRevision: name => automaticResourceRevision(state, name, saved()) });
   const ingress = createAgentIngress(operational, lanes, { conversations, isApproved: () => Boolean(saved().agent) });
@@ -409,6 +410,18 @@ describe("a full agent on the protected resources", () => {
     });
   });
 
+  it.each(["openai", "openai-credits"])("serves %s by its friendly name, with the same id, ledger and refusals", async name => {
+    await enabled();
+    for (const model of [LABELS[MODELS[name]], MODELS[name]]) {
+      const response = await send(turn(model, { stream: false }));
+      expect([response.status, response.headers.get("x-piporouter-model"), response.json.model]).toEqual([200, MODELS[name], model]);
+    }
+    expect(bodies.map(body => body.model)).toEqual([luna, luna]);
+    expect(spent(name)).toEqual(["measured", "measured"]);
+    expect(spent(name === "openai" ? "openai-credits" : "openai")).toEqual([]);
+    for (const model of ["GPT-5.6 Luna", undefined, null]) expect((await send(turn(model))).json.error.code).toBe("agent_model_unknown");
+  });
+
   it("keeps the status of a refusal before the dispatch", async () => {
     await enabled();
     expect((await send(turn(MODELS.openrouter))).status).toBe(200);
@@ -478,6 +491,8 @@ describe("./manage hermes", () => {
     mkdirSync(join(home, "profiles/trader"), { recursive: true });
     for (const store of ["protected", "openai"]) { mkdirSync(join(instance, "runtime", store, "db"), { recursive: true }); writeFileSync(join(instance, "runtime", store, "db/data.sqlite"), ""); }
     copyFileSync(resolve("..", "scripts/hermes-dogfood/connect.py"), join(instance, "connect.py"));
+    mkdirSync(join(instance, "source/src/lib/routing"), { recursive: true });
+    copyFileSync(resolve("..", "src/lib/routing/modelLabels.json"), join(instance, "source/src/lib/routing/modelLabels.json"));
     writeFileSync(join(instance, "runtime/settings.json"), JSON.stringify({ ...settings, agent: { version: "agent-access-v1" } }));
     writeFileSync(join(instance, "runtime/client.key"), localKey);
     writeFileSync(join(home, "profiles/trader/config.yaml"), original);
@@ -488,8 +503,8 @@ describe("./manage hermes", () => {
     writeFileSync(join(home, "config.yaml"), text, { mode: 0o600 });
     const { status, stdout, stderr } = run("on");
     expect(status, stderr).toBe(0);
-    for (const model of ["piporouter/auto", MODELS.openrouter, MODELS.openai]) expect(stdout).toContain(model);
-    expect(stdout).not.toContain("openai-credits"); // not provisioned here
+    for (const model of ["piporouter/auto", MODELS.openrouter, "GPT-5.6 Luna — Daily Quota"]) expect(stdout).toContain(model);
+    expect(stdout).not.toContain("API Credits"); // not provisioned here
     const changed = readFileSync(join(home, "config.yaml"), "utf8");
     expect(changed).toContain("key_cmd: cat " + join(instance, "runtime/client.key"));
     expect(changed).not.toContain(localKey);

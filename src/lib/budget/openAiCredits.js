@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { writeReservation } from "../db/repos/reservationTransaction.js";
+import { OPENAI_KEY_LISTING } from "../quota/openAiProtectedRequest.js";
 import { firstCarriedDay, retainedSql } from "../quota/retainedExposure.js";
 
 // API credits of one OpenAI organization, spent through the Budget Manager.
@@ -14,6 +15,7 @@ const RESOURCES = "openAiCreditResources";
 const AUTHORIZATIONS = "openAiCreditAuthorizations";
 const HISTORY = "openAiCreditAuthorizationHistory";
 export const OPENAI_ISSUANCE = "openai-project-service-account-issuance-v1";
+const validMethod = method => method === OPENAI_ISSUANCE || method === OPENAI_KEY_LISTING;
 const ID = /^[A-Za-z0-9_-]{1,120}$/;
 const MODEL = /^[a-z0-9][a-z0-9_.:-]{0,100}$/i;
 const AMOUNT = /^[1-9][0-9]{0,17}$/;
@@ -52,7 +54,7 @@ export function validCreditAuthorization(value) {
 
 export function saveCreditIdentity(db, connectionId, identity) {
   const { method, organizationId, projectId, apiKeyId, serviceAccountId, model, checkedAt, credentialExpiresAt } = identity ?? {};
-  if (method !== OPENAI_ISSUANCE || !time(checkedAt) ||
+  if (!validMethod(method) || !time(checkedAt) ||
       (credentialExpiresAt !== null && (!time(credentialExpiresAt) || credentialExpiresAt <= checkedAt)) ||
       typeof model !== "string" || !MODEL.test(model) ||
       ![organizationId, projectId, apiKeyId, serviceAccountId].every(value => typeof value === "string" && ID.test(value))) {
@@ -66,7 +68,7 @@ export function saveCreditIdentity(db, connectionId, identity) {
 export function assertCreditIdentity(db, connectionId, at) {
   const identity = read(db, RESOURCES, connectionId);
   const row = db.get("SELECT data FROM providerConnections WHERE id=?", [connectionId]);
-  if (!row || identity?.method !== OPENAI_ISSUANCE || !time(identity.checkedAt) || identity.checkedAt > at ||
+  if (!row || !validMethod(identity?.method) || !time(identity.checkedAt) || identity.checkedAt > at ||
       (identity.credentialExpiresAt !== null && (!time(identity.credentialExpiresAt) || at >= identity.credentialExpiresAt)) ||
       identity.credentialDigest !== createHash("sha256").update(JSON.parse(row.data).apiKey ?? "").digest("hex")) {
     throw new Error("credit_identity_unverified");
