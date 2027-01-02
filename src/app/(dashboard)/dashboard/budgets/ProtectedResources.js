@@ -237,7 +237,7 @@ export default function ProtectedResources({ state: { data, error }, locale, onC
   ] : review.type === "retain_unresolved" ? retained({ current, proposed }) : review.type === "automatic" ? [["Order", ...[current, proposed].map(item => item.order.map(name => t(names[name] ?? name)).join(", ") || t("Off"))]] : [];
   if (!data) return <Card title={t("Protected resources")} icon="hub">
     {!error ? <p role="status">{t("Loading…")}</p> : error === "control_not_configured"
-      ? <p>{t("This Dashboard is read-only. Connect it to the gateway's private socket to see every resource and approve changes here.")}</p>
+      ? <><p>{t("This Dashboard is read-only. Connect it to the gateway's private socket to see every resource and approve changes here.")}</p><Command>./manage dashboard on</Command></>
       : error === "gateway_unavailable" ? <><p role="alert">{t("The gateway did not answer. Check that it is running on the server.")}</p><Command>./manage start && ./manage status</Command></>
         : <p role="alert">{t(errorText(error))}</p>}
   </Card>;

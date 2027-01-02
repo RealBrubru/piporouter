@@ -1,0 +1,65 @@
+name: Dashboard setup
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/dashboard-control-setup]
+
+permissions:
+  contents: read
+
+jobs:
+  setup:
+    name: ${{ matrix.source }} ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [docker, native, none]
+        platform: [amd64, arm64]
+        include:
+          - platform: amd64
+            runner: ubuntu-24.04
+          - platform: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out the reviewed commit
+        shell: bash
+        run: |
+          git init -q
+          git fetch --no-tags https://github.com/RealBrubru/piporouter.git "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install a Docker PipoRouter from this commit
+        if: matrix.source == 'docker'
+        shell: bash
+        run: |
+          sh scripts/developer-preview/init-env.sh "$RUNNER_TEMP/ordinary.env"
+          export PIPOROUTER_PLATFORM=linux/${{ matrix.platform }} PIPOROUTER_REVISION="$GITHUB_SHA" PIPOROUTER_ENV_FILE="$RUNNER_TEMP/ordinary.env"
+          docker compose -p ordinary up -d --build --wait
+          docker ps --no-trunc --quiet --filter label=com.docker.compose.project=ordinary > "$RUNNER_TEMP/ordinary.id"
+          test -s "$RUNNER_TEMP/ordinary.id"
+      - name: Install a Native Linux PipoRouter from this commit
+        if: matrix.source == 'native'
+        run: sudo env PIPOROUTER_NATIVE_OFFLINE=1 sh scripts/developer-preview/install-native.sh "$GITHUB_SHA"
+      - name: Set up, repeat, adopt, break, restart and turn off the Dashboard
+        shell: bash
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for _ in {1..30}; do if systemctl --user list-units >/dev/null 2>&1; then break; fi; sleep 1; done
+          python3 -m venv "$RUNNER_TEMP/pipo-ci-tools"
+          "$RUNNER_TEMP/pipo-ci-tools/bin/pip" install -q 'uv==0.9.26'
+          export PATH="$RUNNER_TEMP/pipo-ci-tools/bin:$PATH"
+          bash tests/fixtures/dashboard-setup.sh ${{ matrix.source }}
+      - name: The ordinary installation was not changed
+        if: matrix.source != 'none'
+        shell: bash
+        run: |
+          if [[ -f $RUNNER_TEMP/ordinary.id ]]; then
+            test "$(docker ps --no-trunc --quiet --filter label=com.docker.compose.project=ordinary)" = "$(cat "$RUNNER_TEMP/ordinary.id")"
+          else
+            test "$(systemctl show -p NRestarts --value piporouter-native.service)" = 0
+          fi
+          curl --noproxy '*' -fsS http://127.0.0.1:20128/api/health

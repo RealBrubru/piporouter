@@ -106,7 +106,7 @@ cp -a src/mitm "$runtime/src/"
 for package in next node-forge node-machine-id sql.js playwright-core wreq-js @wreq-js; do
     cp -a "node_modules/$package" "$runtime/node_modules/"
 done
-cp scripts/developer-preview/start.cjs "$runtime/"
+cp scripts/developer-preview/start.cjs scripts/developer-preview/dashboard-control "$runtime/"
 test -f "$runtime/server.js" && test -f "$runtime/custom-server.js"
 (cd "$runtime" && node -e 'const db = new (require("better-sqlite3"))(":memory:"); db.close()')
 BUILD

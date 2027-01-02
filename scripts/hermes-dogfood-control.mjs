@@ -1,5 +1,6 @@
 // The Dashboard's only way into the gateway: a private Unix socket with a closed set of operations.
 // It reads the state, describes a change, applies one the owner confirmed, and updates the daily summary.
+// An incompatible change to these operations needs a new number in scripts/developer-preview/dashboard-control.
 // It never returns or accepts a credential, sends an inference, runs a command or edits a ledger entry.
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, rmSync } from "node:fs";

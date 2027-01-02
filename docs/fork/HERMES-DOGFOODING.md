@@ -184,6 +184,7 @@ From a clean checkout of the approved commit:
 (cd "$ROOT" && ./manage stop)
 scripts/hermes-dogfood/update --root "$ROOT"
 systemctl --user daemon-reload
+(cd "$ROOT" && ./manage start && ./manage dashboard on)   # the last one only if you use the Dashboard
 ```
 
 `update` copies the instance to `backups/update.*`, then replaces code, launchers and
@@ -535,36 +536,45 @@ After provisioning, each run saves a report without credentials or provider iden
 ## Dashboard
 
 **Optional and experimental.** The gateway works without it, and everything here can also be done
-with `./manage`. No installer sets it up: you connect it by hand, as below.
+with `./manage`. Turning it on sets up, approves and spends nothing.
 
-The Dashboard is a separate process with its own state, local administrative password
-and JWT secret. It has no provider egress and no access to Docker, the host or a
-credential. It shows and does one of two things:
+```sh
+cd "$ROOT"
+./manage dashboard on       # install, adopt or update
+./manage dashboard status   # address, connection to the gateway, and whether it needs an update
+./manage dashboard off      # stop it; its login and data are kept
+```
 
-| Mode | What it needs | What it does |
-| --- | --- | --- |
-| Read-only | `PIPOROUTER_PROTECTED_READ_DIR`, with `runtime/protected` mounted read-only | OpenRouter details and saved summaries |
-| Connected | Also `PIPOROUTER_PROTECTED_CONTROL_SOCKET`, with `runtime/control` mounted | Every resource, approved changes and summary updates |
+The command prints the address, the tunnel to open from your computer and where to read the
+password. It works the same on AMD64 and ARM64, with a Docker or a Native Linux PipoRouter.
+The gateway keeps running.
 
-### Connect an existing Dashboard
+### What the command does
 
-1. Update the gateway first, as in [Update an existing instance](#update-an-existing-instance),
-   and start it. It creates `runtime/control/admin.sock`.
-2. In the Dashboard's `docker run`, add the folder, not the socket, so a gateway restart
-   does not break it:
+- **It uses the PipoRouter program you already have**, from the Docker image or from
+  `/opt/piporouter-native`, when that program matches the gateway. It reads nothing of that
+  installation's data, login or keys and does not change it. Otherwise it builds the program from the
+  gateway's own source, once per version, in a few minutes. Preview 7 and earlier installations
+  take this second path, unless they have the gateway's exact commit.
+- **It adopts a Dashboard set up by hand** in `INSTANCE/admin`, with the unit `NAME-admin`. The
+  password, login and data stay, and no second Dashboard is created.
+- **You can repeat it.** With nothing to update, it changes nothing. Run it after each gateway
+  update.
+- **It goes back by itself.** The previous version is copied to `backups/dashboard.*` while
+  stopped. If the new one does not answer, the previous one is restored and started.
+- `--port PORT` changes the local port. The default is the gateway's port plus two, 24148.
+  `--build` builds from the gateway's source even when another program matches.
 
-   ```sh
-   --mount "type=bind,src=INSTANCE/runtime/control,dst=/control,readonly"
-   ```
+A native installation also runs in a container here, because the gateway already needs Docker. That
+keeps the same isolation in both cases.
 
-3. Add this line to the Dashboard's environment file and restart only the Dashboard, with
-   an image of the same commit:
+### Why it is a separate process
 
-   ```text
-   PIPOROUTER_PROTECTED_CONTROL_SOCKET=/control/admin.sock
-   ```
-
-To go back to read-only, remove both. The Dashboard must run as the same user as the gateway.
+The everyday Dashboard of PipoRouter talks to providers, holds their keys and has many more
+functions. This one can change financial limits, so it runs apart: no network, no Docker, no
+access to the host, a read-only program, its own login, and only two folders of the gateway, both
+mounted read-only. Its only way out is the gateway's private control socket, and its only way in is a relay
+on IPv4 loopback. Without that socket it only reads the OpenRouter details and saved summaries.
 
 ### What you can do in Budgets
 
@@ -608,10 +618,10 @@ and cannot send an inference. Keep the Dashboard on loopback.
 
 ### Access
 
-Bind the Dashboard relay to IPv4 loopback. Open an SSH tunnel such as
+The Dashboard answers only on IPv4 loopback. Open an SSH tunnel such as
 `ssh -NT -L 24148:127.0.0.1:24148 USER@HOST` and visit
-`http://127.0.0.1:24148/dashboard/budgets`. Sign in with the dedicated
-Dashboard password. Inference and every other settings write are rejected. The
+`http://127.0.0.1:24148/dashboard/budgets`. Sign in with its own password, the
+`INITIAL_PASSWORD` line of `INSTANCE/admin/runtime.env`. Inference and every other settings write are rejected. The
 OpenRouter details do not enter Usage & Analytics or Cost & Savings, which have a
 different scope and coverage.
 

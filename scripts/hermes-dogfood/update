@@ -71,4 +71,5 @@ cat <<DONE
 Updated $name to ${commit:0:12}. Nothing was started.
 Rollback, only before a new submission: $backup
 Next: systemctl --user daemon-reload && cd $root && ./manage start && ./manage status
+If you use its Dashboard, update it too: ./manage dashboard on
 DONE

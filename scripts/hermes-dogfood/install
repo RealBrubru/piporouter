@@ -101,3 +101,4 @@ Next:
   loginctl enable-linger "\$USER"
   cd $root && ./manage provision && ./manage start && ./manage status
 DONE
+[[ $provider != openrouter ]] || echo "Optional Dashboard, at any time: cd $root && ./manage dashboard on"

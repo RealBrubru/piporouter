@@ -57,6 +57,8 @@ resume_gateway() {
   exec 9>&-
   systemctl --user start "$unit" && echo "The gateway is running again." >&2
 }
+# The Dashboard mounts the OpenRouter store, so one that is running sees it only after a new start.
+refresh_dashboard() { systemctl --user try-restart "$name-admin.service" || true; }
 store_openrouter() {
   test ! -e runtime/protected
   python3 -B relay.py --dogfood "$port" -- docker run -i "${containers[@]}" "${relay_network[@]}" "$image" \
@@ -121,6 +123,7 @@ case ${1:-status} in
     assert_stopped
     test ! -e runtime/protected
     python3 provision.py | store_openrouter
+    refresh_dashboard
     ;;
   setup)
     # Guided setup of one resource. Every check, question and approval happens while the gateway runs.
@@ -136,7 +139,7 @@ case ${1:-status} in
     pause_gateway
     test ! -e "runtime/$store" || { echo "This resource is already set up. Nothing was changed." >&2; exit 1; }
     case $2 in
-      openrouter) store_openrouter <<< "$input" ;;
+      openrouter) store_openrouter <<< "$input"; refresh_dashboard ;;
       openai)
         jq -ce '.conventionalStores | arrays' <<< "$input" | store_conventional_stores
         # Not a pipe: its subshell would start the gateway again too early.
@@ -235,6 +238,10 @@ case ${1:-status} in
     exec 8>"$root/runtime/settings.lock"; flock -n 8
     docker run "${containers[@]}" --network none "$image" --no-warnings /code/scripts/hermes-dogfood-automatic.mjs "${@:2}"
     ;;
+  dashboard)
+    # Installs, updates or stops the optional Dashboard. The gateway keeps running.
+    exec bash "$root/source/scripts/hermes-dogfood/dashboard/control" "$root" "$name" "$port" "${@:2}"
+    ;;
   budgets)
     test "$#" = 4 && test "$4" = --approve
     values=$(python3 - "$2" "$3" <<'PY_USD'
@@ -281,7 +288,7 @@ PY_USD
     ' "$2"
     ;;
   *)
-    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|setup {openrouter|openai|openai-credits DAILY_USD MONTHLY_USD YYYY-MM-DD}|provision|provision-openai|provision-openai-credits [DAILY_USD MONTHLY_USD YYYY-MM-DD]|renew-openai-credits [YYYY-MM-DD]|recover [openai|openai-credits]|resolve {openai|openai-credits} [--approve]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|agent {on|off} [--approve]|hermes {on|off|refresh} [HERMES_HOME]|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
+    echo "Usage: manage {status|summary [YYYY-MM-DD|today]|operations|start|stop|restart|setup {openrouter|openai|openai-credits DAILY_USD MONTHLY_USD YYYY-MM-DD}|provision|provision-openai|provision-openai-credits [DAILY_USD MONTHLY_USD YYYY-MM-DD]|renew-openai-credits [YYYY-MM-DD]|recover [openai|openai-credits]|resolve {openai|openai-credits} [--approve]|openai-usage {separate|combined} [--approve]|automatic {off|RESOURCE,...} [--approve]|agent {on|off} [--approve]|hermes {on|off|refresh} [HERMES_HOME]|dashboard {status|on [--port PORT] [--build]|off}|budgets DAILY_USD MONTHLY_USD --approve|limits DAILY_NANO_USD MONTHLY_NANO_USD --approve|capacity MAX_OUTPUT SUBMISSIONS_PER_DAY --approve|continuations 0..3}" >&2
     exit 2
     ;;
 esac

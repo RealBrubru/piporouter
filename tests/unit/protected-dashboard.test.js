@@ -402,3 +402,11 @@ it("gives a setup command only for limits that the server accepts", async () => 
   for (const wrong of [["", "", ""], ["90", "5", "2027-01-16"], ["0", "5", "2027-01-16"], ["5", "90", "2027-01-02"], ["5", "90", "2027-02-03"], ["5", "90", "2027-02-31x"],
     ["5; rm", "90", "2027-01-16"], ["5", "90", "$(id)"]]) expect(command(...wrong)).toBe(null);
 });
+
+it("declares one control contract in the gateway, the Docker image and the native program", () => {
+  const read = path => readFileSync(resolve(import.meta.dirname, "../..", path), "utf8");
+  const contract = read("scripts/developer-preview/dashboard-control").trim();
+  expect(contract).toMatch(/^[1-9][0-9]*$/);
+  expect(read("Dockerfile.preview")).toContain(`com.piporouter.dashboard-control="${contract}"`);
+  expect(read("scripts/developer-preview/install-native.sh")).toContain('scripts/developer-preview/dashboard-control "$runtime/"');
+});

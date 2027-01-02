@@ -1,0 +1,189 @@
+#!/bin/bash
+# ./manage dashboard: the optional Dashboard of this gateway. "on" installs, adopts and updates it, and can be repeated.
+# It changes no resource, limit, approval or ledger, and the gateway keeps running.
+# With -E, a failure inside a function also restores the previous Dashboard.
+set -Eeuo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd)
+fail() { echo "$1" >&2; exit 1; }
+usage() { echo "Usage: manage dashboard {status|on [--port PORT] [--build]|off}" >&2; exit 2; }
+root=${1:?}; gateway=${2:?}; gateway_port=${3:?}; shift 3
+action=${1:-status}; (( $# == 0 )) || shift
+port='' build=''
+while (( $# )); do
+  case $action:$1 in
+    on:--port) (( $# >= 2 )) || usage; port=$2; shift 2 ;;
+    on:--build) build=1; shift ;;
+    *) usage ;;
+  esac
+done
+cd "$root"
+admin=$root/admin
+name=$gateway-admin
+units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+unit=$units/$name.service
+# An earlier manual setup has no port file and used the default.
+current_port=$((gateway_port + 2))
+[[ ! -f $admin/port ]] || IFS= read -r current_port < "$admin/port"
+: "${port:=$current_port}"
+[[ $port =~ ^[1-9][0-9]{3,4}$ ]] && (( port >= 1024 && port <= 65535 )) || fail "--port must be between 1024 and 65535."
+url=http://127.0.0.1:$port/dashboard/budgets
+
+contract=$(cat "$root/source/scripts/developer-preview/dashboard-control")
+commit=$(sed -n 's/^application=//p' "$root/runtime/source-checkpoint" 2>/dev/null || true)
+active() { systemctl --user is-active --quiet "$name.service"; }
+healthy() { curl -q --noproxy '*' -fsS --max-time 3 -o /dev/null "http://127.0.0.1:$port/api/health" 2>/dev/null; }
+# Asks the gateway from inside the Dashboard, the way the Budgets page does.
+connected() {
+  docker exec "$name" node -e '
+    const req = require("node:http").get({ socketPath: "/control/admin.sock", path: "/resources", timeout: 10000 }, res => {
+      res.resume(); process.exitCode = res.statusCode === 200 ? 0 : 1;
+    });
+    req.on("timeout", () => req.destroy(new Error())).on("error", () => { process.exitCode = 1; });' >/dev/null 2>&1
+}
+# Whether the installed program speaks the control contract of this gateway.
+current() {
+  local program=''
+  IFS= read -r program 2>/dev/null < "$admin/program" || true
+  if [[ -n $program ]]; then
+    [[ $(cat "$program/dashboard-control" 2>/dev/null) == "$contract" || $(cat "$program/../revision" 2>/dev/null) == "$commit" ]]
+  else
+    [[ $(docker image inspect --format '{{index .Config.Labels "com.piporouter.dashboard-control"}}' "$(cat "$admin/image")" 2>/dev/null) == "$contract" ||
+      $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(cat "$admin/image")" 2>/dev/null) == "$commit" ]]
+  fi
+}
+report() {
+  if ! active; then echo "Dashboard: off. Turn it on with ./manage dashboard on"; return; fi
+  if healthy; then echo "Dashboard: on, $url"; else echo "Dashboard: not answering. See: journalctl --user -u $name"; return 1; fi
+  if connected; then echo "Gateway: connected"
+  else echo "Gateway: not reachable. Start it with ./manage start; the Dashboard connects by itself."; fi
+  current || echo "Update: this Dashboard is older than the gateway. Run ./manage dashboard on"
+}
+
+case $action in
+  status) report; exit ;;
+  on|off) ;;
+  *) usage ;;
+esac
+exec 6>"$root/dashboard.lock"; flock -n 6 || fail "Another Dashboard command is running."
+if [[ $action == off ]]; then
+  [[ ! -f $unit ]] || systemctl --user disable --now "$name.service"
+  echo "Dashboard: off. Its login and data are kept in $admin. The gateway was not changed."
+  exit
+fi
+
+for tool in docker curl flock python3 ss tar; do command -v "$tool" >/dev/null || fail "Install $tool first."; done
+[[ ! -L $admin && ! -L $admin/data ]] || fail "$admin must not be a symbolic link."
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "The gateway's revision is unknown. Update it first."
+
+# The program comes from a PipoRouter already on this computer when it speaks the gateway's control contract.
+# Nothing of that installation is changed: only its program is used, never its data, login or keys.
+local_image() {
+  local id arch
+  arch=$(docker version --format '{{.Server.Arch}}')
+  while read -r id; do
+    if [[ $(docker image inspect --format '{{.Architecture}}' "$id") == "$arch" ]]; then echo "$id"; return; fi
+  done < <(docker image ls --quiet --no-trunc --filter label=org.opencontainers.image.title=PipoRouter --filter "label=$1")
+}
+native=${PIPOROUTER_NATIVE_PREFIX:-/opt/piporouter-native}
+native_is() {
+  [[ -f $native/app/start.cjs && -f $native/app/custom-server.js ]] || return 1
+  case $1 in
+    revision) [[ $(cat "$native/revision" 2>/dev/null) == "$commit" ]] ;;
+    contract) [[ $(cat "$native/app/dashboard-control" 2>/dev/null) == "$contract" ]] ;;
+  esac
+}
+image='' program=''
+if [[ -z $build ]]; then
+  image=$(local_image "org.opencontainers.image.revision=$commit")
+  if [[ -z $image ]] && native_is revision; then program=$native/app; fi
+  [[ -n $image$program ]] || image=$(local_image "com.piporouter.dashboard-control=$contract")
+  if [[ -z $image$program ]] && native_is contract; then program=$native/app; fi
+fi
+if [[ -n $program ]]; then
+  echo "Using the PipoRouter installed in $native."
+  # Same isolation as with Docker: the native program runs in the gateway's own image, without a network.
+  IFS= read -r image < "$root/runtime/runner-image"
+elif [[ -n $image ]]; then
+  echo "Using the PipoRouter image already on this computer."
+else
+  echo "Building the Dashboard from the gateway's own source. This takes a few minutes and happens once per version."
+  # The private modes of the instance would make the program unreadable inside the image.
+  tar -C "$root/source" --exclude=./node_modules --mode='u=rwX,go=rX' --owner=0 --group=0 -cf - . |
+    docker build -f Dockerfile.preview --build-arg "PIPOROUTER_REVISION=$commit" -t "$name:candidate" - ||
+    fail "The build failed. Nothing was changed."
+  image=$(docker image inspect --format '{{.Id}}' "$name:candidate")
+fi
+
+new=$(mktemp -d "$root/.dashboard.XXXXXXXX")
+trap 'rm -rf -- "$new"' EXIT
+install -m 700 "$here/serve" "$new/"
+install -m 600 "$here/relay.py" "$here/socket-forward.cjs" "$new/"
+printf '%s\n' "$image" > "$new/image"
+printf '%s\n' "$program" > "$new/program"
+printf '%s\n' "$port" > "$new/port"
+sed -e "s|@ROOT@|$root|g" -e "s|@NAME@|$name|g" "$here/dashboard.service" > "$new/unit"
+files=(serve relay.py socket-forward.cjs image program port)
+same=1
+for file in "${files[@]}"; do cmp -s "$new/$file" "$admin/$file" || same=''; done
+cmp -s "$new/unit" "$unit" || same=''
+if [[ -n $same ]] && active && healthy; then echo "Already up to date."; report; exit; fi
+
+was_active=''; if active; then was_active=1; fi
+# A port in use by anything but this Dashboard is refused before any change.
+if [[ -n $(ss -H -ltn "sport = :$port") ]] && [[ -z $was_active || $port != "$current_port" ]]; then
+  fail "Port $port is in use. Choose another one: ./manage dashboard on --port PORT"
+fi
+install -d -m 700 "$root/backups" "$units"
+backup=$(mktemp -d "$root/backups/dashboard.XXXXXXXX")
+existed=''; if [[ -d $admin ]]; then existed=1; fi
+changed=''
+rollback() {
+  trap - ERR
+  systemctl --user stop "$name.service" >/dev/null 2>&1 || true
+  if [[ -n $changed ]]; then
+    mv -- "$admin" "$backup/failed"
+    if [[ -n $existed ]]; then cp -a "$backup/admin" "$admin"; fi
+    if [[ -f $backup/unit ]]; then cp -a "$backup/unit" "$unit"; else systemctl --user disable "$name.service" >/dev/null 2>&1 || true; rm -f -- "$unit"; fi
+    systemctl --user daemon-reload || true
+  fi
+  if [[ -n $was_active ]]; then systemctl --user start "$name.service" || true; fi
+  echo "The Dashboard did not start and the previous state was restored. Details: $backup" >&2
+  exit 1
+}
+trap rollback ERR
+[[ ! -f $unit ]] || cp -a "$unit" "$backup/unit"
+[[ -z $was_active ]] || systemctl --user stop "$name.service"
+# Copied while stopped, so the login database is complete.
+if [[ -n $existed ]]; then cp -a "$admin" "$backup/admin"; fi
+changed=1
+install -d -m 700 "$admin" "$admin/data" "$admin/socket" "$admin/empty" "$root/runtime/control"
+# The password and session secret are generated once and never printed.
+[[ -e $admin/runtime.env ]] || sh "$root/source/scripts/developer-preview/init-env.sh" "$admin/runtime.env"
+for file in "${files[@]}"; do install -m "$(stat -c %a "$new/$file")" "$new/$file" "$admin/$file"; done
+install -m 600 "$new/unit" "$unit"
+systemctl --user daemon-reload
+systemctl --user enable "$name.service" >/dev/null 2>&1
+systemctl --user start "$name.service"
+for (( second = 0; second < ${PIPO_DASHBOARD_WAIT:-90}; second++ )); do if healthy; then break; fi; sleep 1; done
+healthy
+docker container inspect "$name" >/dev/null
+trap - ERR
+# Keeps the image in use and the previous one from being pruned. Only tags made here are replaced.
+if [[ $(docker image inspect --format '{{.Id}}' "$name:current" 2>/dev/null) != "$(docker image inspect --format '{{.Id}}' "$image")" ]]; then
+  if docker image inspect "$name:current" >/dev/null 2>&1; then
+    docker image rm "$name:previous" >/dev/null 2>&1 || true
+    docker tag "$name:current" "$name:previous"
+  fi
+  docker tag "$image" "$name:current"
+fi
+docker image rm "$name:candidate" >/dev/null 2>&1 || true
+report
+cat <<DONE
+From your computer: ssh -NT -L $port:127.0.0.1:$port USER@SERVER, then open $url
+Password: the INITIAL_PASSWORD line of $admin/runtime.env. Read it privately.
+No resource was set up or approved. Backup: $backup
+DONE
+if [[ $(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null) != yes ]]; then
+  echo 'To keep it running after you log out: loginctl enable-linger "$USER"'
+fi

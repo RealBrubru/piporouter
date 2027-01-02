@@ -95,7 +95,7 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | Operational Smart Router — unified gateway | Choose among approved text resources by the owner's order, and count the organization's shared allowance apart from the local cap | Issue #37, merged in PR #42. Homologated in operation by the owner on 2026-12-30 with one real automatic selection, answered by OpenRouter. An automatic selection answered by OpenAI is not homologated yet. [Runbook](HERMES-DOGFOODING.md#let-the-gateway-choose) · [Contract](PROTECTED-GATEWAY.md#automatic-selection). |
 | Protected resources on the Dashboard | See every protected resource, approve limits and the automatic order, and update the daily summary in Budgets | Issue #38, merged in PR #43. Homologated in operation by the owner on 2026-12-30, in the existing gateway and Dashboard. Setup and recovery after an abrupt exit still need the server. [Runbook](HERMES-DOGFOODING.md#dashboard) · [Contract](PROTECTED-GATEWAY.md#control-socket). |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
-| Preview 7 — One gateway | Publish everything since preview 6: the three protected resources, the main Hermes, the guided setup and recovery | Candidate in `release/preview-7`, without a tag or release. Munito (PR #32) is not included. [Release notes](RELEASE-PREVIEW-7.md) · [Acceptance](#preview-7-acceptance) |
+| Preview 7 — One gateway | Publish everything since preview 6: the three protected resources, the main Hermes, the guided setup and recovery | Published on 2027-01-02 as `v0.1.0-preview.7`, commit `8aee993`. Munito (PR #32) is not included. [Release notes](RELEASE-PREVIEW-7.md) · [Acceptance](#preview-7-acceptance) |
 | Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
 | 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
 | 7.4b — Cost & Savings dashboard | Show expenses, reference prices and independent usage for one closed UTC day | Completed and accepted in the read-only administrative scope. ARM64 development upgrade verified at `31b665d`. [Dashboard contract](COST-AND-SAVINGS.md#74b-administrative-dashboard) |
@@ -194,7 +194,52 @@ provisioned. The OpenRouter Hermes instance is the target.
    [Procedure](HERMES-DOGFOODING.md#add-openai) ·
    [Contract](PROTECTED-GATEWAY.md#evidence-of-a-project-keys-identity)
 
+### Next cycle — simple to install and operate
+
+Product principle: simple outside, sophisticated inside. Somebody who installs PipoRouter for the
+first time should use the protected resources without the manual steps of our own instance. Order
+proposed on 2027-01-02, to be confirmed by the owner:
+
+1. **Simpler installation and operation.** First increment: `./manage dashboard on`, in
+   [acceptance](#dashboard-setup-acceptance). Next: one command that also installs the gateway, which
+   today needs a Git checkout, a Hermes source tree and its Python.
+2. **Limits of the second organization on the Dashboard.** Lower or raise them inside the approved
+   budget and date, with the ledger and earlier approvals kept.
+3. **Recovery after an abrupt exit**, without the server, and reopening the personal OpenAI
+   resource on the same UTC day. Each submission with an unknown result still needs its own review.
+4. **Automatic fallback only after a refusal proven to be before dispatch.** Anything that may have been
+   sent stays unknown and is never sent again.
+5. **Real streaming and agent compatibility**: token by token in the OpenAI lanes, then the
+   Responses API and images.
+
+Issue #46 stays open until a real guided setup of a new resource is homologated. The resources in
+operation will not be provisioned again only for that test.
+
+### Dashboard setup acceptance
+
+CI runs [`dashboard-setup.sh`](../../tests/fixtures/dashboard-setup.sh) on native AMD64 and ARM64 runners, in
+three situations: with a Docker PipoRouter, with a Native Linux one, and with none. It uses the
+real systemd user manager, a gateway without resources and no provider.
+
+| Criterion | Evidence |
+| --- | --- |
+| One command, with no container, variable or socket to configure | CI, all six jobs |
+| The existing Docker or native program is reused, and its installation is not changed | CI, Docker and native jobs |
+| Without a matching program, it is built from the gateway's source | CI, jobs with none |
+| Repeating the command changes nothing | CI |
+| A Dashboard set up by hand is adopted with its login and data | CI |
+| A failed update restores the previous Dashboard, and a busy port changes nothing | CI |
+| No network, no Docker access, loopback only, private files, login required | CI |
+| No resource, limit or approval is created or changed | CI |
+| Adoption of the Dashboard in operation | Pending. After review, in the owner's instance |
+
 ### Preview 7 acceptance
+
+**Published on 2027-01-02.** The tag `v0.1.0-preview.7` is on `8aee993`, the release workflow passed
+and the website serves its installers. Issue #1 is closed. The gateway and the Dashboard in operation were
+updated to that commit on the same day: the three resources are available, the automatic
+order is still approved, and the credentials, policies, ledgers, conversations and both
+Hermes profiles are unchanged. No inference was sent.
 
 CI runs on native GitHub runners when `release/preview-7` is pushed. Nothing uses a real provider.
 "Passed" refers to the six jobs of the [latest candidate run](https://github.com/RealBrubru/piporouter/actions/workflows/preview-7.yml).
@@ -230,7 +275,8 @@ made it fail every time, the complete test passed in both runs.
 - Settle a retained exposure with attributable provider evidence, if OpenAI offers any for one
   request.
 - Change the limits of the second organization. They are fixed once provisioned.
-- A versioned installer for the Dashboard process, which is still set up by hand.
+- A link between the everyday Dashboard and the protected one, so that the user does not have to
+  know two addresses.
 
 ### Unified gateway backlog
 

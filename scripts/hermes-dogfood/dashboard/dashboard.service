@@ -1,0 +1,14 @@
+[Unit]
+Description=PipoRouter Dashboard of the protected gateway
+
+[Service]
+Type=simple
+ExecStart=@ROOT@/admin/serve @NAME@
+ExecStopPost=-/usr/bin/env docker stop --time 10 @NAME@
+TimeoutStopSec=25
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

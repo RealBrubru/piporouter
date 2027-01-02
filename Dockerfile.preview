@@ -46,7 +46,8 @@ RUN --network=none --mount=from=security-packages,source=/patches,target=/patche
 ARG PIPOROUTER_REVISION=unknown
 LABEL org.opencontainers.image.title="PipoRouter" \
       org.opencontainers.image.version="0.1.0-preview.7" \
-      org.opencontainers.image.revision="${PIPOROUTER_REVISION}"
+      org.opencontainers.image.revision="${PIPOROUTER_REVISION}" \
+      com.piporouter.dashboard-control="1"
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=20128 DATA_DIR=/app/data PIPOROUTER_LOCKED_RUNTIME=1
 WORKDIR /app
 COPY --from=builder /app/.next/standalone ./

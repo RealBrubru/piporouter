@@ -1,0 +1,46 @@
+#!/bin/bash
+# The Dashboard process: no network, no Docker, no host access. A loopback relay is its only way in,
+# and the gateway's private control socket its only way out.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")"
+admin=$PWD
+name=${1:?}
+runtime=$(cd ../runtime && pwd)
+IFS= read -r image < image
+IFS= read -r port < port
+IFS= read -r program < program || true
+# Before OpenRouter is set up there is no store to show. ./manage setup starts the Dashboard again afterwards.
+store=$runtime/protected
+[[ -d $store ]] || store=$admin/empty
+mounts=(--mount "type=bind,src=$admin/data,dst=/data" --mount "type=bind,src=$admin/socket,dst=/relay"
+  --mount "type=bind,src=$store,dst=/protected,readonly" --mount "type=bind,src=$runtime/control,dst=/control,readonly")
+[[ -z $program ]] || mounts+=(--mount "type=bind,src=$program,dst=/app,readonly")
+rm -f -- socket/http.sock
+# Docker removes the previous container a moment after it stops.
+for _ in {1..50}; do docker container inspect "$name" >/dev/null 2>&1 || break; sleep .2; done
+# The fixed values come after the private file, so they also apply to an earlier manual setup.
+docker run -d --rm --pull never --name "$name" --network none --user "$(id -u):$(id -g)" --read-only \
+  --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777 --cap-drop ALL --security-opt no-new-privileges:true \
+  "${mounts[@]}" --env-file runtime.env -e NODE_ENV=production -e NEXT_TELEMETRY_DISABLED=1 \
+  -e HOSTNAME=127.0.0.1 -e PORT=20128 -e DATA_DIR=/data -e HOME=/tmp -e PIPOROUTER_LOCKED_RUNTIME=1 \
+  -e PIPOROUTER_PROTECTED_READ_DIR=/protected -e PIPOROUTER_PROTECTED_CONTROL_SOCKET=/control/admin.sock \
+  -e MODEL_CATALOG_SYNC=off -e ENABLE_REQUEST_LOGS=false -e OBSERVABILITY_ENABLED=false \
+  -e QUOTA_COLLECTOR_ENABLED=false -e OPENROUTER_DISCOVERY_ENABLED=false \
+  --workdir /app "$image" node --require ./start.cjs custom-server.js >/dev/null
+trap 'docker stop --time 10 "$name" >/dev/null 2>&1 || true' EXIT
+trap 'exit 0' TERM INT
+docker exec -d "$name" node -e "$(cat socket-forward.cjs)"
+for _ in {1..200}; do
+  if [[ -S socket/http.sock ]] && curl -q -fsS --max-time 2 --unix-socket socket/http.sock -o /dev/null http://127.0.0.1/api/health 2>/dev/null; then
+    # A relative path: the full one can exceed the length limit of a Unix socket.
+    python3 -B relay.py socket/http.sock "$port" &
+    docker wait "$name" >/dev/null &
+    # Either one ending ends the service, and systemd starts both again.
+    wait -n || true
+    exit 1
+  fi
+  docker container inspect "$name" >/dev/null 2>&1 || exit 1
+  sleep .3
+done
+exit 1
