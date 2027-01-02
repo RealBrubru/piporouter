@@ -5,7 +5,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
-release_revision=38586ce033109f2e1d598505e44f5743cceb39a9
+release_revision=56d5d7f53d1ba5c51d4534b675a91f4a111da436
 generate_secrets() {
     sh -s -- "$1" <<'PIPOROUTER_INIT_ENV'
 #!/bin/sh

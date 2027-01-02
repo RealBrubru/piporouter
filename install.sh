@@ -3,7 +3,7 @@
 set -eu
 export GIT_NO_REPLACE_OBJECTS=1
 umask 077
-revision=38586ce033109f2e1d598505e44f5743cceb39a9
+revision=56d5d7f53d1ba5c51d4534b675a91f4a111da436
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
 if [ "${1:-}" = "--native" ]; then

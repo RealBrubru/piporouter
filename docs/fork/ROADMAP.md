@@ -197,8 +197,8 @@ provisioned. The OpenRouter Hermes instance is the target.
 ### Preview 7 acceptance
 
 CI runs on native GitHub runners when `release/preview-7` is pushed. Nothing uses a real provider.
-"Passed" refers to [run 53297653584](https://github.com/RealBrubru/piporouter/actions/runs/53297653584)
-on 2027-01-02, at `e05e4be`, with all six jobs successful. Its installers pin `38586ce`.
+"Passed" refers to the six jobs of the [latest candidate run](https://github.com/RealBrubru/piporouter/actions/workflows/preview-7.yml).
+The installers pin `56d5d7f`. A candidate without six successful jobs must not be published.
 
 | Issue | Criterion | State |
 | --- | --- | --- |
@@ -209,6 +209,7 @@ on 2027-01-02, at `e05e4be`, with all six jobs successful. Its installers pin `3
 | #1 | Independent installation on a real AMD64 server | Approved by a contributor in the issue on 2026-12-17, with an earlier preview |
 | #46 | Guided setup, resource names and refresh of existing Hermes profiles in operation | Accepted on 2027-01-02 at `228ea95` |
 | #46 | The setup finds a new Docker installation and asks only for a confirmation. A native one that the user cannot read is shown, not ignored | Passed |
+| #46 | An earlier key is reused only when every installation found was checked. Otherwise the same approval creates a new dedicated key | Covered by unit tests |
 | #46 | Several, stopped, unreadable or missing installations: the owner chooses, and at least one is required | Covered by unit tests |
 | #46 | A real setup of a new resource with this version | Pending. Needs the owner's authorization |
 

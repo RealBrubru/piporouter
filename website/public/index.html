@@ -65,7 +65,7 @@
           <summary>Verified Install</summary>
           <pre tabindex="0"><code>(d=$(mktemp -d) &amp;&amp; cd &quot;$d&quot; &amp;&amp;
   curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.7/install.sh -o install.sh &amp;&amp;
-  printf &#x27;%s  install.sh\n&#x27; &#x27;8404f77524ee623b48d57398d011c8ecf720d5c411ddb54adf2a653d9e37c13b&#x27; | sha256sum -c - &amp;&amp;
+  printf &#x27;%s  install.sh\n&#x27; &#x27;1958fda9d88aecadc815b374fee4c48420205b24f362b517132a6aa9edd5c2c9&#x27; | sha256sum -c - &amp;&amp;
   sh install.sh)</code></pre>
         </details>
         <details>
@@ -98,7 +98,7 @@ sh install.sh</code></pre>
   install_dir=$(mktemp -d)
   cd &quot;$install_dir&quot;
   curl --proto &#x27;=https&#x27; --tlsv1.2 -fsSL https://piporouter.com/releases/0.1.0-preview.7/install-native.sh -o install-native.sh
-  printf &#x27;%s\n&#x27; &#x27;46e34f78367764b0354156c63e99020e5f5f7669d97aaa995358cd9b56c3d52f  install-native.sh&#x27; | sha256sum -c -
+  printf &#x27;%s\n&#x27; &#x27;483b23b9c8ef07a8c2b73b163a8726d5648806376273ae00a3d0d7ac29ec7459  install-native.sh&#x27; | sha256sum -c -
   sudo sh ./install-native.sh
 )</code></pre>
         </details>

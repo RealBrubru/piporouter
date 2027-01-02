@@ -59,7 +59,7 @@ O Quick Install executa o dispatcher recebido do domínio do projeto. O dispatch
 Siga as [instruções de download verificado e instalação manual](DOCKER.md#verified-install). Para instalar de um checkout com o instalador revisado da preview.7, execute:
 
 ```sh
-echo '8404f77524ee623b48d57398d011c8ecf720d5c411ddb54adf2a653d9e37c13b  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
+echo '1958fda9d88aecadc815b374fee4c48420205b24f362b517132a6aa9edd5c2c9  install.sh' | sha256sum -c - && PIPOROUTER_CHECKOUT="$PWD" sh ./install.sh
 ```
 
 Abra `http://127.0.0.1:20128`. Consulte `INITIAL_PASSWORD` em privado no arquivo `~/.local/share/piporouter-preview/runtime.env`. O instalador gera segredos independentes para login e sessão. O SQLite persiste no volume do projeto. O registro de conteúdo começa desativado. Use o script `manage` da instalação com `ps`, `stop`, `start` ou `restart`. Consulte o [guia Docker](DOCKER.md) para download verificado, porta personalizada, backup, atualização manual e rollback.
