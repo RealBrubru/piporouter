@@ -201,24 +201,58 @@ the affected lane closed.
 
 ### Add OpenAI
 
-1. In `openai`, inside `runtime/settings.json`, fill in the lists and review the
-   limits. These values are fixed once provisioned.
-   - `conventionalStores`: every conventional PipoRouter or 9Router database on this
-     host, as a path or, for one owned by a container, as
-     `{"container": "NAME", "path": "/app/data/db/data.sqlite"}`. The second form
-     reads it inside that container every 20 seconds and needs no permission change.
-     A container that stops closes the OpenAI lane.
-   - `previousStores`: the database of every earlier protected store that used this
-     credential. Provisioning refuses if one is in use or has an unresolved
-     submission or lacks a measured ledger entry for a recorded dispatch.
-     Keep every earlier owner of this key stopped during provisioning and use.
-2. With the service stopped, run `./manage provision-openai`. It accepts an existing
-   dedicated service-account key, from its creation response or from an earlier
-   pilot's provisioning document. It asks for the organization's Admin key, uses it
-   for one metadata GET and does not store it.
-3. `./manage start`, then `./manage status`. `openai.admission` must be `open`.
+You need an Admin key of your organization. An owner creates it in the OpenAI
+[Admin keys page](https://platform.openai.com/settings/organization/admin-keys). In the
+terminal of the instance directory:
 
-A key that is also in a conventional store is refused.
+```sh
+./manage setup openai
+```
+
+The command asks for the Admin key, without showing it, and uses it only during the setup.
+OpenAI then names the organization, its projects and its keys. You do not need an ID, a
+screenshot or a file. What happens next depends on the key:
+
+| On this host | What the command does |
+| --- | --- |
+| A key created by an earlier setup, or its original creation response in `~/piporouter-*issuance.*/service-account.json` | Finds it and uses it again |
+| None | You choose an existing project. The command creates one service account there, only after your approval |
+
+A key that you can only paste is not accepted. OpenAI lists keys masked, so nothing proves which
+record it belongs to.
+
+One approval shows the daily cap, the margin and the remaining risk of a charge. Nothing is
+created or stored before `YES`. The gateway keeps running during the questions. It pauses
+only to save the resource, and it starts again even if that step fails. Then run the same
+command again: a key that was already created is found.
+
+- **OpenAI did not confirm the creation:** the request stays recorded in `runtime/`. The command
+  requests no other key until that one is resolved. It tells you to wait up to 15 minutes, or to
+  delete a service account whose key never arrived.
+- **The saved key was already used by an earlier installation:** declare that installation's
+  database in `previousStores`, as below. Its submissions must be measured, and its usage of the day
+  counts. Without that record the key is refused.
+- **The command names a file to move away:** it found something at the place of the private key file
+  and did not change it.
+
+If the Admin key cannot read the organization, the command asks for the organization ID and
+OpenAI must accept the key for it. A key that is also in a conventional store is refused.
+
+**You have other PipoRouter or 9Router databases?** Declare them first in `openai`, inside
+`runtime/settings.json`. The setup cannot find them in other folders or containers. These
+values, and the limits, are fixed once provisioned.
+
+- `conventionalStores`: every conventional database on this host, as a path or, for one
+  owned by a container, as `{"container": "NAME", "path": "/app/data/db/data.sqlite"}`. The
+  second form reads it inside that container every 20 seconds and needs no permission
+  change. A container that stops closes the OpenAI lane.
+- `previousStores`: the database of every earlier protected store of this organization, also
+  when a new key is created. Provisioning refuses if one is in use, has an unresolved
+  submission or lacks a measured ledger entry for a recorded dispatch. Keep every earlier
+  owner of this key stopped during provisioning and use.
+
+**Advanced:** `./manage provision-openai`, with the service stopped, still accepts a
+key from its creation response or from an earlier pilot's provisioning document.
 
 ### Admission and recovery
 
@@ -301,6 +335,20 @@ Your existing Hermes can use the same gateway, key and ledgers. It gets one more
 
 Then start a new Hermes session and choose a PipoRouter model with `/model`:
 `piporouter/auto`, or one resource by name. `./manage hermes off` removes the provider.
+
+The two OpenAI resources use the same model, so Hermes lists them by name:
+
+| In Hermes | Resource | Earlier name, still accepted |
+| --- | --- | --- |
+| GPT-5.6 Luna — Daily Quota | Personal organization, daily allowance | `openai/gpt-5.6-luna` |
+| GPT-5.6 Luna — API Credits | Second organization, API credits | `openai-credits/gpt-5.6-luna` |
+
+Conversations and settings with the earlier names keep working. If you connected Hermes
+before these names existed, update the gateway, then run `./manage hermes refresh` once for
+each profile that has PipoRouter, such as `./manage hermes refresh ~/.hermes/profiles/trader`. It
+changes only the PipoRouter entry. Start a new Hermes session to see the names. The picker of the Hermes Desktop app was not tested and may not
+accept a name with spaces. Use the terminal there, or the earlier name.
+
 `./manage stop`, `./manage agent off` and `./manage start` return each resource to the size
 limits it had before the first activation, also after repeated activations.
 
@@ -347,15 +395,14 @@ the resource the next conversation would try first. A long message can still be 
 A third route, `./chat --openai-credits`, spends the API credits of another OpenAI
 organization that you own. It uses the same port, local key and client, with its own
 store (`runtime/openai-credits`), ledger, approval and conversation. You choose it
-explicitly. Nothing moves to it, or from it, automatically. **It is verified in
-loopback only. No real request has been made.**
+explicitly, or list it for [automatic selection](#let-the-gateway-choose).
 
 | Fact | Where it comes from |
 | --- | --- |
 | Credit balance, kind, expiry and renewal | Your declaration, copied from Billing, Credit grants. `unknown` under a local budget |
 | How much this gateway may spend, and until when | Your approval |
 | Current provider balance and actual charge | Always reported as `unknown` |
-| Project key, project and service account | The original private issuance response must match the active key metadata of that project |
+| Project key, project and service account | The private creation response, or the only key that OpenAI lists in the organization with the same masked value. Either must match the active key metadata of that project |
 | Organization ID | Sent in the `OpenAI-Organization` request header, which OpenAI enforces: it answers `mismatched_organization` for a key of any other organization. Checked with the issued key and with the Admin key. The response header of the same name is not used, because it carries a short name instead of the ID |
 | Separate from the personal organization | OpenAI must refuse the dedicated key for the personal organization ID, and accept the personal key for it. Projects and keys must be distinct |
 | Cost of each turn | Calculated from measured tokens at the approved prices |
@@ -369,21 +416,15 @@ expire at the end of the subscription's billing cycle, not of the calendar month
 
 ### Provision
 
-Have ready the issuance file of a dedicated key and an Admin key, both of the second
-organization. The Admin key must be able to read projects and project API keys. It is
-typed without echo and never stored. The personal lane must already be provisioned, and
-the dedicated key must not appear in any conventional store.
-
-From the instance directory, with the service stopped and at a commit that has this
-command (see [Update an existing instance](#update-an-existing-instance)), approve your
-own limits and end date:
+You need an Admin key of the second organization, and the personal resource already set up.
+Choose your own limits and end date. The Dashboard builds this command for you:
 
 ```bash
-./manage stop
-./manage provision-openai-credits DAILY_USD MONTHLY_USD YYYY-MM-DD
-./manage start
-./manage status
+./manage setup openai-credits DAILY_USD MONTHLY_USD YYYY-MM-DD
 ```
+
+It works as in [Add OpenAI](#add-openai), and finds or creates the key in the same way. It
+refuses an Admin key of the personal organization.
 
 This **local budget** is a permission for this gateway, not a fact about the credit. It
 needs no grant reference, date or balance, and those stay `unknown`.
@@ -394,35 +435,24 @@ needs no grant reference, date or balance, and those stay `unknown`.
 - The limits are stored in `openaiCredits` of `runtime/settings.json` and are fixed once
   provisioned, like the prices and the model.
 
-The command finds the issuance file saved by `credits_key.py` in your home folder, or asks
-for its path. OpenAI itself must confirm the organization, the project that holds the key,
-the key's state and the model. The command shows both IDs, and asks for your approval only
-after every check has passed. A refusal names the check that failed. The lane
-explicitly requests the standard service tier and counts every input token at the cache
-write price.
+The command shows both IDs and asks for your approval. If the key exists, every check has
+passed by then. A key created after the approval is checked before anything is stored. A
+refusal names the check that failed. The lane explicitly requests the standard service tier
+and counts every input token at the cache write price.
 
-All three routes are unavailable between `stop` and `start`. If provisioning stops before
-it finishes, run the same command again: a store is published only when complete, and an
-existing store is never replaced. The other two routes can be started without it.
 `openaiCredits.admission` must be `open`; otherwise it names the reason. The first
 `./chat --openai-credits` turn is a real, possibly charged request.
 
-**You have the grant's details?** Run `./manage provision-openai-credits` without values. It
-asks for the reference, kind, balance, dates and renewal shown in Billing, and uses the
-limits already in `runtime/settings.json` (USD 0.10 a day and USD 1.00 a month by default).
+**Why an Admin key, and sometimes a new key?** A project key cannot name its own project,
+state or expiry. Only an Admin key reads them, and its ID comes together with its value
+only in the original creation response. Without that response a dedicated key is needed.
+No documented endpoint reports a credit grant or its balance, so both stay `unknown`.
 
-**No issuance file?** OpenAI returns the ID of a key together with its value only when the
-key is created. Later listings show a masked value, and no documented endpoint turns a value
-into its ID. An existing key without that file therefore cannot be tied to its project,
-expiry and revocation state. The owner can approve one dedicated service account in the
-existing project. `check` changes nothing. Run `issue` once, and do not repeat it if the
-result is uncertain. It creates no project and does not change other keys. REPO is the
-reviewed checkout:
-
-```bash
-python3 -B REPO/scripts/openai-daily/credits_key.py check "$PWD"
-python3 -B REPO/scripts/openai-daily/credits_key.py issue "$PWD"
-```
+**Advanced, with the service stopped:** `./manage provision-openai-credits DAILY_USD MONTHLY_USD
+YYYY-MM-DD` uses an issuance file. Without values, it asks for the reference, kind, balance,
+dates and renewal shown in Billing, and uses the limits already in `runtime/settings.json`.
+`scripts/openai-daily/credits_key.py check` and `issue` create that file in a separate step.
+Do not repeat `issue` if its result is uncertain.
 
 ### A new approval
 
@@ -526,8 +556,8 @@ To go back to read-only, remove both. The Dashboard must run as the same user as
   so that OpenAI resource can open again. See [Recovery](#a-submission-with-an-unknown-result).
 - **Try again:** closes and opens one resource, with the same checks as a restart.
 - **Update a daily summary.** It never settles a submission.
-- **Set up a resource:** a checklist and the exact command. Keys are typed only in the
-  server terminal, never in the Dashboard.
+- **Set up a resource:** what you need, the limits to choose and one command to copy. Keys
+  are typed only in the server terminal, never in the Dashboard.
 
 Each change shows the values before and after and the terms. It needs your confirmation
 and a configured Dashboard password. Confirmations expire after five minutes and are

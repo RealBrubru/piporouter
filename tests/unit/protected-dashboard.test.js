@@ -393,3 +393,12 @@ describe("Dashboard routes", () => {
     expect(await status("DELETE", "/api/budgets/resources")).toBe(404);
   });
 });
+
+it("gives a setup command only for limits that the server accepts", async () => {
+  const { setupCommand } = await import("@/app/(dashboard)/dashboard/budgets/resourceText.js");
+  const now = Date.UTC(2027, 0, 2, 12), command = (daily, monthly, until) => setupCommand("openai-credits", { daily, monthly, until }, now);
+  expect([setupCommand("openai"), setupCommand("openrouter")]).toEqual(["./manage setup openai", "./manage setup openrouter"]);
+  expect(command("5", "90,50", "2027-01-16")).toBe("./manage setup openai-credits 5 90.5 2027-01-16");
+  for (const wrong of [["", "", ""], ["90", "5", "2027-01-16"], ["0", "5", "2027-01-16"], ["5", "90", "2027-01-02"], ["5", "90", "2027-02-03"], ["5", "90", "2027-02-31x"],
+    ["5; rm", "90", "2027-01-16"], ["5", "90", "$(id)"]]) expect(command(...wrong)).toBe(null);
+});

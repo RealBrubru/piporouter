@@ -84,12 +84,20 @@ export const errorText = code => errors[code] ?? "The operation failed. Check th
 
 /** Setup of a resource that does not exist yet. Keys are typed only in the server terminal. */
 export const setup = {
-  openrouter: { needs: ["A dedicated OpenRouter key, created for this gateway."], command: "./manage provision" },
-  openai: { needs: ["A dedicated service account key, with its original creation response.", "An Admin key of the organization, used once and not stored.",
-    "The conventional PipoRouter databases listed in the settings file."], command: "./manage provision-openai" },
-  "openai-credits": { needs: ["The personal organization already set up.", "A dedicated key of the second organization, with its original creation response.",
-    "An Admin key of that organization, used once and not stored.", "The daily and monthly limits in USD and the end date that you approve."], command: "./manage provision-openai-credits DAILY_USD MONTHLY_USD YYYY-MM-DD" },
+  openrouter: { about: "Free model with an exact price of zero.", needs: ["A dedicated OpenRouter key, created for this gateway."] },
+  openai: { about: "Uses the complimentary daily tokens of your organization, up to a local cap.",
+    needs: ["An Admin key of the organization. It is used once and not stored."] },
+  "openai-credits": { about: "Spends the API credits of a second organization, up to the limits you choose here.",
+    needs: ["The personal organization already set up.", "An Admin key of the second organization. It is used once and not stored."], limits: true },
 };
+const DAY = 86_400_000;
+/** The one command that sets a resource up, or null while a value is missing or outside the rules of the server. */
+export function setupCommand(resource, { daily, monthly, until } = {}, now = Date.now()) {
+  if (!setup[resource].limits) return "./manage setup " + resource;
+  const limits = [daily, monthly].map(usdToNano), end = /^\d{4}-\d{2}-\d{2}$/.test(until ?? "") ? Date.parse(until) : NaN;
+  if (limits.some(value => value === null || BigInt(value) < 1n) || BigInt(limits[0]) > BigInt(limits[1]) || !(end > now && end <= now + 31 * DAY)) return null;
+  return ["./manage setup", resource, ...limits.map(nanoToUsd), until].join(" ");
+}
 
 /** What is known about a submission without a conclusive result. */
 export const outcomes = { no_answer: "No answer arrived", answered_without_usage: "Answered, without complete usage", provider_error: "The provider answered with an error" };

@@ -169,16 +169,30 @@ provisioned. The OpenRouter Hermes instance is the target.
    selection, returned the expected answer with two settled submissions and nothing pending. The
    three resources stayed available. Merged in PR #51. Issue #50 is complete.
    [Procedure](HERMES-DOGFOODING.md#use-it-from-your-main-hermes)
-9. **Recovery of submissions with an unknown result** (issue #52). Implemented for the two
-   OpenAI resources and tested with simulated providers. The owner approves keeping the full
+9. **Recovery of submissions with an unknown result** (issue #52). Accepted in operation on
+   2026-12-30: the gateway and the Dashboard run commit `3adde75`, the three resources are
+   available, and recovery was validated in a simulated environment, because no real submission
+   was pending. Merged in PR #53. Issue #52 is complete. The owner approves keeping the full
    reservation as estimated exposure, in the Dashboard or with `./manage resolve`. It counts in
    its own UTC day and in the next one, and another price tier is refused. Nothing is
-   settled, released or sent again, and the resource opens only if its limits have room. It
-   waits for review and one gateway update.
+   settled, released or sent again, and the resource opens only if its limits have room.
    [Procedure](HERMES-DOGFOODING.md#a-submission-with-an-unknown-result) ·
    [Contract](PROTECTED-GATEWAY.md#retained-exposure)
 
+10. **Guided setup of resources** (issue #46). Implemented and tested with a simulated OpenAI. It
+   waits for review and one update of the gateway and the Dashboard. The Dashboard builds one
+   command. In the terminal, the owner gives an Admin key and one approval. The setup finds the
+   organization, projects and keys, and reuses or creates the key. The two Luna resources have
+   their own names in Hermes v1.1.2, where earlier sessions and defaults, also in a named profile,
+   kept working in a disposable test. Not verified against OpenAI: reading the organization, which has a
+   fallback, and the listing of service accounts after an unconfirmed creation.
+   [Procedure](HERMES-DOGFOODING.md#add-openai) ·
+   [Contract](PROTECTED-GATEWAY.md#evidence-of-a-project-keys-identity)
+
 ### Protected Dashboard backlog
+
+- Find the conventional databases in other folders and containers during setup. Today the
+  owner declares them in the settings file.
 
 - Setup and credential rotation without the terminal, once keys can be entered without
   passing through the Dashboard process.

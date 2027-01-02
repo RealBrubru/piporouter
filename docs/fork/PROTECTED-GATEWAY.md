@@ -93,12 +93,31 @@ admission. A refusal or failure after that is returned as is.
 - Lanes are not compared by price or quality: they have different models, currencies and
   evidence. The order is the policy.
 
+### Evidence of a project key's identity
+
+A key is bound to an organization, project, key ID and service account only by its original private
+creation response together with the active metadata of that ID. OpenAI must also accept the key for
+that organization and project. A masked value in a listing is never evidence.
+
+`setup_resource.py` creates a key with one request:
+
+- Before the request, it creates `runtime/.issued-RESOURCE.json` exclusively, with mode 0600 and
+  without following links, and records the request there with a unique service account name.
+- The answer replaces that record in the same open file, whose space is already reserved.
+- Without a conclusive answer, the record stays and no other key is requested. A later run looks for
+  that name in the project. It continues only if the name is absent 15 minutes after the request.
+- A saved key is reused if this setup created it and never published it, if OpenAI reports no use, or
+  if a declared earlier store has it. Every declared store must be closed and measured, also for a
+  new key, and its usage of the day is counted.
+
 ### Agent endpoint
 
 `agentIngress.js` serves `POST /agent/v1/chat/completions` for a full agent, over the same
 lanes. It has no store and grants nothing: it rewrites the request into a lane's own
 contract, and that lane validates, reserves and settles it.
 
+- Each lane also answers to the friendly name in `modelLabels.json`. It is only a second name:
+  ledgers, conversations and policies record the canonical model.
 - It answers only while `settings.agent` holds the owner's approval.
   `scripts/hermes-dogfood-agent.mjs` writes it together with the larger accepted profiles:
   `tools`, 262,144 body bytes and 4096 output tokens. Other profiles keep their bounds.

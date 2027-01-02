@@ -162,6 +162,10 @@ def read_issuance(path):
         private = issued = None
     if not private:
         raise Refusal(f"The issuance file {path} must exist, be JSON and be readable only by you (chmod 600).")
+    return checked_issuance(issued)
+
+
+def checked_issuance(issued):
     key = issued.get("api_key") if isinstance(issued, dict) else None
     ids = (issued.get("id"), key.get("id")) if isinstance(key, dict) else ()
     if (len(ids) != 2 or issued.get("object") != "organization.project.service_account"
@@ -220,6 +224,21 @@ def nano_usd(text):
     if amount < 1:
         raise ValueError("amount")
     return amount
+
+
+def with_limits(settings, daily, monthly, end):
+    """The settings with the limits typed by the owner. Checked before any key is asked for."""
+    try:
+        daily, monthly = nano_usd(daily), nano_usd(monthly)
+        if daily > monthly:
+            raise ValueError("limits")
+    except (ValueError, ArithmeticError):
+        raise Refusal("Enter the daily and monthly limits in USD, the daily one not above the monthly one.") from None
+    try:
+        local_budget(end, monthly)
+    except ValueError:
+        raise Refusal("The end date must be a future UTC day, as YYYY-MM-DD, at most 31 days away.") from None
+    return {**settings, "dailyNanoUsd": str(daily), "monthlyNanoUsd": str(monthly)}
 
 
 def utc_date(value):
@@ -333,6 +352,31 @@ def issuance_file(ask, terminal, home):
     return Path(ask(terminal, "Private file with the original service-account issuance: ")).expanduser()
 
 
+def document(settings, local_key, model, organization, project, service_account, key, observed, granted):
+    """What budget-manager-pilot.mjs stores. `key` has the value and the metadata confirmed by OpenAI."""
+    rates = settings["usdPerMillionTokens"]
+    return {
+        "model": model, "localApiKey": local_key, "provider": "openai",
+        "strategy": "priority_order", "allowColdStart": True,
+        "policy": {"scopeId": SCOPE, "mode": "fixed_daily", "revision": "credits-1", "currency": "USD",
+                   "monthlyLimit": settings["monthlyNanoUsd"], "dailyLimit": settings["dailyNanoUsd"], "timeZone": "UTC",
+                   "eligibleWeekdays": list(range(7)), "zeroAdditionalChargesRequired": False},
+        # Usage does not report cache writes. One input rate keeps every measured cost complete and never below the real price.
+        "tariff": {"revision": "credits-1", "currency": "USD", "priceKind": "standard",
+                   "rates": {"input": rates["input"], "cachedInput": rates["input"], "cacheWrite": rates["input"],
+                             "output": rates["output"], "reasoning": rates["output"]}},
+        "connections": [{"providerApiKey": key["value"], "acceptLiveSpend": True, "acceptanceVersion": "estimated-spend-live-v1",
+                         "profile": {"conversation": True, "reasoningEffort": settings["reasoningEffort"],
+                                     "inputPaddingPercent": settings["inputPaddingPercent"], "maxBodyBytes": settings["bodyBytes"],
+                                     "maxCompletionTokens": settings["maxCompletionTokens"]}}],
+        "credits": {"authorization": granted, "credentialInventory": {"storeDigests": observed["storeDigests"]},
+                    "identity": {"method": "openai-project-service-account-issuance-v1", "organizationId": organization, "projectId": project,
+                                 "apiKeyId": key["id"], "serviceAccountId": service_account, "model": model,
+                                 "credentialExpiresAt": None if key["expires_at"] is None else key["expires_at"] * 1000,
+                                 "checkedAt": int(time.time() * 1000)}},
+    }
+
+
 def main():
     root = Path(__file__).resolve().parent
     arguments = sys.argv[1:]
@@ -353,17 +397,13 @@ def main():
         sys.exit("Invalid model.")
     if end is not None:
         try:
-            daily, monthly = map(nano_usd, arguments[:2])
-            if daily > monthly:
-                raise ValueError("limits")
-        except (ValueError, ArithmeticError):
-            sys.exit("Enter the daily and monthly limits in USD, the daily one not above the monthly one. Nothing was stored.")
-        settings = {**settings, "dailyNanoUsd": str(daily), "monthlyNanoUsd": str(monthly)}
+            settings = with_limits(settings, *arguments)
+        except Refusal as refusal:
+            sys.exit(f"{refusal} Nothing was stored.")
     try:
         personal = personal_scope(root / "runtime/openai/db/data.sqlite")
     except (OSError, ValueError, sqlite3.Error):
         sys.exit("The personal OpenAI store could not be read, so the two organizations cannot be told apart. Nothing was stored.")
-    rates = settings["usdPerMillionTokens"]
     if not personal:
         sys.exit("The personal OpenAI lane must be provisioned first. Nothing was stored.")
     try:
@@ -393,26 +433,8 @@ def main():
         sys.exit(f"{refusal} Nothing was stored.")
     except OSError:
         sys.exit("Run this command in an interactive terminal. Nothing was stored.")
-    json.dump({
-        "model": model, "localApiKey": (root / "runtime/client.key").read_text().strip(), "provider": "openai",
-        "strategy": "priority_order", "allowColdStart": True,
-        "policy": {"scopeId": SCOPE, "mode": "fixed_daily", "revision": "credits-1", "currency": "USD",
-                   "monthlyLimit": settings["monthlyNanoUsd"], "dailyLimit": settings["dailyNanoUsd"], "timeZone": "UTC",
-                   "eligibleWeekdays": list(range(7)), "zeroAdditionalChargesRequired": False},
-        # Usage does not report cache writes. One input rate keeps every measured cost complete and never below the real price.
-        "tariff": {"revision": "credits-1", "currency": "USD", "priceKind": "standard",
-                   "rates": {"input": rates["input"], "cachedInput": rates["input"], "cacheWrite": rates["input"],
-                             "output": rates["output"], "reasoning": rates["output"]}},
-        "connections": [{"providerApiKey": credential, "acceptLiveSpend": True, "acceptanceVersion": "estimated-spend-live-v1",
-                         "profile": {"conversation": True, "reasoningEffort": settings["reasoningEffort"],
-                                     "inputPaddingPercent": settings["inputPaddingPercent"], "maxBodyBytes": settings["bodyBytes"],
-                                     "maxCompletionTokens": settings["maxCompletionTokens"]}}],
-        "credits": {"authorization": granted, "credentialInventory": {"storeDigests": observed["storeDigests"]},
-                    "identity": {"method": "openai-project-service-account-issuance-v1", "organizationId": organization, "projectId": project,
-                                 "apiKeyId": key["id"], "serviceAccountId": issued["id"], "model": model,
-                                 "credentialExpiresAt": None if key["expires_at"] is None else key["expires_at"] * 1000,
-                                 "checkedAt": int(time.time() * 1000)}},
-    }, sys.stdout)
+    json.dump(document(settings, (root / "runtime/client.key").read_text().strip(), model, organization, project, issued["id"],
+                       key, observed, granted), sys.stdout)
 
 
 if __name__ == "__main__":
