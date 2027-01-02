@@ -27,7 +27,7 @@ backup=$(mktemp -d "$root/backups/update.XXXXXXXX")
 cp -a "$root/runtime" "$root/manage" "$root/chat" "$root/chat.py" "$root/provision.py" "$backup/"
 cp -a "$unit" "$backup/gateway.service"
 # Files written by openai-lane. The first update of an instance has none of them.
-assets=(connect.py relay.py inventory.py provision-openai.py provision_credits.py summary.py setup_resource.py home/profiles/piporouter-{openai,openai-credits,auto}/{config.yaml,.env,.no-bundled-skills})
+assets=(connect.py relay.py inventory.py provision-openai.py provision_credits.py summary.py setup_resource.py stores.py home/profiles/piporouter-{openai,openai-credits,auto}/{config.yaml,.env,.no-bundled-skills})
 for asset in "${assets[@]}"; do
   if [[ -f $root/$asset ]]; then install -D -m 600 "$root/$asset" "$backup/assets/$asset"; fi
 done

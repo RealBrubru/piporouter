@@ -179,8 +179,12 @@ provisioned. The OpenRouter Hermes instance is the target.
    [Procedure](HERMES-DOGFOODING.md#a-submission-with-an-unknown-result) ·
    [Contract](PROTECTED-GATEWAY.md#retained-exposure)
 
-10. **Guided setup of resources** (issue #46). Implemented and tested with a simulated OpenAI. It
-   waits for review and one update of the gateway and the Dashboard. The Dashboard builds one
+10. **Guided setup of resources** (issue #46). Merged in PR #54 at `228ea95` and updated in
+   operation on 2027-01-02: the gateway and the Dashboard run that commit, the three resources are
+   available, and the owner's main and Trader Hermes profiles got the new names with their default
+   models kept. The setup itself was validated with synthetic data only, because every resource was
+   already set up. Preview 7 adds the search for the other PipoRouter installations of the
+   computer, so the settings file needs no manual edit. The Dashboard builds one
    command. In the terminal, the owner gives an Admin key and one approval. The setup finds the
    organization, projects and keys, and reuses or creates the key. The two Luna resources have
    their own names in Hermes v1.1.2, where earlier sessions and defaults, also in a named profile,
@@ -190,9 +194,6 @@ provisioned. The OpenRouter Hermes instance is the target.
    [Contract](PROTECTED-GATEWAY.md#evidence-of-a-project-keys-identity)
 
 ### Protected Dashboard backlog
-
-- Find the conventional databases in other folders and containers during setup. Today the
-  owner declares them in the settings file.
 
 - Setup and credential rotation without the terminal, once keys can be entered without
   passing through the Dashboard process.

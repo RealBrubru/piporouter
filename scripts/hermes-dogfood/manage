@@ -62,6 +62,16 @@ store_openrouter() {
   python3 -B relay.py --dogfood "$port" -- docker run -i "${containers[@]}" "${relay_network[@]}" "$image" \
     --no-warnings /code/scripts/hermes-dogfood-provision.mjs
 }
+# The databases chosen in the guided setup. They authorize nothing by themselves.
+store_conventional_stores() {
+  exec 8>"$root/runtime/settings.lock"; flock -n 8 || { echo "The settings are being changed. Repeat the command." >&2; exit 1; }
+  docker run -i "${containers[@]}" --network none "$image" --no-warnings --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { updateSettings } from "/code/scripts/hermes-dogfood-changes.mjs";
+    const conventionalStores = JSON.parse(readFileSync(0, "utf8"));
+    updateSettings("/state", settings => ({ ...settings, openai: { ...settings.openai, conventionalStores } }));
+  '
+}
 store_openai() {
   initialize_store openai quota-guard-pilot.mjs --smart-router-multi
 }
@@ -127,14 +137,19 @@ case ${1:-status} in
     test ! -e "runtime/$store" || { echo "This resource is already set up. Nothing was changed." >&2; exit 1; }
     case $2 in
       openrouter) store_openrouter <<< "$input" ;;
-      openai) store_openai <<< "$input" ;;
+      openai)
+        jq -ce '.conventionalStores | arrays' <<< "$input" | store_conventional_stores
+        # Not a pipe: its subshell would start the gateway again too early.
+        input=$(jq -c 'del(.conventionalStores)' <<< "$input")
+        store_openai <<< "$input"
+        ;;
       openai-credits) store_credits_limits <<< "$input"; store_credits <<< "$input" ;;
     esac
     unset input
     # The store now has the key and its record.
     rm -f -- "runtime/.issued-$2.json"
     echo "Done: $2 is set up."
-    if [[ -n $was_running ]]; then resume_gateway; echo "It opens in about a minute. Follow it in Budgets, in the Dashboard, or with ./manage status."
+    if [[ -n $was_running ]]; then resume_gateway; echo "An available resource opens in about a minute. Follow it in Budgets, in the Dashboard, or with ./manage status."
     else echo "Start the gateway with ./manage start."; fi
     ;;
   provision-openai)

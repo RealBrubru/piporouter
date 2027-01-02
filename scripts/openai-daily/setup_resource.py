@@ -14,12 +14,14 @@ import re
 import secrets
 import sqlite3
 import stat
+import subprocess
 import sys
 import time
 import warnings
 
 import inventory
 import provision_credits as credits
+import stores
 
 common = credits.provisioning()
 PENDING = "piporouter.pending_service_account"
@@ -267,11 +269,22 @@ def main():
                 raise Refusal("The key of the personal resource does not belong to its registered organization.")
             if not personal:
                 raise Refusal("Set up the personal OpenAI resource first: ./manage setup openai.")
-        observed = inventory.collect(everything["openai"])
-        if not observed["complete"]:
-            raise Refusal("The list of keys used by your other PipoRouter could not be read: " + observed["problem"])
 
         with open("/dev/tty", "r") as terminal:
+            declared, elsewhere = everything["openai"].get("conventionalStores") or [], set()
+            if paid:
+                # The list was fixed with the personal resource. The others are still checked for this key.
+                try:
+                    for item in stores.undeclared(declared):
+                        elsewhere |= item["fingerprints"]
+                        say(f"Not declared when the personal resource was set up: {stores.describe(item)}.")
+                except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                    raise Refusal("Docker did not answer, so the other PipoRouter installations could not be checked.") from None
+            else:
+                declared = stores.choose(common.ask, say, terminal, declared, Refusal)
+            observed = inventory.collect({**everything["openai"], "conventionalStores": declared})
+            if not observed["complete"]:
+                raise Refusal("The list of keys used by your other PipoRouter could not be read: " + observed["problem"])
             say("You need an Admin key of the " + ("second" if paid else "personal") + " organization. An owner creates it at\n"
                 "https://platform.openai.com/settings/organization/admin-keys. It is used now and never stored.")
             admin_key = secret("Admin key (not shown while you type): ")
@@ -292,7 +305,7 @@ def main():
             used = earlier_records(records, found[1]["api_key"]["value"] if found else None, start)[0]
             if found:
                 project, issued = found
-                if inventory.fingerprint(issued["api_key"]["value"]) in observed["fingerprints"]:
+                if inventory.fingerprint(issued["api_key"]["value"]) in {*observed["fingerprints"], *elsewhere}:
                     raise Refusal("This key is also registered in another PipoRouter. Remove it there, or move its file away to create a dedicated key.")
                 key = verify(issued, organization, project, admin_key, model)
                 say(f"Key confirmed by OpenAI in project {project}.")
@@ -318,6 +331,11 @@ def main():
             result = credits.document(settings, local_key, model, organization, project, issued["id"], key, observed, granted)
         else:
             result = common.document(settings, local_key, model, organization, project, issued["id"], key, observed, start, used)
+            # The launcher moves this list to the settings together with the store.
+            result["conventionalStores"] = declared
+            if not any(row["organizationDigest"] == inventory.fingerprint(organization) for row in observed["usage"]):
+                say("No usage report of this organization was found for today. Without one, the resource opens at the next UTC day.\n"
+                    "The Quota Collector of one of these installations can report it before that.")
     except Refusal as refusal:
         sys.exit(f"{refusal} The resource was not set up." + (
             " The dedicated key was created and is kept. Run the same command again to use it." if creating and issued else ""))
