@@ -54,7 +54,7 @@ Requirements: Linux with a user systemd manager, Docker usable without
 `sudo`, `git`, `jq`, `flock`, `python3`, `sha256sum` and
 [uv](https://docs.astral.sh/uv/). The host needs network access to GitHub,
 the Python and npm package indexes and the Debian repositories. This
-sequence was checked on ARM64.
+sequence is checked on AMD64 and ARM64.
 
 The homologated client is Hermes Agent tag `v1.0.6`, commit
 `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`. `chat.py` replaces private
@@ -209,14 +209,31 @@ terminal of the instance directory:
 ./manage setup openai
 ```
 
-The command asks for the Admin key, without showing it, and uses it only during the setup.
+First it finds the other PipoRouter installations of this computer and shows how many keys
+each one has. Usually you only press Enter. The gateway reads their keys so that it never shares
+one, so at least one installation is required, even a new one without keys.
+
+| Found | What happens |
+| --- | --- |
+| Containers, including 9Router ones, and native services that this user can read | Shown as checked, also with no keys. Enter uses them all, or you type the numbers in use |
+| This user's own `~/.9router` | Always included, without a question |
+| A stopped container | Shown, and left out with Enter. Start it first to include it |
+| One that cannot be read | Shown. Enter is refused: give this user read access, or leave it out by choosing the others |
+| A container or service whose database is unknown | Shown as not checked, and left out |
+| None, or a database somewhere else | Type its path, or `CONTAINER:/path` |
+
+Containers that share one data volume count once. Protected gateways, relays and common services such
+as Nginx or PostgreSQL are not PipoRouter installations and are not shown. Docker is asked only for
+names, folders and `DATA_DIR`, never for other environment variables. Other users' home folders are not searched.
+
+Then the command asks for the Admin key, without showing it, and uses it only during the setup.
 OpenAI then names the organization, its projects and its keys. You do not need an ID, a
 screenshot or a file. What happens next depends on the key:
 
 | On this host | What the command does |
 | --- | --- |
-| A key created by an earlier setup, or its original creation response in `~/piporouter-*issuance.*/service-account.json` | Finds it and uses it again |
-| None | You choose an existing project. The command creates one service account there, only after your approval |
+| A key created by an earlier setup, or its original creation response in `~/piporouter-*issuance.*/service-account.json` | Finds it and uses it again. A creation response is used again only if every installation found was checked |
+| None, or an installation was not checked | You choose an existing project. The command creates one service account there, only after your approval |
 
 A key that you can only paste is not accepted. OpenAI lists keys masked, so nothing proves which
 record it belongs to.
@@ -238,15 +255,18 @@ command again: a key that was already created is found.
 If the Admin key cannot read the organization, the command asks for the organization ID and
 OpenAI must accept the key for it. A key that is also in a conventional store is refused.
 
-**You have other PipoRouter or 9Router databases?** Declare them first in `openai`, inside
-`runtime/settings.json`. The setup cannot find them in other folders or containers. These
-values, and the limits, are fixed once provisioned.
+**When does it open?** In about a minute, if the Quota Collector of one of those installations
+reported the organization's usage today. The collector is off in a new installation. Without a
+report, the resource opens at the next UTC day, and the setup says so.
 
-- `conventionalStores`: every conventional database on this host, as a path or, for one
-  owned by a container, as `{"container": "NAME", "path": "/app/data/db/data.sqlite"}`. The
-  second form reads it inside that container every 20 seconds and needs no permission
-  change. A container that stops closes the OpenAI lane.
-- `previousStores`: the database of every earlier protected store of this organization, also
+Two lists are kept in `openai`, inside `runtime/settings.json`. They, and the limits, are fixed
+once provisioned.
+
+- `conventionalStores`, saved by the setup: the installations you confirmed, as a path or, for one owned by a
+  container, as `{"container": "NAME", "path": "/app/data/db/data.sqlite"}`. The second form is
+  read inside that container every 20 seconds and needs no permission change. A container that
+  stops closes the OpenAI lane.
+- `previousStores`, only by hand: the database of every earlier protected store of this organization, also
   when a new key is created. Provisioning refuses if one is in use, has an unresolved
   submission or lacks a measured ledger entry for a recorded dispatch. Keep every earlier
   owner of this key stopped during provisioning and use.
@@ -513,6 +533,9 @@ After provisioning, each run saves a report without credentials or provider iden
 **Daily resource summary**. When connected to the gateway, it can also update a day.
 
 ## Dashboard
+
+**Optional and experimental.** The gateway works without it, and everything here can also be done
+with `./manage`. No installer sets it up: you connect it by hand, as below.
 
 The Dashboard is a separate process with its own state, local administrative password
 and JWT secret. It has no provider egress and no access to Docker, the host or a

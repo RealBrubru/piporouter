@@ -46,7 +46,7 @@ function Setup({ resource, storesDeclared, locale }) {
     <ol className="mt-3 list-decimal space-y-3 pl-5">
       <li>{t("Have ready:")}
         <ul className="mt-1 list-disc pl-5">{needs.map(text => <li key={text}>{t(text)}</li>)}</ul>
-        {resource !== "openrouter" && !storesDeclared && <p className="mt-1">{t("If another PipoRouter on this server stores its data in a different folder or container, declare it first in openai.conventionalStores.")}</p>}
+        {resource !== "openrouter" && !storesDeclared && <p className="mt-1">{t("The setup looks for the other PipoRouter installations of this server, including Docker, and asks you to confirm them.")}</p>}
       </li>
       {limits && <li>{t("Choose your limits:")}
         <div className="mt-2 grid gap-3 sm:grid-cols-3">

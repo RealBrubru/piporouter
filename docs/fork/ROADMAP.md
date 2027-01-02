@@ -95,6 +95,7 @@ O detalhamento da homologação está no [runbook](RUNBOOK.md#homologação-inic
 | Operational Smart Router — unified gateway | Choose among approved text resources by the owner's order, and count the organization's shared allowance apart from the local cap | Issue #37, merged in PR #42. Homologated in operation by the owner on 2026-12-30 with one real automatic selection, answered by OpenRouter. An automatic selection answered by OpenAI is not homologated yet. [Runbook](HERMES-DOGFOODING.md#let-the-gateway-choose) · [Contract](PROTECTED-GATEWAY.md#automatic-selection). |
 | Protected resources on the Dashboard | See every protected resource, approve limits and the automatic order, and update the daily summary in Budgets | Issue #38, merged in PR #43. Homologated in operation by the owner on 2026-12-30, in the existing gateway and Dashboard. Setup and recovery after an abrupt exit still need the server. [Runbook](HERMES-DOGFOODING.md#dashboard) · [Contract](PROTECTED-GATEWAY.md#control-socket). |
 | Preview 6 — Daily Use | Validate the established OpenRouter dogfood with real everyday Hermes workflows before publishing | Use the [daily checklist](HERMES-DOGFOODING.md#daily-use-on-an-enrolled-instance). Keep the provider expansion items queued until this gate. |
+| Preview 7 — One gateway | Publish everything since preview 6: the three protected resources, the main Hermes, the guided setup and recovery | Candidate in `release/preview-7`, without a tag or release. Munito (PR #32) is not included. [Release notes](RELEASE-PREVIEW-7.md) · [Acceptance](#preview-7-acceptance) |
 | Hermes context, auxiliary requests and streaming tool calls | Extend the protected contract to bounded SSE tool fragments and explicitly authorized auxiliary requests | Real multi-turn text was confirmed in dogfooding. Truncated tool batches are not automatically resubmitted. Require individual admission, reservation, dispatch and accounting per model submission. |
 | 7.4a — Cost & Savings calculation | Report separate reference costs, estimated and measured valuations, provider charges and their coverage for closed UTC days | Internal read-only service for OpenAI USD. [Indicator contract and limitations](COST-AND-SAVINGS.md) |
 | 7.4b — Cost & Savings dashboard | Show expenses, reference prices and independent usage for one closed UTC day | Completed and accepted in the read-only administrative scope. ARM64 development upgrade verified at `31b665d`. [Dashboard contract](COST-AND-SAVINGS.md#74b-administrative-dashboard) |
@@ -179,8 +180,12 @@ provisioned. The OpenRouter Hermes instance is the target.
    [Procedure](HERMES-DOGFOODING.md#a-submission-with-an-unknown-result) ·
    [Contract](PROTECTED-GATEWAY.md#retained-exposure)
 
-10. **Guided setup of resources** (issue #46). Implemented and tested with a simulated OpenAI. It
-   waits for review and one update of the gateway and the Dashboard. The Dashboard builds one
+10. **Guided setup of resources** (issue #46). Merged in PR #54 at `228ea95` and updated in
+   operation on 2027-01-02: the gateway and the Dashboard run that commit, the three resources are
+   available, and the owner's main and Trader Hermes profiles got the new names with their default
+   models kept. The setup itself was validated with synthetic data only, because every resource was
+   already set up. Preview 7 adds the search for the other PipoRouter installations of the
+   computer, so the settings file needs no manual edit. The Dashboard builds one
    command. In the terminal, the owner gives an Admin key and one approval. The setup finds the
    organization, projects and keys, and reuses or creates the key. The two Luna resources have
    their own names in Hermes v1.1.2, where earlier sessions and defaults, also in a named profile,
@@ -189,10 +194,34 @@ provisioned. The OpenRouter Hermes instance is the target.
    [Procedure](HERMES-DOGFOODING.md#add-openai) ·
    [Contract](PROTECTED-GATEWAY.md#evidence-of-a-project-keys-identity)
 
-### Protected Dashboard backlog
+### Preview 7 acceptance
 
-- Find the conventional databases in other folders and containers during setup. Today the
-  owner declares them in the settings file.
+CI runs on native GitHub runners when `release/preview-7` is pushed. Nothing uses a real provider.
+"Passed" refers to the six jobs of the [latest candidate run](https://github.com/RealBrubru/piporouter/actions/workflows/preview-7.yml).
+The installers pin `56d5d7f`. A candidate without six successful jobs must not be published.
+
+| Issue | Criterion | State |
+| --- | --- | --- |
+| #1 AMD64 | Docker and Native Linux install from the pinned commit and pass the health check | Passed |
+| #1 | Login and SQLite data persist after a restart | Passed |
+| #1 | ARM64 still passes the same checks | Passed |
+| #1 | The optional Hermes gateway runs on AMD64, and now on ARM64 in CI | Passed |
+| #1 | Independent installation on a real AMD64 server | Approved by a contributor in the issue on 2026-12-17, with an earlier preview |
+| #46 | Guided setup, resource names and refresh of existing Hermes profiles in operation | Accepted on 2027-01-02 at `228ea95` |
+| #46 | The setup finds a new Docker installation and asks only for a confirmation. A native one that the user cannot read is shown, not ignored | Passed |
+| #46 | An earlier key is reused only when every installation found was checked. Otherwise the same approval creates a new dedicated key | Covered by unit tests |
+| #46 | Several, stopped, unreadable or missing installations: the owner chooses, and at least one is required | Covered by unit tests |
+| #46 | A real setup of a new resource with this version | Pending. Needs the owner's authorization |
+
+**The unstable evidence-expiry test was a real defect**, not a short limit. When the last file
+that Node looked at was a socket, such as the Dashboard's control socket, Node stopped following
+the `node_modules` link and loaded `undici` without contents. The evidence refresh then failed
+with `Agent is not a constructor` until the next restart, and the route closed when its evidence
+expired. It failed closed, so nothing was sent or spent. `undici` is now loaded before that socket
+exists. The 60-second validity and every financial control are unchanged. Under the CPU load that
+made it fail every time, the complete test passed in both runs.
+
+### Protected Dashboard backlog
 
 - Setup and credential rotation without the terminal, once keys can be entered without
   passing through the Dashboard process.

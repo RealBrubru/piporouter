@@ -2124,7 +2124,7 @@
   "An Admin key of the organization. It is used once and not stored.": "Uma chave Admin da organização. Ela é usada uma vez e não é armazenada.",
   "An Admin key of the second organization. It is used once and not stored.": "Uma chave Admin da segunda organização. Ela é usada uma vez e não é armazenada.",
   "Set up": "Configurar",
-  "If another PipoRouter on this server stores its data in a different folder or container, declare it first in openai.conventionalStores.": "Se outro PipoRouter neste servidor guardar os dados em outra pasta ou contêiner, declare-o antes em openai.conventionalStores.",
+  "The setup looks for the other PipoRouter installations of this server, including Docker, and asks you to confirm them.": "O cadastro procura as outras instalações do PipoRouter neste servidor, inclusive em Docker, e pede sua confirmação.",
   "Choose your limits:": "Escolha seus limites:",
   "Ends on (UTC)": "Termina em (UTC)",
   "It stops when that day starts, at most 31 days ahead, and does not renew. The balance and the charge at OpenAI stay unknown, and OpenAI can charge after the credits run out.": "Para quando esse dia começa, no máximo 31 dias à frente, e não se renova. O saldo e a cobrança na OpenAI continuam desconhecidos, e a OpenAI pode cobrar depois que os créditos acabarem.",

@@ -104,7 +104,7 @@ check_runtime() {
         const assert = require("node:assert/strict");
         assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
         assert.equal(db.prepare("PRAGMA foreign_key_check").all().length, 0);
-        assert.equal(db.prepare("SELECT value FROM _meta WHERE key = ?").get("schemaVersion").value, process.env.PREVIEW_RELEASE === "0.1.0-preview.6" ? "7" : "6");
+        assert.equal(db.prepare("SELECT value FROM _meta WHERE key = ?").get("schemaVersion").value, /preview\.[67]$/.test(process.env.PREVIEW_RELEASE) ? "7" : "6");
         assert.equal(db.prepare("SELECT count(*) AS n FROM inferenceAttempts").get().n, 0);
         assert.equal(db.prepare("SELECT count(*) AS n FROM providerConnections").get().n, 0);
         assert.equal(db.prepare("SELECT count(*) AS n FROM apiKeys WHERE name = ?").get("CI persistence fixture").n, 1);
@@ -112,7 +112,7 @@ check_runtime() {
     '
 }
 
-if [[ ${PREVIEW_RELEASE:-} == 0.1.0-preview.[456] ]]; then
+if [[ ${PREVIEW_RELEASE:-} == 0.1.0-preview.[4567] ]]; then
     test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$PREVIEW_RELEASE"
     docker exec -i "$cid" sh -s < "$repo/tests/fixtures/protected-gateway-package.sh"
 fi
@@ -120,3 +120,6 @@ check_runtime initial
 "$manage" restart
 "$manage" up -d --wait --wait-timeout 180 --no-build
 check_runtime restarted
+if [[ ${PREVIEW_RELEASE:-} == 0.1.0-preview.7 ]]; then
+    python3 -B "$repo/tests/fixtures/conventional-stores.py" docker "$(docker inspect --format '{{.Name}}' "$cid")"
+fi

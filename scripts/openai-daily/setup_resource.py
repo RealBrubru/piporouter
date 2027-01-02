@@ -14,12 +14,14 @@ import re
 import secrets
 import sqlite3
 import stat
+import subprocess
 import sys
 import time
 import warnings
 
 import inventory
 import provision_credits as credits
+import stores
 
 common = credits.provisioning()
 PENDING = "piporouter.pending_service_account"
@@ -131,11 +133,15 @@ def earlier_records(settings, credential, start):
     return sum(map(int, used.values())), known
 
 
-def saved_key(mine, target, folder, listed, settings, start):
-    """A key whose original creation response is on this host, as (project, issuance), when its earlier use is known."""
+def saved_key(mine, target, folder, listed, settings, start, unchecked):
+    """A key whose original creation response is on this host, as (project, issuance), when its earlier use is known.
+
+    With an unchecked installation nothing shows that an earlier key is not registered there, so a new one is created.
+    """
     active = {key.get("id"): (project, key) for project, key in listed if key.get("status", "active") == "active"}
     if mine:
-        # Written by this setup and never published, so no ledger has used it.
+        # The new dedicated key itself, from a setup that stopped before its last step. Its only copy is this private
+        # file, never shown or published, so no ledger has used it and no installation could have received it.
         if mine["api_key"]["id"] not in active:
             raise Refusal(f"OpenAI does not list the key saved in {target} as active in this organization. If it was just created, run "
                           "the command again in a few minutes. If it was revoked or is from another organization, move the file away.")
@@ -153,6 +159,10 @@ def saved_key(mine, target, folder, listed, settings, start):
         project, key = active[issued["api_key"]["id"]]
         # Absent is not the same as never used.
         if key.get("last_used_at", 0) is None or earlier_records(settings, issued["api_key"]["value"], start)[1]:
+            if unchecked:
+                say(f"The key created earlier, in {path}, is not reused: it may also be registered in an installation that was not\n"
+                    f"checked ({', '.join(unchecked)}). A new dedicated key replaces it here.")
+                return None
             say(f"Using the key created earlier, in {path}.")
             return project, issued
     if found:
@@ -267,11 +277,20 @@ def main():
                 raise Refusal("The key of the personal resource does not belong to its registered organization.")
             if not personal:
                 raise Refusal("Set up the personal OpenAI resource first: ./manage setup openai.")
-        observed = inventory.collect(everything["openai"])
-        if not observed["complete"]:
-            raise Refusal("The list of keys used by your other PipoRouter could not be read: " + observed["problem"])
 
         with open("/dev/tty", "r") as terminal:
+            declared = everything["openai"].get("conventionalStores") or []
+            if paid:
+                # The list was fixed with the personal resource. The others are still checked for this key.
+                try:
+                    elsewhere, unchecked = stores.undeclared(say, declared)
+                except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+                    raise Refusal("Docker did not answer, so the other PipoRouter installations could not be checked.") from None
+            else:
+                declared, (elsewhere, unchecked) = stores.choose(common.ask, say, terminal, declared, Refusal)
+            observed = inventory.collect({**everything["openai"], "conventionalStores": declared})
+            if not observed["complete"]:
+                raise Refusal("The list of keys used by your other PipoRouter could not be read: " + observed["problem"])
             say("You need an Admin key of the " + ("second" if paid else "personal") + " organization. An owner creates it at\n"
                 "https://platform.openai.com/settings/organization/admin-keys. It is used now and never stored.")
             admin_key = secret("Admin key (not shown while you type): ")
@@ -288,11 +307,11 @@ def main():
             start = int(time.time()) // 86400 * 86400000
             # The declared earlier stores belong to the personal organization.
             records = {} if paid else settings
-            found = saved_key(mine, target, Path.home(), listed, records, start)
+            found = saved_key(mine, target, Path.home(), listed, records, start, unchecked)
             used = earlier_records(records, found[1]["api_key"]["value"] if found else None, start)[0]
             if found:
                 project, issued = found
-                if inventory.fingerprint(issued["api_key"]["value"]) in observed["fingerprints"]:
+                if inventory.fingerprint(issued["api_key"]["value"]) in {*observed["fingerprints"], *elsewhere}:
                     raise Refusal("This key is also registered in another PipoRouter. Remove it there, or move its file away to create a dedicated key.")
                 key = verify(issued, organization, project, admin_key, model)
                 say(f"Key confirmed by OpenAI in project {project}.")
@@ -318,6 +337,11 @@ def main():
             result = credits.document(settings, local_key, model, organization, project, issued["id"], key, observed, granted)
         else:
             result = common.document(settings, local_key, model, organization, project, issued["id"], key, observed, start, used)
+            # The launcher moves this list to the settings together with the store.
+            result["conventionalStores"] = declared
+            if not any(row["organizationDigest"] == inventory.fingerprint(organization) for row in observed["usage"]):
+                say("No usage report of this organization was found for today. Without one, the resource opens at the next UTC day.\n"
+                    "The Quota Collector of one of these installations can report it before that.")
     except Refusal as refusal:
         sys.exit(f"{refusal} The resource was not set up." + (
             " The dedicated key was created and is kept. Run the same command again to use it." if creating and issued else ""))

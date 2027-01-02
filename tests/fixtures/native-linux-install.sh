@@ -22,7 +22,7 @@ test "$(sudo stat -c '%a:%U' "$data")" = 700:piporouter-native
 test "$(ss -H -ltn "sport = :$port" | awk '{print $4}')" = "127.0.0.1:$port"
 
 case ${PREVIEW_RELEASE:-} in
-0.1.0-preview.[456])
+0.1.0-preview.[4567])
     (cd /opt/piporouter-native/app && sudo -u piporouter-native env PATH=/opt/piporouter-native/bin:/usr/bin:/bin sh -s)         < tests/fixtures/protected-gateway-package.sh
     ;;
 esac
@@ -38,6 +38,9 @@ for check in $(seq 1 40); do
     sleep 1
 done
 sudo env PREVIEW_RELEASE="${PREVIEW_RELEASE:-}" python3 "$fixture" "$config" "$port" restarted
+if [ "${PREVIEW_RELEASE:-}" = 0.1.0-preview.7 ]; then
+    python3 -B tests/fixtures/conventional-stores.py native "$data/db/data.sqlite"
+fi
 sudo -u piporouter-native /opt/piporouter-native/bin/node - "$data/db/data.sqlite" <<'NODE'
 const assert = require("node:assert/strict");
 const Database = require("/opt/piporouter-native/app/node_modules/better-sqlite3");

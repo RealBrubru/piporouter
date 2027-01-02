@@ -645,7 +645,7 @@ print(json.dumps([status, screen, json.load(open(output)) if status == 0 else No
     afterEach(() => rmSync(home, { recursive: true, force: true }));
     const saved = name => join(instance, `runtime/.issued-${name}.json`);
     /** The real program in a pseudo-terminal, with OpenAI and the conventional inventory replaced. */
-    const run = (resource, answers, { change = "", limits = ["5", "90"], days = 10 } = {}) => python(provider + `
+    const run = (resource, answers, { change = "", limits = ["5", "90"], days = 10, found = "[], []", declared = ["/conventional/data.sqlite"] } = {}) => python(provider + `
 import os, pty, sys, time
 import setup_resource as g
 end = time.strftime("%Y-%m-%d", time.gmtime(time.time() + ${days} * 86400))
@@ -655,9 +655,15 @@ if pid == 0:
     code = 1
     try:
         if "${resource}" == "openai": KEYS["synthetic-issued-value"] = ("org-personal", "proj_b")
+        kept = json.load(open(${JSON.stringify(join(instance, "runtime/settings.json"))}))
+        kept["openai"]["conventionalStores"] = json.loads(${JSON.stringify(JSON.stringify(declared))})
+        with open(${JSON.stringify(join(instance, "runtime/settings.json"))}, "w") as file: json.dump(kept, file)
+        item = lambda name, keys=0, problem=None, stopped=False: {"entry": {"container": name, "path": "/app/data/db/data.sqlite"}, "label": "container " + name, "problem": problem, "stopped": stopped, "fingerprints": None if problem else {str(number) * 64 for number in range(keys)}}
+        g.stores.find = lambda: (${found})
+        g.stores.OWN = g.Path("/nonexistent")
         ${change}
         p.personal_scope = lambda _store: PERSONAL
-        p.inventory.collect = lambda _settings: {"complete": True, "fingerprints": [], "storeDigests": ["a" * 64]}
+        p.inventory.collect = lambda settings: {"complete": bool(settings["conventionalStores"]), "problem": "none", "fingerprints": [], "storeDigests": ["a" * 64], "usage": []}
         g.__file__, sys.argv = ${JSON.stringify(join(instance, "setup_resource.py"))}, ["setup", "${resource}", *(["${limits[0]}", "${limits[1]}", end] if "${resource}" == "openai-credits" else [])]
         os.environ["HOME"], sys.stdout = ${JSON.stringify(home)}, open(output, "w")
         g.main()
@@ -690,6 +696,125 @@ print(json.dumps({"status": status, "screen": screen, "document": json.load(open
     const issuance = { object: "organization.project.service_account", id: "svc_1", api_key: { object: "organization.project.service_account.api_key", id: "key_1", created_at: 11, value: "synthetic-issued-value" } };
     const document = name => { const folder = join(home, name); mkdirSync(folder); writeFileSync(join(folder, "service-account.json"), JSON.stringify(issuance), { mode: 0o600 }); return join(folder, "service-account.json"); };
     const fails = (result, message, more = {}) => expect(result, result.screen).toMatchObject({ status: 1, created: [], unanswered: 0, screen: expect.stringContaining(message), ...more });
+
+    const box = container => ({ container, path: "/app/data/db/data.sqlite" }), STORES = "CONTAINER:/path: ";
+    it("finds the other installations and asks only for a confirmation", () => {
+      const setup = (found, answer, declared = []) => {
+        const done = run("openai", [...(answer === undefined ? [] : [[STORES, answer]]), ["Admin key (not shown", "personal-admin"], ["Number of the project", "3"], YES], { found, declared });
+        expect(done, done.screen).toMatchObject({ status: 0, unanswered: 0 });
+        rmSync(saved("openai"));
+        return done;
+      };
+      // A new Docker installation has no keys yet, and Enter is enough.
+      const first = setup(`[item("piporouter")], ["container odd"]`, "");
+      expect(first.document.conventionalStores).toEqual([box("piporouter")]);
+      expect(first.screen).toMatch(/Not checked, because the database is unknown: container odd[\s\S]*1\. container piporouter: checked, 0 key\(s\)[\s\S]*Press Enter to use 1, or type[\s\S]*opens at the next UTC day/);
+      // The launcher stores the choice, and only after the approval.
+      expect(JSON.parse(readFileSync(join(instance, "runtime/settings.json"), "utf8")).openai.conventionalStores).toEqual([]);
+      const several = `[item("one", 2), item("two", 1), item("old", None, "stopped", True)], []`, all = setup(several, "");
+      expect(all.document.conventionalStores).toEqual([box("one"), box("two")]);
+      expect(all.screen).toMatch(/old: not checked, stopped[\s\S]*Press Enter to use 1, 2, without the stopped ones[\s\S]*Left out by your choice: container old/);
+      expect(setup(several, "2").document.conventionalStores).toEqual([box("two")]);
+      expect(setup(several, "/other/db/data.sqlite").document.conventionalStores).toEqual([box("one"), box("two"), "/other/db/data.sqlite"]);
+      // Nothing new beside what is declared: no question.
+      expect(setup("[], []", undefined, ["/a/data.sqlite"]).document.conventionalStores).toEqual(["/a/data.sqlite"]);
+    }, 20_000);
+
+    it("never leaves out an unreadable installation without a choice, and requires at least one", () => {
+      const refused = (found, answer, message) => fails(run("openai", [[STORES, answer]], { found, declared: [] }), message);
+      const mixed = `[item("one", 2), item("hidden", None, "its database could not be read")], []`;
+      refused(mixed, "", "No PipoRouter installation was chosen");
+      refused(mixed, "1,2", "cannot be read now: container hidden");
+      refused(mixed, "3", "not in the list");
+      refused(mixed, "relative/path", "absolute path");
+      refused("[], []", "", "None was found. At least one is required");
+      refused(`[item("old", None, "stopped", True)], []`, "", "start it and run this command again");
+      const chosen = run("openai", [[STORES, "1"], ["Admin key (not shown", "personal-admin"], ["Number of the project", "3"], YES], { found: mixed, declared: [] });
+      expect(chosen).toMatchObject({ status: 0, document: { conventionalStores: [box("one")] } });
+      fails(run("openai", [], { declared: [], found: `g.stores.docker("no-such-command")`, change: `os.environ["PATH"] = "/nonexistent"` }), "Docker did not answer");
+    }, 20_000);
+
+    it("refuses a second organization key that an undeclared installation also has", () => {
+      const folder = document("piporouter-credits-issuance.a");
+      const result = run("openai-credits", [ADMIN], { found: `[{**item("late", 1), "fingerprints": {g.inventory.fingerprint("synthetic-issued-value")}}], []`,
+        change: `g.saved_key = lambda *_arguments: ("proj_b", json.load(open(${JSON.stringify(folder)})))` });
+      fails(result, "also registered in another PipoRouter");
+      expect(result.screen).toContain("Not declared when the personal resource was set up: container late: checked, 1 key(s)");
+    });
+
+    it.each(["openai", "openai-credits"])("replaces an earlier key of %s by a new one when an installation was not checked", resource => {
+      const file = document("piporouter-old-issuance.x1"), paid = resource === "openai-credits";
+      const admin = ["Admin key (not shown", paid ? "admin-secret" : "personal-admin"], project = ["Number of the project", paid ? "2" : "3"];
+      const attempt = (found, questions, more) => { const done = run(resource, questions, { found, declared: paid ? ["/conventional/data.sqlite"] : [], ...more }); rmSync(saved(resource), { force: true }); return done; };
+      const enter = paid ? [] : [[STORES, ""]], pick = paid ? [] : [[STORES, "1"]];
+      // Checked, also without keys: reused, with no other question.
+      expect(attempt(`[item("empty")], []`, [...enter, admin, YES])).toMatchObject({ status: 0, created: [], unanswered: 0 });
+      // Stopped, unreadable or unknown: the same single approval creates a new key, and the reason is shown.
+      for (const [found, answers, name] of [
+        [`[item("empty"), item("old", None, "stopped", True)], []`, enter, "container old"],
+        [`[item("empty"), item("hidden", None, "its database could not be read")], []`, pick, "container hidden"],
+        [`[item("empty")], ["service piporouter-odd"]`, enter, "service piporouter-odd"]]) {
+        const done = attempt(found, [...answers, admin, project, YES]);
+        expect(done, done.screen).toMatchObject({ status: 0, created: [service], unanswered: 0 });
+        expect(done.screen).toMatch(new RegExp(`is not reused[\\s\\S]*${name}[\\s\\S]*A new dedicated key replaces it`));
+        expect(done.screen.split("(type YES)")).toHaveLength(2);
+        expect(done.screen).not.toMatch(secrets);
+      }
+      // An unrecorded earlier use is still refused, and not hidden by a new key.
+      fails(attempt(`[item("empty")], ["container odd"]`, [...enter, admin], { change: 'world["keys"][0]["last_used_at"] = 12' }), "was already used, and the record of that use is not declared");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(issuance);
+    }, 20_000);
+
+    it("recognizes conventional installations only, once each, and asks Docker only for what it needs", () => {
+      const container = (name, { running = true, data = ["DATA_DIR=/app/data", null], title = "", image = "x", volume = name, relay = false, targets = ["/app/data"] } = {}) =>
+        ({ name: "/" + name, running, image, title, relay, data, mounts: [...targets.map(target => ({ name: volume, source: "/" + volume, target })), null] });
+      const title = "PipoRouter", none = { data: [null], targets: [] };
+      const list = [container("before-update", { running: false, title, volume: "shared" }), container("current", { title, volume: "shared" }),
+        container("other", { image: "someone/9router:1" }), container("retired", { running: false, title }), container("broken", { title }),
+        // Surely not conventional.
+        container("gateway", { title, targets: ["/code", "/state"] }), container("piporouter-relay", { ...none, image: "node:22", relay: true, targets: ["/relay.cjs"] }),
+        container("piporouter-proxy", { ...none, image: "nginx:1.27" }), container("piporouter-db", { ...none, image: "docker.io/library/postgres:17" }), container("blog"),
+        // A name or a missing folder proves nothing.
+        container("piporouter-custom", { ...none, image: "node:22" }), container("piporouter-relay-data", { ...none, image: "node:22", relay: true, targets: ["/relay.cjs", "/root"] }),
+        container("labelled", { ...none, title, image: "nginx:1.27" })];
+      const units = join(home, "units"), native = join(home, "native"), closed = join(home, "closed");
+      for (const folder of [units, join(native, "db"), join(closed, "db")]) mkdirSync(folder, { recursive: true });
+      for (const [name, folder] of [["piporouter-native", native], ["piporouter-closed", closed], ["piporouter-gone", join(home, "gone")]]) {
+        writeFileSync(join(units, name + ".service"), `[Service]\nEnvironment=PORT=1 DATA_DIR=${folder} HOME=/x\n`);
+      }
+      writeFileSync(join(units, "9router-odd.service"), "[Service]\nEnvironmentFile=/etc/odd\n");
+      writeFileSync(join(closed, "db/data.sqlite"), "not a database");
+      const { found, unknown, calls, evidence } = python(`
+import json, sqlite3, stores
+database = sqlite3.connect(${JSON.stringify(join(native, "db/data.sqlite"))})
+database.execute("CREATE TABLE providerConnections (data TEXT)"); database.commit(); database.close()
+containers, calls = json.loads(${JSON.stringify(JSON.stringify(list))}), []
+def docker(*arguments):
+    calls.append(arguments)
+    return "a b" if arguments[0] == "ps" else "\\n".join(map(json.dumps, containers)) + "\\n"
+stores.docker = docker
+stores.UNITS, stores.OWN = stores.Path(${JSON.stringify(units)}), stores.Path("/nonexistent")
+def read(name, path, start):
+    if name == "broken": raise OSError("no")
+    return {"1" * 64}, []
+stores.inventory.read_container = read
+found, unknown = stores.find()
+keys, unchecked = stores.evidence(found, unknown)
+print(json.dumps({"found": [stores.describe(item) for item in found], "unknown": unknown, "calls": calls, "evidence": [sorted(keys), unchecked]}))`);
+      const names = ["container labelled", "container piporouter-custom", "container piporouter-relay-data", "service 9router-odd"];
+      const closedName = `native installation piporouter-closed (${closed}/db/data.sqlite)`;
+      expect(found).toEqual(["container broken: not checked, its database could not be read", "container current: checked, 1 key(s)", "container other: checked, 1 key(s)",
+        "container retired: not checked, stopped", `${closedName}: not checked, this user cannot read its database`, `native installation piporouter-native (${native}/db/data.sqlite): checked, 0 key(s)`]);
+      expect(unknown).toEqual(names);
+      expect(evidence).toEqual([["1".repeat(64)], ["container broken", "container retired", closedName, ...names]]);
+      // The filter runs inside Docker. Without it, every environment variable would arrive here.
+      const [, inspect] = calls;
+      expect(inspect.slice(0, 4)).toEqual(["inspect", "--type", "container", "--format"]);
+      expect(inspect[4].match(/\.Config\.\w+/g).sort()).toEqual([".Config.Cmd", ".Config.Env", ".Config.Image", ".Config.Labels"]);
+      expect(inspect[4]).toContain('{{if eq (index (split . "=") 0) "DATA_DIR"}}{{json .}}');
+      expect(inspect[4]).toContain("{{eq (json .Config.Cmd) ");
+      expect(inspect.slice(5)).toEqual(["a", "b"]);
+    });
 
     it("creates the key in an existing project only after the one approval, and finds it again", () => {
       fails(run("openai-credits", [ADMIN, PROJECT, ["(type YES): ", "no"]]), "Cancelled");
@@ -889,10 +1014,11 @@ target=\${@: -1}; target=${instance}/runtime\${target#/state}
     stub("systemctl", `case $2 in is-active) [[ -e ${instance}/active ]] ;; start) touch ${instance}/active; echo start >> ${log} ;; stop) rm ${instance}/active; echo stop >> ${log} ;; esac\n`);
     stub("docker", `[[ $1 == run ]] || exit 1
 cat > /dev/null
+[[ " $* " != *conventionalStores* ]] || { echo stores >> ${log}; exit; }
 [[ " $* " != *" --input-type=module "* ]] || { echo limits >> ${log}; exit; }
 echo store >> ${log}
 [[ -e ${instance}/works ]] || exit 1
-mkdir -p ${runtime}/.openai-credits.provisioning/db; touch ${runtime}/.openai-credits.provisioning/db/data.sqlite
+for store in openai openai-credits; do [[ " $* " != *"/.$store.provisioning "* ]] || { mkdir -p ${runtime}/.$store.provisioning/db; touch ${runtime}/.$store.provisioning/db/data.sqlite; }; done
 `);
     copyFileSync(join(launchers, "manage"), join(instance, "manage"));
     writeFileSync(join(runtime, "runner-image"), "sha256:" + "a".repeat(64) + "\n");
@@ -900,7 +1026,7 @@ mkdir -p ${runtime}/.openai-credits.provisioning/db; touch ${runtime}/.openai-cr
     writeFileSync(join(instance, "setup_resource.py"), `import os, sys
 open(${JSON.stringify(log)}, "a").write("questions " + str(os.path.exists(${JSON.stringify(join(instance, "active"))})) + "\\n")
 if os.path.exists(${JSON.stringify(join(instance, "cancel"))}): sys.exit("Cancelled.")
-print("{}")`);
+print('{"conventionalStores":["/a/data.sqlite"]}')`);
     writeFileSync(join(instance, "active"), "");
     const run = (...args) => { writeFileSync(log, ""); const done = spawnSync("bash", [join(instance, "manage"), "setup", ...args], { env: { PATH: `${bin}:/usr/bin:/bin`, HOME: instance }, encoding: "utf8" });
       return [done.status === 0, readFileSync(log, "utf8").trim().split("\n"), done.stdout + done.stderr]; };
@@ -914,6 +1040,7 @@ print("{}")`);
     expect(run(...credits)).toEqual([true, ["questions True", "stop", "limits", "store", "start"], expect.stringContaining("Done: openai-credits is set up.")]);
     expect([existsSync(join(runtime, "openai-credits/db/data.sqlite")), existsSync(join(runtime, ".issued-openai-credits.json"))]).toEqual([true, false]);
     expect(run(...credits)).toEqual([false, [""], expect.stringContaining("already set up")]);
+    expect(run("openai").slice(0, 2)).toEqual([true, ["questions True", "stop", "stores", "store", "start"]]);
     for (const wrong of [[], ["openai-credits"], ["openai", "5"], ["other"]]) expect(run(...wrong).slice(0, 2)).toEqual([false, [""]]);
   });
 

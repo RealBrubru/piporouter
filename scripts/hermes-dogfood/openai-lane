@@ -5,7 +5,7 @@ umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 daily=$here/../openai-daily
 root=$1 port=$2
-install -m 600 "$daily/inventory.py" "$daily/relay.py" "$daily/provision_credits.py" "$daily/summary.py" "$daily/setup_resource.py" "$root/"
+install -m 600 "$daily/inventory.py" "$daily/relay.py" "$daily/provision_credits.py" "$daily/summary.py" "$daily/setup_resource.py" "$daily/stores.py" "$root/"
 install -m 600 "$daily/provision.py" "$root/provision-openai.py"
 for lane in openai openai-credits auto; do
   profile=$root/home/profiles/piporouter-$lane
