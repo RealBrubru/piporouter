@@ -127,10 +127,19 @@ cp "$broken" "$work/serve"
 printf '%s\n' '#!/bin/bash' 'exit 1' > "$broken"
 if PIPO_DASHBOARD_WAIT=5 ./manage dashboard on > "$work/broken.log" 2>&1; then echo 'A broken Dashboard was accepted.' >&2; exit 1; fi
 grep -Fq 'the previous state was restored' "$work/broken.log"
+test "$(sha256sum admin/serve admin/image admin/port "$units/$name-admin.service")" = "$good"
+connected
+# The same when the command is interrupted halfway.
+PIPO_DASHBOARD_WAIT=30 bash ./manage dashboard on > "$work/interrupted.log" 2>&1 & command=$!
+for _ in {1..60}; do if cmp -s "$broken" admin/serve; then break; fi; sleep .25; done
+cmp -s "$broken" admin/serve
+kill -TERM "$command"
+if wait "$command"; then echo 'An interrupted update reported success.' >&2; exit 1; fi
+grep -Fq 'the previous state was restored' "$work/interrupted.log"
 cp "$work/serve" "$broken"
 test "$(sha256sum admin/serve admin/image admin/port "$units/$name-admin.service")" = "$good"
 connected
-say 'a failed update restores the previous Dashboard.'
+say 'a failed or interrupted update restores the previous Dashboard.'
 
 # A gateway restart and a killed Dashboard both recover without a command.
 ./manage restart

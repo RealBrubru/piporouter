@@ -228,7 +228,7 @@ real systemd user manager, a gateway without resources and no provider.
 | Without a matching program, it is built from the gateway's source | CI, jobs with none |
 | Repeating the command changes nothing | CI |
 | A Dashboard set up by hand is adopted with its login and data | CI |
-| A failed update restores the previous Dashboard, and a busy port changes nothing | CI |
+| A failed or interrupted update restores the previous Dashboard, and a busy port changes nothing | CI |
 | No network, no Docker access, loopback only, private files, login required | CI |
 | No resource, limit or approval is created or changed | CI |
 | Adoption of the Dashboard in operation | Pending. After review, in the owner's instance |

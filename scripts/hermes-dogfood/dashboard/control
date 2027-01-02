@@ -130,6 +130,7 @@ cmp -s "$new/unit" "$unit" || same=''
 if [[ -n $same ]] && active && healthy; then echo "Already up to date."; report; exit; fi
 
 was_active=''; if active; then was_active=1; fi
+was_enabled=''; if systemctl --user is-enabled --quiet "$name.service" 2>/dev/null; then was_enabled=1; fi
 # A port in use by anything but this Dashboard is refused before any change.
 if [[ -n $(ss -H -ltn "sport = :$port") ]] && [[ -z $was_active || $port != "$current_port" ]]; then
   fail "Port $port is in use. Choose another one: ./manage dashboard on --port PORT"
@@ -140,18 +141,21 @@ existed=''; if [[ -d $admin ]]; then existed=1; fi
 changed=''
 rollback() {
   trap - ERR
+  trap '' INT TERM HUP
   systemctl --user stop "$name.service" >/dev/null 2>&1 || true
   if [[ -n $changed ]]; then
     mv -- "$admin" "$backup/failed"
     if [[ -n $existed ]]; then cp -a "$backup/admin" "$admin"; fi
-    if [[ -f $backup/unit ]]; then cp -a "$backup/unit" "$unit"; else systemctl --user disable "$name.service" >/dev/null 2>&1 || true; rm -f -- "$unit"; fi
+    [[ -n $was_enabled ]] || systemctl --user disable "$name.service" >/dev/null 2>&1 || true
+    if [[ -f $backup/unit ]]; then cp -a "$backup/unit" "$unit"; else rm -f -- "$unit"; fi
     systemctl --user daemon-reload || true
   fi
   if [[ -n $was_active ]]; then systemctl --user start "$name.service" || true; fi
   echo "The Dashboard did not start and the previous state was restored. Details: $backup" >&2
   exit 1
 }
-trap rollback ERR
+# Also when the owner interrupts the command.
+trap rollback ERR INT TERM HUP
 [[ ! -f $unit ]] || cp -a "$unit" "$backup/unit"
 [[ -z $was_active ]] || systemctl --user stop "$name.service"
 # Copied while stopped, so the login database is complete.
@@ -168,7 +172,7 @@ systemctl --user start "$name.service"
 for (( second = 0; second < ${PIPO_DASHBOARD_WAIT:-90}; second++ )); do if healthy; then break; fi; sleep 1; done
 healthy
 docker container inspect "$name" >/dev/null
-trap - ERR
+trap - ERR INT TERM HUP
 # Keeps the image in use and the previous one from being pruned. Only tags made here are replaced.
 if [[ $(docker image inspect --format '{{.Id}}' "$name:current" 2>/dev/null) != "$(docker image inspect --format '{{.Id}}' "$image")" ]]; then
   if docker image inspect "$name:current" >/dev/null 2>&1; then

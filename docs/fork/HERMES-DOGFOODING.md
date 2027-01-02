@@ -561,7 +561,8 @@ The gateway keeps running.
 - **You can repeat it.** With nothing to update, it changes nothing. Run it after each gateway
   update.
 - **It goes back by itself.** The previous version is copied to `backups/dashboard.*` while
-  stopped. If the new one does not answer, the previous one is restored and started.
+  stopped. If the new one does not answer, or you interrupt the
+  command, the previous one is restored and started.
 - `--port PORT` changes the local port. The default is the gateway's port plus two, 24148.
   `--build` builds from the gateway's source even when another program matches.
 
