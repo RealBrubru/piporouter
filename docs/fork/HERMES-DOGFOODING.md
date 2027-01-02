@@ -54,7 +54,7 @@ Requirements: Linux with a user systemd manager, Docker usable without
 `sudo`, `git`, `jq`, `flock`, `python3`, `sha256sum` and
 [uv](https://docs.astral.sh/uv/). The host needs network access to GitHub,
 the Python and npm package indexes and the Debian repositories. This
-sequence was checked on ARM64.
+sequence is checked on AMD64 and ARM64.
 
 The homologated client is Hermes Agent tag `v1.0.6`, commit
 `bfc3c81caa2837c53baa6930c3c9a458b1c0acc0`. `chat.py` replaces private
