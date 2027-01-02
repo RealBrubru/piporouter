@@ -9,14 +9,14 @@ kind, name = sys.argv[1:]
 found, unknown = stores.find()
 if kind == "docker":
     item, = [item for item in found if isinstance(item["entry"], dict) and item["entry"]["container"] == name.lstrip("/")]
-    assert item["problem"] is None and item["keys"] == 0 and item["entry"]["path"] == "/app/data/db/data.sqlite", stores.describe(item)
+    assert item["problem"] is None and item["fingerprints"] == set() and item["entry"]["path"] == "/app/data/db/data.sqlite", stores.describe(item)
     said = []
-    chosen = stores.choose(lambda _terminal, _question: "", said.append, None, [], ValueError)
-    assert item["entry"] in chosen, said
+    chosen, (_keys, unchecked) = stores.choose(lambda _terminal, _question: "", said.append, None, [], ValueError)
+    assert item["entry"] in chosen and not unchecked, said
     assert stores.inventory.collect({"conventionalStores": [item["entry"]]})["complete"]
 else:
     item, = [item for item in found if item["entry"] == name]
-    assert item["problem"] == "this user cannot read its database", stores.describe(item)
+    assert item["problem"] == "this user cannot read its database" and item["fingerprints"] is None, stores.describe(item)
     try:
         stores.choose(lambda _terminal, _question: "", lambda _text: None, None, [], ValueError)
         raise SystemExit("An unreadable installation was left out without a choice.")

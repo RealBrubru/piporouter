@@ -215,13 +215,16 @@ one, so at least one installation is required, even a new one without keys.
 
 | Found | What happens |
 | --- | --- |
-| Containers, including 9Router ones, and native services that this user can read | Enter uses them all, or you type the numbers in use |
+| Containers, including 9Router ones, and native services that this user can read | Shown as checked, also with no keys. Enter uses them all, or you type the numbers in use |
 | This user's own `~/.9router` | Always included, without a question |
 | A stopped container | Shown, and left out with Enter. Start it first to include it |
 | One that cannot be read | Shown. Enter is refused: give this user read access, or leave it out by choosing the others |
+| A container or service whose database is unknown | Shown as not checked, and left out |
 | None, or a database somewhere else | Type its path, or `CONTAINER:/path` |
 
-Containers that share one data volume count once. Other users' home folders are not searched.
+Containers that share one data volume count once. Protected gateways, relays and common services such
+as Nginx or PostgreSQL are not PipoRouter installations and are not shown. Docker is asked only for
+names, folders and `DATA_DIR`, never for other environment variables. Other users' home folders are not searched.
 
 Then the command asks for the Admin key, without showing it, and uses it only during the setup.
 OpenAI then names the organization, its projects and its keys. You do not need an ID, a
@@ -229,8 +232,8 @@ screenshot or a file. What happens next depends on the key:
 
 | On this host | What the command does |
 | --- | --- |
-| A key created by an earlier setup, or its original creation response in `~/piporouter-*issuance.*/service-account.json` | Finds it and uses it again |
-| None | You choose an existing project. The command creates one service account there, only after your approval |
+| A key created by an earlier setup, or its original creation response in `~/piporouter-*issuance.*/service-account.json` | Finds it and uses it again. A creation response is used again only if every installation found was checked |
+| None, or an installation was not checked | You choose an existing project. The command creates one service account there, only after your approval |
 
 A key that you can only paste is not accepted. OpenAI lists keys masked, so nothing proves which
 record it belongs to.
